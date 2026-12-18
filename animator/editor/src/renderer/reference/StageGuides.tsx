@@ -1,0 +1,325 @@
+// The live editor's guide layer: reference media, onion skins and the pin.
+//
+// The planners in this folder resolve every guide into plain data. This
+// component owns one browser draw surface on the stage and drives it from the
+// editor's clock, camera and reference controls: it measures the host, re-plans
+// on every frame, presents a paused video frame when the plan asks for a seek
+// and drops everything on unmount or a source change. Guides stay local: the
+// preview and export paths render `withoutGuides()` and therefore paint nothing.
+//
+// The canvas lives in a shadow root so the guide surface never joins the page's
+// own canvas selectors, and the media element stays in the light DOM under the
+// same `.ghostMedia` hook the reference controls already expose. Body, mesh and
+// gizmo painting stay with the existing renderers and the shared overlay layer.
+
+import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  overlayTransform,
+  stageView,
+  type Camera,
+} from "../../editorCamera";
+import type { PinnedPose } from "../../pinnedPose";
+import type { ReferenceSettings } from "../../reference/media";
+import type { StageSample } from "../../sampleStage";
+import {
+  createGuideBrowserLayer,
+  createGuideMedia,
+  disposeGuideMedia,
+  type GuideBrowserLayer,
+  type GuideMedia,
+} from "./browser.ts";
+import type { MediaSize } from "./media.ts";
+import { planReferenceLayers, type ReferencePlan } from "./plan.ts";
+
+/** The stage caps the overlay surface at two device pixels per CSS pixel. */
+const MAX_RATIO = 2;
+
+export type StageGuideSource = {
+  name: string;
+  url: string;
+  kind: "image" | "video";
+};
+
+export type StageGuidesProps = {
+  /** Local reference image or video; absent leaves the surface empty. */
+  source?: StageGuideSource;
+  settings: ReferenceSettings;
+  /** Editor playhead in seconds. */
+  time_s: number;
+  /** Current frame on the clip frame grid and the clip's frame count. */
+  frame: number;
+  frame_count: number;
+  loop: boolean;
+  /** Onion skin toggle; the ghosts also need a frame provider. */
+  onion: boolean;
+  /** Samples one document time for the onion window. */
+  ghosts?(time_s: number): StageSample | undefined;
+  /** Captured pose kept stationary behind the current artwork. */
+  pinned?: PinnedPose;
+  /** Preview and export never draw editing guides. */
+  preview?: boolean;
+  camera: Camera;
+  pixelsPerUnit?: number;
+  mirrored?: boolean;
+  selected?: string;
+  /** Extra class on the host, so a pane can place the layer. */
+  className?: string;
+  fail?(url: string): void;
+};
+
+type Size = { width: number; height: number };
+
+function ratioNow() {
+  const device = typeof devicePixelRatio === "number" ? devicePixelRatio : 1;
+  return Math.min(Math.max(device, 1), MAX_RATIO);
+}
+
+export function StageGuides(props: StageGuidesProps) {
+  const host = useRef<HTMLDivElement>(null);
+  const holder = useRef<HTMLDivElement>(null);
+  const surface = useRef<HTMLDivElement | null>(null);
+  const [mounted, setMounted] = useState(false);
+  const [size, setSize] = useState<Size>({ width: 0, height: 0 });
+  const [ratio, setRatio] = useState(ratioNow);
+  const [layer, setLayer] = useState<GuideBrowserLayer>();
+  const [media, setMedia] = useState<GuideMedia>();
+  const [natural, setNatural] = useState<MediaSize>();
+  const [duration, setDuration] = useState(0);
+  const latest = useRef<ReferencePlan | undefined>(undefined);
+  const attached = useRef(false);
+
+  // One isolated draw surface in a closed shadow root, so the guide canvas
+  // never joins the artwork's own canvas selectors; React never reconciles it.
+  useEffect(() => {
+    const element = host.current;
+    if (!element || attached.current) return;
+    const root = element.attachShadow({ mode: "closed" });
+    const inner = element.ownerDocument.createElement("div");
+    inner.style.cssText = "position:absolute;inset:0;overflow:hidden;";
+    root.appendChild(inner);
+    surface.current = inner;
+    attached.current = true;
+    setMounted(true);
+  }, []);
+
+  // The surface follows the stage box; a resized pane rebuilds it below.
+  useEffect(() => {
+    const element = host.current;
+    if (!element) return;
+    const measure = () =>
+      setSize({ width: element.clientWidth, height: element.clientHeight });
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    const device = () => setRatio(ratioNow());
+    window.addEventListener("resize", device);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener("resize", device);
+    };
+  }, []);
+
+  const mirror = !!props.mirrored;
+  const view = useMemo(
+    () =>
+      overlayTransform(
+        stageView(
+          props.camera,
+          props.pixelsPerUnit ?? 1,
+          size.width,
+          size.height,
+          ratio,
+          mirror,
+        ),
+      ),
+    [props.camera, props.pixelsPerUnit, size.width, size.height, ratio, mirror],
+  );
+
+  // One canvas per surface size; dispose releases the canvas it appended.
+  useEffect(() => {
+    const element = surface.current;
+    if (!mounted || !element || !size.width || !size.height) return;
+    const created = createGuideBrowserLayer({
+      host: element,
+      view: { width: size.width, height: size.height },
+      ratio,
+      camera: view,
+    });
+    setLayer(created);
+    return () => {
+      setLayer(undefined);
+      created.dispose();
+    };
+  }, [mounted, size.width, size.height, ratio]);
+
+  // A source change builds one detached element and hands it to the layer,
+  // which owns and releases it; the holder keeps it addressable for the seeker.
+  useEffect(() => {
+    if (!props.source) {
+      setMedia(undefined);
+      return;
+    }
+    const created = createGuideMedia({
+      name: props.source.name,
+      kind: props.source.kind,
+      url: props.source.url,
+    });
+    setMedia(created);
+    return () => {
+      setMedia(undefined);
+      disposeGuideMedia(created);
+    };
+  }, [props.source?.url, props.source?.kind, props.source?.name]);
+
+  // Intrinsic size and duration are only known after decode or metadata.
+  useEffect(() => {
+    const element = media?.element;
+    if (!element) {
+      setNatural(undefined);
+      setDuration(0);
+      return;
+    }
+    const read = () => {
+      if (element instanceof HTMLVideoElement) {
+        if (element.videoWidth > 0 && element.videoHeight > 0)
+          setNatural({ width: element.videoWidth, height: element.videoHeight });
+        setDuration(
+          Number.isFinite(element.duration) && element.duration > 0
+            ? element.duration
+            : 0,
+        );
+      } else if (
+        element instanceof HTMLImageElement &&
+        element.naturalWidth > 0 &&
+        element.naturalHeight > 0
+      ) {
+        setNatural({
+          width: element.naturalWidth,
+          height: element.naturalHeight,
+        });
+        setDuration(0);
+      }
+    };
+    const fail = () => props.fail?.(props.source?.url ?? "");
+    const events = ["load", "loadedmetadata", "loadeddata", "durationchange"];
+    for (const event of events) element.addEventListener(event, read);
+    element.addEventListener("error", fail);
+    read();
+    return () => {
+      for (const event of events) element.removeEventListener(event, read);
+      element.removeEventListener("error", fail);
+    };
+  }, [media, props.fail, props.source?.url]);
+
+  useEffect(() => {
+    if (!layer) return;
+    layer.setMedia(media);
+    const element = holder.current;
+    if (media && element && media.element.parentElement !== element)
+      element.appendChild(media.element);
+  }, [layer, media]);
+
+  const plan = useMemo(
+    () =>
+      planReferenceLayers(
+        {
+          ...(props.source
+            ? {
+                source: {
+                  name: props.source.name,
+                  kind: props.source.kind,
+                  url: props.source.url,
+                },
+              }
+            : {}),
+          settings: props.settings,
+          time_s: props.time_s,
+          duration_s: duration,
+          view: { width: size.width, height: size.height },
+          natural: natural ?? { width: 0, height: 0 },
+          frame: props.frame,
+          frame_count: props.frame_count,
+          loop: props.loop,
+          onion: props.onion,
+          pinned: props.pinned,
+          preview: !!props.preview,
+          camera: view,
+          ...(props.selected === undefined ? {} : { selected: props.selected }),
+        },
+        props.ghosts ?? (() => undefined),
+      ),
+    [
+      props.source?.url,
+      props.source?.kind,
+      props.source?.name,
+      props.settings,
+      props.time_s,
+      duration,
+      size.width,
+      size.height,
+      natural,
+      props.frame,
+      props.frame_count,
+      props.loop,
+      props.onion,
+      props.pinned,
+      props.preview,
+      props.selected,
+      props.ghosts,
+      view,
+    ],
+  );
+
+  useEffect(() => {
+    if (!layer) return;
+    layer.setCamera(view);
+    latest.current = plan;
+    // A preview or export is a clean surface: no reference media, ghosts or pin.
+    const count =
+      props.preview || !media ? layer.renderExport() : layer.render(plan);
+    const element = host.current;
+    if (element) {
+      element.dataset.guides = String(count);
+      element.dataset.reference = String(
+        !!plan.media && plan.media.visible && plan.media.opacity > 0,
+      );
+      element.dataset.ghosts = String(plan.ghosts.length);
+      element.dataset.pinned = String(!!plan.pinned);
+      element.dataset.ratio = String(layer.ratio);
+    }
+  }, [layer, plan, view, media, props.preview]);
+
+  // A video plan owns the paused frame: wait for the decode, seek once and draw.
+  useEffect(() => {
+    if (!layer || !media || props.preview) return;
+    if (plan.media?.kind !== "video" || plan.media.seek_s === undefined) return;
+    let cancelled = false;
+    void layer.present(plan).then(() => {
+      const next = latest.current;
+      if (!cancelled && next && next !== plan) void layer.present(next);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [layer, plan, media, props.preview]);
+
+  return (
+    <div
+      ref={host}
+      className={`stageGuides${props.className ? ` ${props.className}` : ""}`}
+      aria-hidden="true"
+      data-guides="0"
+      data-reference="false"
+      data-ghosts="0"
+      data-pinned="false"
+    >
+      {props.source && (
+        <div
+          ref={holder}
+          className="ghostMedia"
+          hidden={!props.settings.visible}
+        />
+      )}
+    </div>
+  );
+}

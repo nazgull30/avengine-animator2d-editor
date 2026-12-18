@@ -61,7 +61,8 @@ import {
   type RendererChoice,
   type RendererStatus,
 } from "./renderer/choice";
-import { ReferenceControls, ReferenceLayer, useReferenceMedia } from "./reference";
+import { ReferenceControls, useReferenceMedia } from "./reference";
+import { StageGuides } from "./renderer/reference/StageGuides";
 import { AudioReferenceControls, useReferenceAudio } from "./audio";
 import { fps, modes, type Mode } from "./model";
 import { overlaySampler, speedPathSampler } from "./overlays";
@@ -607,6 +608,37 @@ function AnimatorEditor({
     speedPath,
     balanceOverlay,
   ]);
+  // One guide plan drives the reference media, the onion window and the pin on
+  // the isolated layer; preview and export hand it a clean surface.
+  const guideGhosts = React.useCallback(
+    (at: number) =>
+      clip
+        ? sampleForStage(session, {
+            clip: clip.id,
+            skin,
+            pose: null,
+            time_s: at,
+          })
+        : undefined,
+    [session, clip?.id, skin],
+  );
+  const guideProps = {
+    source: ghost.source,
+    settings: ghost.settings,
+    time_s,
+    frame,
+    frame_count: Math.ceil((clip?.duration_s ?? 0) * fps),
+    loop,
+    onion,
+    ghosts: guideGhosts,
+    pinned: pinnedShown ? pinned : undefined,
+    preview,
+    camera,
+    pixelsPerUnit: doc.units.pixels_per_unit,
+    mirrored: angle.active && angle.view.mirrored,
+    selected,
+    fail: ghost.fail,
+  };
   const weighted = React.useMemo(() => influenceTargets(doc, skin), [doc, skin]);
   const target = weighted.find(a => a.id === meshId) ?? weighted[0];
   const influenceMesh = !preview && influence ? target : undefined;
@@ -1246,6 +1278,7 @@ function AnimatorEditor({
                 writeRendererChoice(browserRendererStorage(), "pixi");
               }}
             />
+            <StageGuides {...guideProps} className="stageGuidesAbove" />
             {sample && (
               <StageOverlays
                 sample={meshPreview ?? sample}
@@ -1328,7 +1361,7 @@ function AnimatorEditor({
                 delta: (reduce ? -strength : strength) / 100,
                 commit: (command: SetMeshVertexWeights) => mutate(() => session.apply(revision, command)),
               } : undefined}
-              backdrop={<ReferenceLayer controller={ghost} time_s={time_s} />}
+              backdrop={gpuStage ? undefined : <StageGuides {...guideProps} />}
               setupBones={setup && bones ? (nodes: StageSample["nodes"]) =>
                 <SetupBones doc={doc} camera={camera} nodes={nodes} selected={selected} /> : undefined}
               posing={stagePosing}

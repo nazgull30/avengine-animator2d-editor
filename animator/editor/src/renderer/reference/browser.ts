@@ -63,6 +63,8 @@ export type GuideBrowserLayer = {
   present(plan: ReferencePlan): Promise<boolean>;
   /** Draws a clean export: no reference media, ghosts or pin reach the canvas. */
   renderExport(): number;
+  /** Re-projects the joint guides after a pan, zoom or mirror change. */
+  setCamera(camera: ViewTransform | undefined): void;
   dispose(): void;
 };
 
@@ -133,6 +135,7 @@ export function createGuideBrowserLayer(
   options.host.appendChild(canvas);
 
   let media: GuideMedia | undefined;
+  let cameraView = options.camera;
   let disposed = false;
   // Pending metadata, decode and seek waits; a dispose settles them all false.
   const pending = new Set<(ok: boolean) => void>();
@@ -232,7 +235,7 @@ export function createGuideBrowserLayer(
     surface.save();
     surface.globalAlpha = tint.overlay_alpha;
     surface.fillStyle = cssColor(tint.color);
-    const camera = options.camera;
+    const camera = cameraView;
     if (camera) {
       const view = devicePixels(camera, ratio);
       for (const node of guide.sample.nodes) {
@@ -293,6 +296,9 @@ export function createGuideBrowserLayer(
       media = next;
     },
     render,
+    setCamera(next) {
+      cameraView = next;
+    },
     async present(plan) {
       const target = media;
       if (disposed || !target) return false;
