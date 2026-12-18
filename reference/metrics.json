@@ -2604,6 +2604,309 @@
         }
       ]
     },
+    "shear/fold@0.0": {
+      "project": "shear",
+      "role": "sheared affine fixture",
+      "skin": "shear",
+      "clip": "fold",
+      "pose": null,
+      "time_s": 0,
+      "nodes": {
+        "root": [
+          0,
+          0
+        ],
+        "torso": [
+          0,
+          0
+        ],
+        "arm": [
+          140,
+          0
+        ]
+      },
+      "slots": [
+        {
+          "id": "torso_slot",
+          "attachment": "torso_rect",
+          "draw_order": 1,
+          "visible": true,
+          "pivot": [
+            70,
+            0
+          ]
+        },
+        {
+          "id": "mesh_slot",
+          "attachment": "fold_mesh",
+          "draw_order": 0,
+          "visible": true,
+          "pivot": [
+            70,
+            0
+          ]
+        },
+        {
+          "id": "arm_slot",
+          "attachment": "arm_rect",
+          "draw_order": 2,
+          "visible": true,
+          "pivot": [
+            181.448,
+            17.524
+          ]
+        }
+      ],
+      "bounds": [
+        70,
+        0,
+        181.448,
+        17.524
+      ],
+      "drawables": 3,
+      "meshes": [
+        {
+          "attachment": "fold_mesh",
+          "slot": "mesh_slot",
+          "positions": [
+            [
+              -20,
+              -40
+            ],
+            [
+              40,
+              -40
+            ],
+            [
+              100,
+              -40
+            ],
+            [
+              160,
+              -40
+            ],
+            [
+              -20,
+              40
+            ],
+            [
+              40,
+              40
+            ],
+            [
+              100,
+              40
+            ],
+            [
+              160,
+              40
+            ]
+          ]
+        }
+      ]
+    },
+    "shear/fold@0.5": {
+      "project": "shear",
+      "role": "sheared affine fixture",
+      "skin": "shear",
+      "clip": "fold",
+      "pose": null,
+      "time_s": 0.5,
+      "nodes": {
+        "root": [
+          0,
+          0
+        ],
+        "torso": [
+          0,
+          0
+        ],
+        "arm": [
+          140,
+          -21
+        ]
+      },
+      "slots": [
+        {
+          "id": "torso_slot",
+          "attachment": "torso_rect",
+          "draw_order": 1,
+          "visible": true,
+          "pivot": [
+            70,
+            -10.5
+          ]
+        },
+        {
+          "id": "mesh_slot",
+          "attachment": "fold_mesh",
+          "draw_order": 0,
+          "visible": true,
+          "pivot": [
+            70,
+            -10.5
+          ]
+        },
+        {
+          "id": "arm_slot",
+          "attachment": "arm_rect",
+          "draw_order": 2,
+          "visible": true,
+          "pivot": [
+            180.594,
+            4.735
+          ]
+        }
+      ],
+      "bounds": [
+        70,
+        -10.5,
+        180.594,
+        4.735
+      ],
+      "drawables": 3,
+      "meshes": [
+        {
+          "attachment": "fold_mesh",
+          "slot": "mesh_slot",
+          "positions": [
+            [
+              -27.423,
+              -50.988
+            ],
+            [
+              34.725,
+              -59.933
+            ],
+            [
+              96.659,
+              -61.856
+            ],
+            [
+              158.894,
+              -59.555
+            ],
+            [
+              -14.584,
+              28.828
+            ],
+            [
+              43.267,
+              19.773
+            ],
+            [
+              102.337,
+              17.776
+            ],
+            [
+              161.708,
+              20.003
+            ]
+          ]
+        }
+      ]
+    },
+    "shear/fold@1.0": {
+      "project": "shear",
+      "role": "sheared affine fixture",
+      "skin": "shear",
+      "clip": "fold",
+      "pose": null,
+      "time_s": 1,
+      "nodes": {
+        "root": [
+          0,
+          0
+        ],
+        "torso": [
+          0,
+          0
+        ],
+        "arm": [
+          140,
+          -42
+        ]
+      },
+      "slots": [
+        {
+          "id": "torso_slot",
+          "attachment": "torso_rect",
+          "draw_order": 1,
+          "visible": true,
+          "pivot": [
+            70,
+            -21
+          ]
+        },
+        {
+          "id": "mesh_slot",
+          "attachment": "fold_mesh",
+          "draw_order": 0,
+          "visible": true,
+          "pivot": [
+            70,
+            -21
+          ]
+        },
+        {
+          "id": "arm_slot",
+          "attachment": "arm_rect",
+          "draw_order": 2,
+          "visible": true,
+          "pivot": [
+            180.464,
+            -8.019
+          ]
+        }
+      ],
+      "bounds": [
+        70,
+        -21,
+        180.464,
+        -8.019
+      ],
+      "drawables": 3,
+      "meshes": [
+        {
+          "attachment": "fold_mesh",
+          "slot": "mesh_slot",
+          "positions": [
+            [
+              -35.86,
+              -62.172
+            ],
+            [
+              28.711,
+              -79.92
+            ],
+            [
+              93.497,
+              -83.457
+            ],
+            [
+              159.327,
+              -78.417
+            ],
+            [
+              -11.096,
+              16.99
+            ],
+            [
+              44.333,
+              -1.261
+            ],
+            [
+              103.025,
+              -5.133
+            ],
+            [
+              162.76,
+              -0.428
+            ]
+          ]
+        }
+      ]
+    },
     "gate/swing@0.0": {
       "project": "gate",
       "role": "shape-only fixture",

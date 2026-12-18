@@ -477,3 +477,95 @@ fn mesh_drawables_carries_uvs_indices_region_and_skinned_positions() {
     assert_eq!(draws[0].indices, vec![0, 1, 2]);
     assert_eq!(draws[0].region, None);
 }
+
+// A keyed X/Y shear on a bone must bend the weighted mesh through the normal
+// skinning product, with no mesh deformation key authored at all. The expected
+// points are evaluated independently: root and arm poses differ from their bind
+// transforms by shear alone, so each skin matrix is `W_pose * inverse(W_rest)`
+// and the rest points are weighted 0.25/0.75, 0.5/0.5 and 0.75/0.25.
+fn shear_keys(x: f64, y: f64) -> Vec<Vec2Key> {
+    vec![Vec2Key {
+        time_s: 0.0,
+        value: Vec2::new(x, y),
+        interpolation: Interpolation::Linear,
+    }]
+}
+
+fn sheared_clip() -> AnimDocument {
+    let mut doc = fixture();
+    doc.clips.push(Clip {
+        id: "twist".into(),
+        name: "Twist".into(),
+        duration_s: 1.0,
+        looping: false,
+        mask: None,
+        time_map: None,
+        transform_tracks: vec![
+            NodeTransformTrack {
+                node: "root".into(),
+                translation: vec2_keys(Vec2::new(10.0, -4.0), Vec2::new(10.0, -4.0)),
+                rotation: scalar_keys(std::f64::consts::FRAC_PI_2),
+                scale: vec2_keys(Vec2::new(2.0, 1.0), Vec2::new(2.0, 1.0)),
+                shear: shear_keys(0.3, -0.2),
+            },
+            NodeTransformTrack {
+                node: "arm".into(),
+                translation: vec2_keys(Vec2::new(3.0, 1.0), Vec2::new(3.0, 1.0)),
+                rotation: scalar_keys(-std::f64::consts::FRAC_PI_2),
+                scale: vec2_keys(Vec2::new(1.0, 2.0), Vec2::new(1.0, 2.0)),
+                shear: shear_keys(-0.15, 0.4),
+            },
+        ],
+        attachment_tracks: vec![],
+        draw_order_tracks: vec![],
+        influence_tracks: vec![],
+        mesh_deform_tracks: vec![],
+        events: vec![],
+        color_tracks: Default::default(),
+        path_tracks: Default::default(),
+    });
+    doc.validate().expect("sheared clip fixture validates");
+    doc
+}
+
+#[test]
+fn keyed_bone_shear_bends_a_weighted_mesh_without_mesh_keys() {
+    let doc = sheared_clip();
+    assert!(
+        doc.clips[0].mesh_deform_tracks.is_empty(),
+        "the expressive turn must not need a mesh deformation key"
+    );
+    // Bind and default pose carry no shear, so only the clip can move the mesh.
+    for node in &doc.skeleton.nodes {
+        assert_eq!(node.rest.shear, Vec2::ZERO);
+        assert_eq!(node.local.shear, Vec2::ZERO);
+    }
+
+    let sampled = sample(&doc, &clip_request("twist", 0.0)).expect("sheared clip samples");
+    let root = sampled
+        .nodes
+        .iter()
+        .find(|node| node.id.as_str() == "root")
+        .expect("root sampled");
+    let arm = sampled
+        .nodes
+        .iter()
+        .find(|node| node.id.as_str() == "arm")
+        .expect("arm sampled");
+    assert_eq!(root.local.shear, Vec2::new(0.3, -0.2));
+    assert_eq!(arm.local.shear, Vec2::new(-0.15, 0.4));
+    // The sheared world linear part is not a pure rotation: a shear survives
+    // into both the parent and the child the mesh is bound to.
+    assert!(root.world.m12 != 0.0 && root.world.m21 != 0.0);
+    assert!(arm.world.m12 != 0.0 && arm.world.m21 != 0.0);
+
+    let vertices = skin_mesh_slot(&doc, &sampled, &"body".into()).expect("mesh slot binds");
+    assert_points(
+        &vertices,
+        &[(10.17, -5.535), (10.63, -1.645), (8.75, -5.745)],
+    );
+
+    let draws = mesh_drawables(&doc, &sampled).expect("meshes resolve");
+    assert_eq!(draws.len(), 1);
+    assert_eq!(draws[0].positions, vertices);
+}

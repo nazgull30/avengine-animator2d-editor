@@ -32,12 +32,14 @@ UPDATE_REFERENCE_METRICS=1 node --test reference/projects.test.mjs
 | Complex rig | [`reference/marionette`](marionette/animator.ron) | 24 nodes, 9 chains, 1 skin | Two-bone IK on both arms and legs with poles, an edited mask, layers, two clips, three named poses, disabled transform constraint | Mesh deformation and modifier stacks are not exercised |
 | Shape-only fixture | [`reference/gate`](gate/animator.ron) | 5 nodes, 3 chains, 1 skin | Rect and circle attachments with no texture, a linear clip and a stepped clip driving the same joint | Straight-line artwork only; no mesh, mask or constraint |
 | Deforming mesh | [`reference/mesh`](mesh/animator.ron) | 3 nodes, 1 chain, 1 skin | Six-vertex, four-triangle mesh with three weight sets, linear clip and two named poses | The mesh has no texture bytes, so the stage draws the tinted fallback and the video exporter refuses it |
+| Sheared affine | [`reference/shear`](shear/animator.ron) | 3 nodes, 1 chain, 1 skin | Keyed X/Y shear on a torso, a child arm and a weighted mesh, with a skewed sprite rect | No texture bytes, so the parity frame compares white geometry only |
 | Textured mesh (example) | [`examples/fabric`](../examples/fabric/animator.ron) | 5 nodes, 1 chain, 1 skin | Weighted cloth bound to its generated pattern PNG, two clips, exported as PNG and WebM | Original generated texture only; no masks, constraints or modifiers |
 
-Together the five reference documents plus the `fabric` example cover a chain
+Together the six reference documents plus the `fabric` example cover a chain
 without constraints, a rig where active constraints dominate the pose, a
-mechanical rig driven by an IK arm, shape-only artwork without images, and
-skinned mesh deformation with and without texture bytes. Modifier stacks,
+mechanical rig driven by an IK arm, shape-only artwork without images, skinned
+mesh deformation with and without texture bytes, and a keyed shear whose slanted
+linear part reaches a sprite, a child and a weighted mesh. Modifier stacks,
 springs, ghosts and video references remain outside this fixture set.
 
 ## External example audit
@@ -70,6 +72,8 @@ when a named pose replaces the clip. Poses use `time_s: 0`.
 | `flat` | mesh | `mesh` | `pose: flat`, `0 s` | Banner quad starts at `(0, -12)` |
 | `arch` | mesh | `mesh` | `pose: arch`, `0 s` | Far edge bends to `(71.62, 10.19)` |
 | `wave@0.5` | mesh | `mesh` | `clip: wave`, `0.5 s` | Skinned vertices follow both arm bones |
+| `fold@0.5` | shear | `shear` | `clip: fold`, `0.5 s` | Torso shear `(0.25, -0.15)`, arm origin `(140, -21)` |
+| `fold@1.0` | shear | `shear` | `clip: fold`, `1 s` | Torso shear `(0.5, -0.3)`, arm origin `(140, -42)` |
 | `swing@0.5` | gate | `gate` | `clip: swing`, `0.5 s` | Latch `(93.241, 237.499)`, bar rotated |
 | `drop@1.0` | gate | `gate` | `clip: drop`, `1 s` | Bar falls to `(0, 60)`, stepped rotation holds |
 
@@ -107,7 +111,7 @@ NODE_PATH="$PWD/../../runs/node_modules" node tests/reference-pixels.mjs ../../r
 
 The run opens each project through **Project file**, turns the grid and
 skeleton overlays off, seeks the Frame slider to documented frames and saves
-the stage canvas. For `gate`, `chain` and `fabric` it keeps one **Export Video**
+the stage canvas. For `gate`, `chain`, `fabric` and `shear` it keeps one **Export Video**
 dialog open and renders the clip three times in it: a PNG sequence, which keeps
 alpha, then a transparent WebM that inherits that setting, then a second WebM
 from the same fields. Both WebM reels are decoded at the same reel frames and
@@ -117,6 +121,27 @@ Every capture is reduced inside the browser to coverage, painted bounding box,
 mean painted colour, a 16x16 painted-cell grid and a 16x16 mean-RGB grid; no
 image is stored in the report and no image is read by a person.
 `reference/pixels.json` holds those numbers.
+
+`shear` is the sheared-affine fixture from `reference/shear`: its stage frames are
+`0`, `12` and `24` at 24 fps, the `0 s`, `0.5 s` and `1 s` turn poses that the
+browser/native parity case of the same name renders at the same timestamps. Its
+weighted mesh names an asset with no texture bytes, so the stage and both
+exporters draw the shared white fallback over the skewed rect and the child arm,
+and the three frames differ only through the keyed X/Y torso shear and the arm
+rotation. The document authors no mesh or attachment keys, so the exported
+pixels prove the skinned result of the bone tracks rather than keyed vertices;
+the parity capture and the committed native baseline agree with these frames at
+the same three times.
+
+A focused run names one or more projects, so a changed fixture does not pay for
+the whole snapshot:
+
+```sh
+REFERENCE_PIXELS_SAMPLES=shear NODE_PATH="$PWD/../../runs/node_modules" node tests/reference-pixels.mjs ../../runs/reference-pixels
+```
+
+A filtered verify only has to find its own samples in the committed snapshot,
+and a filtered update keeps every other project's numbers.
 
 The RGB grid is what makes a textured mesh testable: a weighted cloth can fold
 inside an unchanged silhouette, so occupancy alone would not notice. `fabric`
@@ -141,15 +166,22 @@ because a decoded WebM probe may present a neighbouring reel frame, the video
 path fits its own camera and passes through limited-range YUV. The stage
 capture is repeated after seeking away and back and must reproduce identically.
 
-Measured on the committed snapshot: a second run reproduces all 33 frames with
-zero drift on every metric, and the widest cross-product pair is `fabric#25` at
-9.5% coverage and 17 colour levels, inside the documented bounds.
+Measured on the committed snapshot: the full run behind the other projects
+reproduced its 33 frames with zero drift on every metric, and its widest
+cross-product pair is `fabric#25` at 9.5% coverage and 17 colour levels, inside
+the documented bounds. A filtered run of `shear` reproduces its nine frames with
+zero drift on every metric, its worst cross-product pair is `png:shear#1` at
+0.35% coverage and two colour levels, and its WebM probe 13 presents the media
+time `0.500 s` the parity capture uses.
 
 Regenerate the snapshot after an intended pose or renderer change:
 
 ```sh
 UPDATE_REFERENCE_PIXELS=1 NODE_PATH="$PWD/../../runs/node_modules" node tests/reference-pixels.mjs ../../runs/reference-pixels
 ```
+
+Adding `REFERENCE_PIXELS_SAMPLES=shear` to either command limits the run to the
+named projects.
 
 Limitations of this pass:
 
@@ -169,6 +201,10 @@ Limitations of this pass:
   default alpha and background settings, and 24 fps. Changing any of them is a
   deliberate regeneration.
 - Timing, audio and codec metadata are out of scope; this pass judges pixels.
+- `reference/mesh` no longer presents a stage canvas in the current editor build,
+  so a run over every project stops before its first sample. `shear` and the
+  other projects re-verify through `REFERENCE_PIXELS_SAMPLES` until that fixture
+  draws again.
 
 ## Browser renderer baselines
 

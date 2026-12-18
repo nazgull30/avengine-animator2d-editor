@@ -49,6 +49,7 @@ next to them, and a run refuses to continue when the two disagree.
 | `mask` | `reference/marionette` | `wave` | 0, 0.75, 1.4 | `upper` `SlotRangeMask` clipping half the rig |
 | `motion` | `examples/spineboy` | `run` | 0, 0.3, 0.6 | Second textured rig, distinct poses at distinct times |
 | `orbit` | `examples/orbit` | `wave` | 0, 0.5, 1.5 | Portable illustrated parts at three stepped poses |
+| `shear` | `reference/shear` | `fold` | 0, 0.5, 1 | Keyed X/Y shear on a torso, a child arm and a weighted mesh |
 
 ## Commands
 
@@ -86,8 +87,8 @@ the native side. The WebGL2 run repeats the capture step with
 
 The comparison of record is in
 [`reference/browser-parity/README.md`](../../reference/browser-parity/README.md):
-both backends matched all 18 committed frames, and the same tolerances rejected
-all 6 declared neighbouring frames and all 6 panned-camera controls.
+both backends matched all 21 committed frames, and the same tolerances rejected
+all 7 declared neighbouring frames and all 7 panned-camera controls.
 
 The table lives in `Tolerance::for_case` and each entry is calibrated against the
 measured difference of that case with margin, while staying tighter than its
@@ -102,6 +103,7 @@ frame.
 | `mask` | 6 % | 4 | 6 % | — | — | — |
 | `motion` | 3 % | 3 | 3 % | 8 | 3.0 | 24 |
 | `orbit` | 2 % | 3 | 2 % | 6 | 2.0 | 16 |
+| `shear` | 2 % | 3 | 2 % | 6 | 2.0 | 16 |
 
 Why these numbers:
 
@@ -119,7 +121,7 @@ Why these numbers:
 - A wrong frame must be rejected by the same table. Each case declares its wrong
   frame: the next stride (`sprites`), the open jaw (`tint`), the far fold
   (`meshes`), the raised arm (`mask`), the next stride (`motion`) and the next
-  stepped pose (`orbit`).
+  stepped pose (`orbit`) and the fold shear (`shear`).
 - A misalignment control pans the camera by `width / 50 / zoom` rig units (about
   6.4 output pixels) for the first frame of every case and must be rejected.
 
@@ -192,6 +194,9 @@ and the cold frame. Nothing under `runs/` is committed.
 - `reference/mesh` cannot be a case: its mesh names an `atlas` asset with no
   texture bytes, so the video exporter refuses the frame. The textured
   `examples/fabric` mesh covers that path instead.
+- `shear` carries a weighted mesh with no texture bytes on purpose: both hosts
+  draw the shared white fallback, so its colour record proves the fallback
+  matches while the coverage, bbox and grid prove the skewed geometry.
 - The editor's reference shape artwork is a placeholder palette with rounded
   corners, so shape-only cases compare geometry only and their bound is wider
   (6 % instead of 2–3 %).
