@@ -52,6 +52,7 @@ import {
   RendererStatusLine,
 } from "./renderer/Status";
 import { WebGpuStage } from "./renderer/WebGpuStage";
+import { releaseStageHost } from "./renderer/stageHost";
 import { StageOverlays } from "./renderer/overlays/StageOverlays";
 import { MeshOverlays } from "./renderer/overlays/MeshOverlays";
 import { blendedCorrectiveOffsets, deformVertices } from "./renderer/overlays/meshPreview";
@@ -311,6 +312,12 @@ function AnimatorEditor({
     writeRendererChoice(browserRendererStorage(), choice);
     setRendererStatus(choice === "webgpu" ? { kind: "loading" } : { kind: "pixi" });
   };
+  // A fallback or an explicit switch to PixiJS must not keep a GPU device
+  // alive: the stage keeps it across project opens, the studio frees it when
+  // the Rust stage is no longer presenting.
+  React.useEffect(() => {
+    if (rendererChoice !== "webgpu") releaseStageHost();
+  }, [rendererChoice]);
   const gpuRon = React.useMemo(() => {
     if (!gpuStage) return "";
     try {

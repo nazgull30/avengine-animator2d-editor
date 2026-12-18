@@ -6,9 +6,10 @@
 //
 // The run covers WebGPU, WebGPU present but refusing an adapter, WebGPU shadowed
 // so the WebGL2 fallback presents, neither backend (PixiJS), a lost WebGPU
-// device, a lost and restored WebGL2 context, repeated example (project)
-// switching on both Rust backends, a burst of superseded opens, and a
-// frame-timing and heap-growth sample on each backend.
+// device recreated on a fresh device, a lost and restored WebGL2 context,
+// repeated example (project) switching on both Rust backends with device and
+// artwork replacement checks, a burst of superseded opens, and a frame-timing
+// and heap-growth sample on each backend.
 //
 // It records the actual browser build and the adapter strings it found, so the
 // evidence says which engine and GPU the result belongs to. Each switching run
@@ -30,7 +31,7 @@ import { readFile, mkdir, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { dirname, extname, join, normalize, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { captureMetrics, decodePng } from "./png-metrics.mjs";
+import { captureMetrics, decodePng, paintMetrics } from "./png-metrics.mjs";
 
 const { chromium } = createRequire(import.meta.url)("playwright");
 const editor = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -248,7 +249,11 @@ const countDevices = () => {
     const requestDevice = adapter.requestDevice.bind(adapter);
     adapter.requestDevice = async (...rest) => {
       counters.webgpu += 1;
-      return requestDevice(...rest);
+      const device = await requestDevice(...rest);
+      // The latest real device, so a switching run can destroy it and watch the
+      // stage request a replacement.
+      globalThis.__compatDevice = device;
+      return device;
     };
     return adapter;
   };
@@ -278,29 +283,61 @@ async function openExample(page, skin) {
   assert.fail(`example ${skin} is listed in the menu`);
 }
 
+/** A text-only signature of the stage artwork, for replacement checks. */
+async function artwork(page) {
+  const canvas = page.locator('[data-renderer="webgpu"] canvas');
+  let previous = null;
+  for (let attempt = 0; attempt < 25; attempt += 1) {
+    await settle(page);
+    const image = decodePng(await canvas.screenshot());
+    const colours = captureMetrics(image);
+    if (colours.opaque > 0.9 && colours.nonUniform > 0.02) {
+      const paint = paintMetrics(image);
+      const signature = JSON.stringify({
+        colours: colours.colours,
+        nonUniform: Number(colours.nonUniform.toFixed(3)),
+        coverage: paint.coverage,
+        bbox: paint.bbox,
+        grid: paint.grid.map((value) => Number(value.toFixed(2))),
+      });
+      // A compositor screenshot can lag the latest present, so only two equal
+      // captures in a row count as the artwork this project presents.
+      if (signature === previous) return signature;
+      previous = signature;
+    }
+    await page.waitForTimeout(100);
+  }
+  assert.fail("stage artwork stayed blank or unstable");
+}
+
 /** One presented project open, read from the stage's own receipts. */
-const stageFacts = (page, skin) =>
-  page.evaluate((name) => {
+const stageFacts = async (page, skin) => {
+  await settle(page);
+  const facts = await page.evaluate((name) => {
     const host = document.querySelector('[data-renderer="webgpu"]');
+    const canvas = host?.querySelector("canvas");
     return {
       skin: name,
       generation: Number(host?.getAttribute("data-renderer-generation")),
       paints: Number(host?.getAttribute("data-paints")),
       items: Number(host?.getAttribute("data-items")),
       canvases: host?.querySelectorAll("canvas").length ?? 0,
-      // The workspace remounts the editor per opened project, so the host node
-      // and its Rust device are replaced while the generation number restarts.
-      remounted: host?.dataset.compatTag !== "kept",
+      frameTime: host?.getAttribute("data-frame-time"),
+      // The canvas carries the tag across a remounted editor when its host was
+      // kept; a fresh canvas means the previous device was not reused.
+      retained: canvas?.dataset.compatTag === "kept",
     };
   }, skin);
+  return { ...facts, artwork: await artwork(page) };
+};
 
 /** Open every listed example in order and measure what the run cost. */
 async function switchProjects(page, order) {
   const countsBefore = await devices(page);
   const before = await heap(page);
   await page.evaluate(() => {
-    const host = document.querySelector('[data-renderer="webgpu"]');
-    if (host) host.dataset.compatTag = "kept";
+    const canvas = document.querySelector('[data-renderer="webgpu"] canvas');
+    if (canvas) canvas.dataset.compatTag = "kept";
   });
   const stages = [];
   for (const skin of order) {
@@ -321,9 +358,11 @@ async function switchProjects(page, order) {
 /**
  * Assert one switching run and return what it measured.
  *
- * A remounted editor builds a fresh generation, so the device count grows by
- * one per remount rather than staying fixed. Recording both numbers is what
- * makes that cost visible; nothing here pretends the device is reused.
+ * The primary stage keeps its canvas and device across the remounted editor, so
+ * a sequence of project opens adds no device and keeps the same canvas. Every
+ * replacement has to present its own artwork: the three examples differ, and a
+ * second visit to an example reproduces its earlier frame rather than the
+ * previous project's textures.
  */
 function checkSwitching(measured, wasm, backend) {
   const { stages, before, after, countsBefore, countsAfter } = measured;
@@ -337,19 +376,33 @@ function checkSwitching(measured, wasm, backend) {
     assert.equal(stage.canvases, 1, `one Rust canvas presents for ${stage.skin}`);
     assert.ok(stage.items > 0, `${stage.skin} draws items`);
     assert.ok(stage.paints > 0, `${stage.skin} paints at least one frame`);
+    assert.ok(stage.artwork, `${stage.skin} presents readable artwork`);
+    assert.equal(stage.retained, true, `${stage.skin} reuses the primary stage canvas`);
   }
   assert.equal(wasm, 1, "one wasm fetch for all switches");
-  assert.ok(
-    created[backend] >= 1 && created[backend] <= stages.length,
-    `one ${backend} device per project open: ${JSON.stringify(created)}`,
+  assert.equal(
+    created[backend],
+    0,
+    `project opens reuse one ${backend} device: ${JSON.stringify(created)}`,
   );
+  const artwork = stages.map((stage) => stage.artwork);
+  const first = artwork.slice(0, 3);
+  assert.equal(new Set(first).size, 3, "three examples present three distinct artworks");
+  for (let index = 3; index < stages.length; index += 1) {
+    assert.equal(
+      artwork[index],
+      first[index % 3],
+      `${stages[index].skin} presents its own artwork after replacement`,
+    );
+  }
   const growthMb = before === null || after === null ? null : (after - before) / 1048576;
   if (growthMb !== null) assert.ok(growthMb < 64, `heap growth stays bounded: ${growthMb.toFixed(1)} MiB`);
   return {
     backend,
     switches: stages.length,
-    freshHosts: stages.filter((stage) => stage.remounted).length,
+    freshCanvases: stages.filter((stage) => !stage.retained).length,
     devicesCreated: created,
+    artworks: artwork,
     heapBefore: before,
     heapAfter: after,
     growthMb,
@@ -615,10 +668,11 @@ try {
     await context.close();
   }
 
-  // 6. A lost WebGPU device: the documented fallback returns to PixiJS and the
-  // unsaved edit survives; the WebGL2 package is not silently rebuilt.
+  // 6. A lost WebGPU device is recreated on a fresh device: the stage keeps
+  // presenting on WebGPU, replays the unsaved edit and leaves the remembered
+  // preference alone; the WebGL2 package is not silently rebuilt.
   {
-    const { context, page, own } = await open(() => {
+    const { context, page, own } = await open(countDevices, () => {
       const gpu = navigator.gpu;
       if (!gpu) return;
       const requestAdapter = gpu.requestAdapter.bind(gpu);
@@ -648,13 +702,37 @@ try {
       await page.getByLabel("Note text").fill("compatibility device loss note");
       await page.getByRole("button", { name: "Save note" }).click();
       await page.waitForFunction(() => document.body.innerText.includes("Unsaved changes"));
+      const host = page.locator('[data-renderer="webgpu"]');
+      const generationBefore = Number(await host.getAttribute("data-renderer-generation"));
+      const countsBefore = await devices(page);
       await page.evaluate(() => window.__compatDevice?.destroy());
-      await waitRenderer(page, "fallback");
-      const statusText = await page.locator("[data-renderer-status]").innerText();
-      assert.match(statusText, /device was lost/i);
-      assert.equal(await page.locator('[data-renderer="webgpu"]').count(), 0);
-      await page.locator(".stage canvas").first().waitFor();
-      assert.equal(await pixiHidden(page), false, "PixiJS presents after the device loss");
+      // A real loss requests exactly one replacement device and rebuilds the
+      // generation from the current document, plan and playhead.
+      await page.waitForFunction(
+        (value) =>
+          Number(
+            document.querySelector('[data-renderer="webgpu"]')?.getAttribute("data-renderer-generation"),
+          ) > value,
+        generationBefore,
+        { timeout: 90_000 },
+      );
+      await waitStage(page);
+      const countsAfter = await devices(page);
+      assert.equal(
+        countsAfter.webgpu - countsBefore.webgpu,
+        1,
+        "a lost device is replaced by one new device",
+      );
+      const status = page.locator("[data-renderer-status]");
+      assert.equal(await status.getAttribute("data-renderer-backend"), "webgpu");
+      assert.equal(await status.getAttribute("data-renderer-status"), "recovered");
+      assert.equal(await page.locator('[data-renderer="webgpu"] canvas').count(), 1);
+      assert.equal(
+        await page.evaluate(() => globalThis.localStorage.getItem("avengine.animator.renderer")),
+        null,
+        "a device recreation does not fall back to the PixiJS preference",
+      );
+      const metrics = await pixels(page.locator('[data-renderer="webgpu"] canvas'), page);
       assert.match(
         await page.locator(".documentName").locator("..").innerText(),
         /Unsaved changes/,
@@ -663,9 +741,17 @@ try {
       await page.getByRole("button", { name: "Save JSON", exact: true }).click();
       const saved = JSON.parse(await readFile(await (await download).path(), "utf8"));
       assert.match(JSON.stringify(saved), /compatibility device loss note/);
-      evidence.coverage.deviceLost = { statusText, dialog: handled };
-      note(`device lost: ${statusText}; unsaved edit exported`);
-      assert.deepEqual(own, [], "a lost device raises no page error");
+      evidence.coverage.deviceLost = {
+        statusText: await status.innerText(),
+        devices: countsAfter.webgpu - countsBefore.webgpu,
+        metrics,
+        dialog: handled,
+      };
+      note(
+        `device recreated: ${await status.innerText()}; one new device, ` +
+          `${metrics.colours} colours, unsaved edit exported`,
+      );
+      assert.deepEqual(own, [], "a recreated device raises no page error");
     } else {
       evidence.limitations.push("device-loss path needs a real WebGPU device");
     }
@@ -694,8 +780,8 @@ try {
     evidence.coverage.switching = summary;
     note(
       `switching (WebGL2 fallback): ${summary.switches} project opens, one wasm fetch, ` +
-        `${summary.freshHosts} fresh host node(s), ` +
-        `${summary.devicesCreated.webgl2} WebGL2 device(s), ${heapNote(summary)}`,
+        `${summary.freshCanvases} fresh canvas(es), ` +
+        `${summary.devicesCreated.webgl2} new WebGL2 device(s), ${heapNote(summary)}`,
     );
     assert.deepEqual(own, [], "no page error while the WebGL2 stage is remounted");
 
@@ -717,9 +803,10 @@ try {
     assert.equal(burstStage.canvases, 1, "one canvas after a burst of project opens");
     assert.ok(burstStage.paints > 0, "the burst presents a frame");
     const burstDevices = burstAfter.webgl2 - burstBefore.webgl2;
-    assert.ok(
-      burstDevices >= 1 && burstDevices <= 3,
-      `a burst of three opens builds at most three devices: ${burstDevices}`,
+    assert.equal(
+      burstDevices,
+      0,
+      `a burst of three opens reuses the stage WebGL2 device: ${burstDevices}`,
     );
     evidence.coverage.rapidRemounts = {
       opens: 3,
@@ -797,8 +884,8 @@ try {
       evidence.coverage.switchingWebgpu = summary;
       note(
         `switching (WebGPU): ${summary.switches} project opens, one wasm fetch, ` +
-          `${summary.freshHosts} fresh host node(s), ` +
-          `${summary.devicesCreated.webgpu} WebGPU device(s), ${heapNote(summary)}`,
+          `${summary.freshCanvases} fresh canvas(es), ` +
+          `${summary.devicesCreated.webgpu} new WebGPU device(s), ${heapNote(summary)}`,
       );
       // Cancellation on the preferred backend as well: one open supersedes
       // another before its device finishes presenting.
@@ -816,9 +903,10 @@ try {
       const burstDevices = burstAfter.webgpu - burstBefore.webgpu;
       assert.equal(burstStage.canvases, 1, "one canvas after a WebGPU burst");
       assert.ok(burstStage.paints > 0, "the WebGPU burst presents a frame");
-      assert.ok(
-        burstDevices >= 1 && burstDevices <= 2,
-        `a two-open burst builds at most two WebGPU devices: ${burstDevices}`,
+      assert.equal(
+        burstDevices,
+        0,
+        `a two-open burst reuses the stage WebGPU device: ${burstDevices}`,
       );
       evidence.coverage.rapidRemountsWebgpu = {
         opens: 2,
@@ -826,6 +914,53 @@ try {
         canvases: burstStage.canvases,
         paints: burstStage.paints,
       };
+
+      // Recovery: destroy the device the switching run reused, then read the
+      // rebuilt generation's own artwork. Exactly one replacement device is
+      // requested, the project and playhead are replayed, and no fallback
+      // preference is written.
+      const beforeLoss = await stageFacts(page, "fabric");
+      const lossCounts = await devices(page);
+      await page.evaluate(() => globalThis.__compatDevice?.destroy());
+      await page.waitForFunction(
+        (value) =>
+          Number(
+            document.querySelector('[data-renderer="webgpu"]')?.getAttribute("data-renderer-generation"),
+          ) > value,
+        beforeLoss.generation,
+        { timeout: 90_000 },
+      );
+      await waitStage(page);
+      const afterLoss = await stageFacts(page, "fabric");
+      const recoveryCounts = await devices(page);
+      assert.equal(
+        recoveryCounts.webgpu - lossCounts.webgpu,
+        1,
+        "a real loss requests exactly one replacement device",
+      );
+      assert.equal(afterLoss.retained, false, "the lost canvas is replaced, not reused");
+      assert.equal(
+        afterLoss.artwork,
+        beforeLoss.artwork,
+        "the replacement presents the same project artwork",
+      );
+      const recoveryStatus = page.locator("[data-renderer-status]");
+      assert.equal(await recoveryStatus.getAttribute("data-renderer-backend"), "webgpu");
+      assert.equal(await recoveryStatus.getAttribute("data-renderer-status"), "recovered");
+      assert.equal(
+        await page.evaluate(() => globalThis.localStorage.getItem("avengine.animator.renderer")),
+        null,
+        "recovery keeps the renderer preference untouched",
+      );
+      evidence.coverage.deviceRecovery = {
+        generation: afterLoss.generation,
+        devices: recoveryCounts.webgpu - lossCounts.webgpu,
+        artwork: afterLoss.artwork,
+      };
+      note(
+        `device recovery: generation ${afterLoss.generation}, one new device, ` +
+          `artwork ${afterLoss.artwork.slice(0, 8)} presented again`,
+      );
     }
     assert.deepEqual(own, [], "no page error while the WebGPU stage is remounted");
     await context.close();
