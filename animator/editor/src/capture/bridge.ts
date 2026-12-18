@@ -15,8 +15,12 @@ import type { CaptureSource } from "./frame";
 import { capturePreviewPng, type PreviewCapture, type PreviewCaptureRequest } from "./preview";
 import {
   CaptureRequestError,
+  normalizeCaptureRequest,
   type CaptureCamera,
 } from "./request";
+import { encodePngBase64 } from "./png";
+import { fitCaptureCamera } from "./fit";
+import { HostedCapture, type CaptureHost, type CaptureStats } from "./handler";
 
 /** Largest captured side the bridge protocol accepts, matching screenshots. */
 export const MAX_BRIDGE_CAPTURE_SIDE = 1024;
@@ -126,4 +130,91 @@ export function bridgeScreenshotResult(
 /** Camera that centres a document at unit scale in one cell. */
 export function centeredCamera(width: number, height: number): CaptureCamera {
   return { scale: 1, origin_px: [width / 2, height / 2] };
+}
+
+/** Explicit frame a screenshot handler captures through the clean path. */
+export type ScreenshotCaptureRequest = {
+  readonly width: number;
+  readonly height: number;
+  readonly time_s: number;
+  readonly clip?: string | null;
+  readonly skin?: string;
+  readonly pose?: string | null;
+  readonly alpha?: number;
+  /** Explicit camera; omitted measures the artwork and fits it to the target. */
+  readonly camera?: CaptureCamera;
+};
+
+/** Long-lived screenshot capture: one device and an immediate seek per call. */
+export type ScreenshotHandler = {
+  screenshot(request: ScreenshotCaptureRequest): Promise<BridgeToolResult>;
+  readonly stats: CaptureStats;
+  close(): void;
+};
+
+/**
+ * Open a screenshot handler bound to the editor's document.
+ *
+ * The result is the exact `animator_screenshot` envelope the canvas tool
+ * returns, so a caller can switch producers without changing its parser.
+ * Overlay screenshots stay on the canvas tool until overlay capture lands.
+ */
+export function createScreenshotHandler(
+  host: CaptureHost,
+  options: { module?: unknown } = {},
+): ScreenshotHandler {
+  const hosted = new HostedCapture(host, options);
+  return {
+    get stats() {
+      return hosted.stats;
+    },
+    async screenshot(request) {
+      const current = host.current();
+      const clip = request.clip === undefined ? current.clip : request.clip;
+      const skin = request.skin ?? current.skin;
+      const pose = request.pose ?? null;
+      const alpha = request.alpha ?? 1;
+      // Resolve size, plan and alpha before touching the device.
+      const normalized = normalizeCaptureRequest({
+        width: request.width,
+        height: request.height,
+        clip,
+        skin,
+        pose,
+        time_s: request.time_s,
+        camera: request.camera ?? centeredCamera(request.width, request.height),
+        alpha,
+      });
+      if (
+        normalized.width > MAX_BRIDGE_CAPTURE_SIDE ||
+        normalized.height > MAX_BRIDGE_CAPTURE_SIDE
+      ) {
+        throw new CaptureRequestError(
+          "invalid_request",
+          `a screenshot side must be at most ${MAX_BRIDGE_CAPTURE_SIDE}`,
+        );
+      }
+      const { session, revision } = await hosted.ensure(normalized.width, normalized.height);
+      const camera =
+        request.camera ??
+        (await fitCaptureCamera(session, {
+          width: normalized.width,
+          height: normalized.height,
+          clip: normalized.clip,
+          skin: normalized.skin,
+          pose: normalized.pose,
+          times_s: [normalized.time_s],
+        }));
+      const frame = await session.frame({ ...normalized, camera });
+      const png = await encodePngBase64({
+        width: frame.width,
+        height: frame.height,
+        rgba: frame.rgba,
+      });
+      return bridgeScreenshotResult(png, revision, frame.width, frame.height);
+    },
+    close() {
+      hosted.close();
+    },
+  };
 }
