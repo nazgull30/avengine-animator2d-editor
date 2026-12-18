@@ -68,7 +68,8 @@ export const LAUNCHER_FILES = [
  * `protocol-stdio.mjs` frame it, `tools.json` is the advertised tool list, and
  * `standalone.mjs` holds the document store, and `scope.mjs` bounds the
  * clip-note read and authorizes the layer-scoped selected edit, while `reach.mjs`
- * and `preview.mjs` hold the composed IK reach and preview helpers. `bridge.mjs`
+ * and `preview.mjs` hold the composed IK reach and preview helpers, and
+ * `native-preview.mjs` owns the standalone native sidecar call. `bridge.mjs`
  * with its two helper modules is the live-browser transport the launcher
  * starts in bridge mode; `server.mjs` imports it by name, so it is required,
  * not optional.
@@ -82,6 +83,7 @@ export const MCP_FILES = [
   "scope.mjs",
   "reach.mjs",
   "preview.mjs",
+  "native-preview.mjs",
   "bridge.mjs",
   "bridge-protocol.mjs",
   "bridge-validators.mjs",

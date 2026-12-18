@@ -51,6 +51,17 @@ export const BRIDGE_ONLY_TOOL_NAMES = Object.freeze([
   'animator_screenshot',
 ]);
 
+/**
+ * Additive tool names served only by the standalone native owner.
+ *
+ * `animator_native_preview` renders the private document through the local
+ * Rust sidecar, so there is no live editor owner to forward it to. Bridge mode
+ * keeps the browser-backed `animator_preview` and never advertises this name;
+ * standalone mode advertises the native name and never advertises the browser
+ * one, so an agent discovers exactly the preview its session can serve.
+ */
+export const STANDALONE_ONLY_TOOL_NAMES = Object.freeze(['animator_native_preview']);
+
 /** The bridge-only names the previous server already advertised. */
 export const PREVIOUS_BRIDGE_TOOL_NAMES = Object.freeze(BRIDGE_ONLY_TOOL_NAMES.slice(0, 2));
 
@@ -156,25 +167,27 @@ export function redactSecrets(text, secrets = []) {
 /**
  * Tool definitions advertised for one mode.
  *
- * `tools.json` lists all twenty tools in six blocks: the nine legacy
+ * `tools.json` lists all twenty-one tools in seven blocks: the nine legacy
  * standalone names, the two additive target tools, the checkpoint tool, the
- * additive reach tool, the additive motion-variant preview tool, then the
- * bridge-only entries last. Standalone mode
- * filters the bridge-only names by name; bridge mode advertises every entry, so
- * the two target tools, `animator_checkpoint`, `animator_reach` and
- * `animator_variants` are live in
- * both modes and `animator_view`, `animator_assets`, `animator_library` and
- * `animator_screenshot` stay bridge-only. The checkpoint, reach and variant
- * schemas are
- * one definition for both owners each, so their costs are budgeted on their own
- * rather than folded into either mode's ceiling.
+ * additive reach tool, the additive motion-variant preview tool, the
+ * standalone-only native preview, then the bridge-only entries last.
+ * Standalone mode filters the bridge-only names; bridge mode filters the
+ * standalone-only name, so the two target tools, `animator_checkpoint`,
+ * `animator_reach` and `animator_variants` are live in both modes,
+ * `animator_native_preview` is live only in standalone and `animator_view`,
+ * `animator_assets`, `animator_library` and `animator_screenshot` stay
+ * bridge-only. The checkpoint, reach, variant and native preview schemas are
+ * one definition per owner, so their costs are budgeted on their own rather
+ * than folded into either mode's ceiling.
  *
  * @param {ReadonlyArray<{name: string}>} tools Complete advertised tool list.
  * @param {boolean} bridge Whether this process is backed by the browser bridge.
  * @returns {ReadonlyArray<{name: string}>} Tool definitions for the mode.
  */
 export function toolsForMode(tools, bridge) {
-  if (bridge) return tools;
+  if (bridge) {
+    return tools.filter((tool) => !STANDALONE_ONLY_TOOL_NAMES.includes(tool.name));
+  }
   return tools.filter((tool) => !BRIDGE_ONLY_TOOL_NAMES.includes(tool.name));
 }
 
