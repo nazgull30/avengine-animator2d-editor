@@ -1,7 +1,7 @@
 # Editing overlays
 
-Renderer-independent descriptions for the skeletal, path, mesh and weight
-editing overlays. The builders read world coordinates and the shared camera,
+Renderer-independent descriptions for the skeletal, path, mesh, balance and
+weight overlays. The builders read world coordinates and the shared camera,
 then return screen-space primitives, so the PixiJS stage and a future WebGPU
 overlay encoder can draw the same data without a second projection path.
 
@@ -12,6 +12,7 @@ overlay encoder can draw the same data without a second projection path.
 | [`skeletal.ts`](skeletal.ts) | Bones, joints, world axes and every editor handle kind |
 | [`path.ts`](path.ts) | Authored bone paths, cubic flattening, anchor/control handles, the sampled motion guide and a guide-only overlay |
 | [`live.ts`](live.ts) | Live bones, joints and guides from one sampled pose plus the authored bone lengths |
+| [`balance.ts`](balance.ts) | Rendered silhouette rings, support points and centre of mass from one balance report |
 | [`mesh.ts`](mesh.ts) | Triangle wireframe, influence-coloured vertices, weight locks, the selected vertex, brush feedback, corrective and deform accents and vertex hit testing |
 | [`weightColors.ts`](weightColors.ts) | The five-stop influence palette shared with the PixiJS weight overlay |
 | [`canvas.ts`](canvas.ts) | The single Canvas2D painter, device-pixel scaling and real font metrics for labels |
@@ -141,6 +142,14 @@ keys bracketing the sampled deform time. The canvas takes no pointer input, so
 `MeshSetup` and `WeightBrush` keep owning vertex dragging, geometry commands and
 the weight stroke; they receive the centred camera the Rust pane uses, which
 keeps their input aligned under zoom and a device-pixel pane.
+
+A clean stage screenshot has no canvas to read, so
+[`../../capture/overlay.ts`](../../capture/overlay.ts) consumes the same
+descriptions: it derives a device-pixel `ViewTransform` from the capture target,
+builds the bones and motion guide from the capture's own seek and paints them
+with the shared Canvas2D painter over the Rust readback. `animator_screenshot`
+therefore keeps its requested overlays on the captured frame without mounting or
+reading a PixiJS stage.
 
 ## Stage overlay checks
 

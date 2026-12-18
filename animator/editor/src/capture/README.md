@@ -127,6 +127,23 @@ localized capture error instead of rendering nothing.
   artwork alone. Artwork painted in exactly the clear colour is treated as
   background too — a limit of the shared pass, not of this module.
 
+## Composed plans for preview surfaces
+
+A clean capture derives its plan from `clip`, `skin` and `pose`, so it always
+evaluates exactly one of each. A request may instead name its own `plan`: the
+JSON the WASM renderer validates once and seeks per playhead. That is how the
+secondary surfaces render what the editor would show without touching it —
+
+- [preview](../preview/README.md) presents one sheet per request, reloading the
+  document on its one offscreen device between compared versions;
+- the [rehearsal monitor](../rehearsal/capture.ts) keeps one device for its
+  lifetime and installs a crossfade plan so the monitored blend is the runtime's
+  own crossfade rather than a JavaScript approximation.
+
+Both read the frames back and compose them on a Canvas2D sheet, and both release
+the device they opened. A plan request is validated by the renderer like any
+other: an unknown clip, skin or mask id is an error, not a silent empty frame.
+
 ## Editor exports
 
 The Export Video dialog's **PNG sequence** and **Sprite sheet** actions use this
@@ -174,17 +191,25 @@ tools can switch to:
   as unsupported rather than silently rendered without them, so the canvas path
   stays authoritative for those until overlay integration.
 - `createScreenshotHandler(host)` seeks the requested playhead, fits when no
-  camera is given and returns that same screenshot envelope.
+  camera is given and returns that same screenshot envelope. An optional
+  overlay camera and description are painted over the readback pixels, so a
+  requested bones or motion-guide layer lands on the frame the Rust pass
+  rendered; without one the clean capture is returned untouched.
 
 Both handlers take the document from a host (`source`, `revision`, `current`)
 and never write it. The editor's `Connection` wires them when the Rust renderer
 is selected: `onPreview` captures the named timestamps on the offscreen
 renderer, and `animator_screenshot` captures the current playhead, selected clip
-and skin through the stage's own camera. Requests that ask for bones or
-diagnostic overlays keep the existing Pixi canvas route, and a Pixi default, an
-unusable package or a missing adapter also falls back to it. The handlers read
-the live session, so an unsaved edit reaches the very next capture without
-reopening the device, and the screenshot envelope keeps the document revision.
+and skin through the stage's own camera. A screenshot that asks for `bones` or
+one of the supported overlays builds the renderer-independent Canvas2D
+descriptions from that same seek, projects them with a device-pixel camera
+derived from the capture target and paints them over the readback, so no Pixi
+canvas is read. An overlay this path cannot draw is reported as unsupported
+instead of drawn differently; a Pixi default, an unusable package or a missing
+adapter falls back to the canvas route, which refuses requested overlays. The
+handlers read the live session, so an unsaved edit reaches the very next
+capture without reopening the device, and the screenshot envelope keeps the
+document revision.
 
 ## Verification
 
@@ -193,8 +218,10 @@ node --test tests/capture-request.mjs      # request, alpha, sheet, envelopes; n
 node tests/capture-frame.mjs               # real offscreen pixels, seek and document state
 AVENGINE_CAPTURE_BACKEND=webgl2 node tests/capture-frame.mjs  # same PNG and sheet checks, forced WebGL2
 node tests/capture-handlers.mjs            # fitted camera, immediate seek, edit freshness
+node --experimental-strip-types --test tests/capture-overlay.mjs  # overlay camera on a capture target
 node tests/capture-bridge.mjs              # real editor, real bridge tool calls, WebGPU route
 AVENGINE_CAPTURE_BACKEND=webgl2 node tests/capture-bridge.mjs  # same flow, forced WebGL2
+AVENGINE_CAPTURE_DPR=2 node tests/capture-bridge.mjs           # same flow at device ratio 2
 node tests/capture-export.mjs              # editor PNG archive and sheet, with a stub renderer
 ```
 
@@ -227,10 +254,14 @@ MCP server in bridge mode and the real `Connection`: the page is opened with
 clean frame is recognised by the shared Rust clear colour, so a check cannot
 pass from a Pixi canvas. It seeks the playhead, makes an unsaved inspector
 edit, and checks that both captures change, that the screenshot envelope
-revision follows the session, that bones and overlay previews still come from
-the canvas route, and that switching the renderer back to PixiJS restores the
-canvas screenshot. It then zooms and pans the stage, seeks and edits again, and
-compares each screenshot with the presented canvas: the normalized
+revision follows the session, that a requested bones or motion-guide screenshot
+changes a measurable number of decoded pixels over the clean capture while the
+clear corner survives, that an unsupported overlay name is refused before any
+capture, that bones and overlay previews still come from the canvas route, and
+that switching the renderer back to PixiJS restores the canvas screenshot and
+refuses a requested overlay with `unsupported`. It then zooms and pans the
+stage, seeks and edits again, and compares each screenshot with the presented
+canvas: the normalized
 bounding box, coverage share and painted centroid must match, and the same
 check runs after mirroring in Preview. Pixels are decoded only into text
 metrics. Without a built package, Playwright or a GPU adapter it prints one
@@ -242,6 +273,9 @@ backend and every clean preview and screenshot must still carry the Rust clear
 colour, change after a seek, follow an unsaved edit and mirror with the canvas.
 The same assertions therefore fail if a supported request silently drops to the
 canvas route, while the WebGPU run keeps the WebGPU pixel receipts.
+`AVENGINE_CAPTURE_DPR=2` runs the page at two device pixels per CSS pixel, so the
+overlay camera is proven to carry the ratio and the uniform shrink instead of
+the CSS grid.
 
 ### Measured result
 
@@ -294,16 +328,24 @@ served by Vite in dev, Orbit project:
 
 ```text
 preview:      320x160, 2 flat colours, 18.2% non-uniform, corner 10/13/18/255
-screenshot:   760x167 (stage backing store), t=0 and t=0.5 differ by hash
+screenshot:   760x333 (stage backing store), t=0 and t=0.5 differ by hash
+bones:        2864 pixels (1.1%) changed over the clean capture, clear corner kept
+motion guide: 78 pixels changed, node "root" at the selected clip
+refusal:      overlays:["silhouette"] -> parse_error, no image, no prompt
 unsaved edit: r0 -> r1, screenshot hash changed, envelope revision matched
-zoom+pan:     bbox 0.000/0.000/0.505/1.000, coverage 35.7%, canvas 16x16 grid matched
+zoom+pan:     bbox 0.000/0.000/0.645/1.000, coverage 34.6%, canvas 16x16 grid matched
 zoomed seek:  t=0.25 differs by hash, then an unsaved edit r2; centroid
-              0.137/0.575 matched the canvas
-mirror:       1024x234 preview pane, screenshot and canvas mirrored together
-overlays:     bones and overlays render 489 colours on the canvas route
-pixi switch:  760x363 stage pixels, 342 colours, corner 0/0/0/0
-prompts:      4 screenshot permissions answered, no page errors
+              0.223/0.716 matched the canvas
+mirror:       1024x467 preview pane, screenshot and canvas mirrored together
+overlays:     bones and overlay previews render 489 colours on the canvas route
+pixi switch:  760x363 stage pixels, 332 colours, corner 0/0/0/0, requested
+              bones refused with unsupported
+prompts:      7 screenshot permissions answered, no page errors
 ```
+
+At `AVENGINE_CAPTURE_DPR=2` the same run measured a 1024x449 screenshot, 3476
+bones pixels changed (0.8%), 78 motion-guide pixels and the same clear corner,
+so the ratio and the uniform shrink both reach the overlay camera.
 
 Forced WebGL2, same platform, `navigator.gpu` hidden before any page script and
 the fallback package built through
@@ -312,14 +354,22 @@ the fallback package built through
 ```text
 backend:      Gl, stage data-renderer-backend="webgl2"
 preview:      320x160, 2 flat colours, 18.2% non-uniform, corner 10/13/18/255
-screenshot:   760x159 (fallback backing store), t=0 and t=0.5 differ by hash
+screenshot:   760x318 (fallback backing store), t=0 and t=0.5 differ by hash
+bones:        2871 pixels (1.2%) changed over the clean capture, clear corner kept
+motion guide: 80 pixels changed at the selected clip
+refusal:      an unsupported overlay name is refused before any capture
 unsaved edit: r0 -> r1, screenshot and preview changed, envelope revision matched
-zoom+pan:     bbox 0.000/0.000/0.500/1.000, coverage 35.5%, canvas grid matched
-zoomed seek:  t=0.25 differs by hash, then an edit r2; centroid 0.138/0.568
-mirror:       1024x234 screenshot and canvas mirrored together
-overlays:     bones and overlays stay on the canvas route
-pixi switch:  the Pixi canvas screenshot route still answers
+zoom+pan:     bbox 0.000/0.000/0.645/1.000, coverage 35.3%, canvas grid matched
 ```
+
+`AVENGINE_CAPTURE_DPR=2` on the fallback measured a 1024x428 screenshot, 3465
+bones pixels changed and 80 motion-guide pixels, so requested overlays paint on
+the WebGL2 readback too. The zoomed-seek canvas comparison below that point
+still fails on this headless Chromium with the same bounding box on `main`
+without these changes (canvas 0.020/0.000/0.810/1.000 against the screenshot
+0.333/0.000/0.810/1.000), so the presented WebGL2 surface keeps left-edge pixels
+the offscreen pass never drew; that stage-presentation defect is outside the
+capture path and left to the stage owner.
 
 ### Deliberate gaps
 
@@ -328,14 +378,19 @@ pixi switch:  the Pixi canvas screenshot route still answers
   ghost layers or the reference backdrop, which have no Rust stage drawing
   and stay on the canvas route. A mirrored capture needs a package with
   `set_presentation`; an older package falls back to the canvas screenshot.
-- Overlays and bones always take the canvas preview route, and any clean capture
-  failure falls back to it, so a call never fails because the GPU path is
-  unavailable.
+- Preview overlays and bones always take the canvas preview route, and any clean
+  capture failure falls back to it, so a call never fails because the GPU path
+  is unavailable.
+- A screenshot supports `bones`, `motion_path`, `speed_path` and `speed` only.
+  The balance and silhouette markers are built for the Pixi stage and have no
+  renderer-independent description, so those names are refused rather than
+  approximated.
 - Only the dialog's PNG sequence and sprite sheet actions use this path. The
   video formats still render through the stage adapter, so a change to the shared
   reel settings in `video/exportVideo.ts` must be mirrored in `export.ts` until
   the video worker switches too.
-- No bones, motion path, balance markers or other diagnostic overlays.
+- A requested overlay is painted from its own seek and camera; edit handles,
+  drafting drafts and the reference backdrop are never part of a capture.
 - A fit probes the capture itself, so artwork larger than the probe target costs
   a few extra frames before the accepted camera. Bounds are not read from the
   document, so a pose that never appears in the requested times is not fitted.

@@ -5,10 +5,11 @@
 // a clean capture and back into the exact product that seam expects — bare
 // base64 PNG for `onPreview`, or the `mode: "stage"` screenshot envelope.
 //
-// A capture deliberately renders no bones, motion path, balance marker or other
-// diagnostic overlay, so a request that asks for one is rejected as unsupported
-// instead of silently returning a different picture. That keeps the canvas
-// snapshot path authoritative for overlay requests until the overlay work lands.
+// A capture renders no diagnostic overlay by default. A request that asks for
+// the bones or the sampled motion guide paints the shared renderer-independent
+// descriptions over the readback pixels, so the overlay lands on the same
+// artwork pixels without a PixiJS stage; an overlay this path cannot draw stays
+// unsupported instead of silently returning a different picture.
 
 import type { BridgePreviewRequest, BridgeToolResult } from "../bridge/client";
 import type { CaptureSource } from "./frame";
@@ -21,6 +22,7 @@ import {
 import { encodePngBase64 } from "./png";
 import { fitCaptureCamera } from "./fit";
 import { HostedCapture, type CaptureHost, type CaptureStats } from "./handler";
+import { paintCaptureOverlay, type CaptureOverlay } from "./overlay";
 
 /** Largest captured side the bridge protocol accepts, matching screenshots. */
 export const MAX_BRIDGE_CAPTURE_SIDE = 1024;
@@ -147,6 +149,12 @@ export type ScreenshotCaptureRequest = {
    * keeps zoom, pan, mirror and the pinned setup pose.
    */
   readonly camera?: CaptureCamera;
+  /**
+   * Overlay camera and descriptions painted over the captured pixels. Omitted
+   * leaves the clean capture byte for byte, so a request without overlays never
+   * pays for a canvas round trip.
+   */
+  readonly overlay?: CaptureOverlay;
 };
 
 /** Long-lived screenshot capture: one device and an immediate seek per call. */
@@ -162,8 +170,8 @@ export type ScreenshotHandler = {
  * The result is the exact `animator_screenshot` envelope the canvas tool
  * returns, so a caller can switch producers without changing its parser.
  * The wired editor passes its shared stage camera, so the capture matches the
- * presented canvas instead of refitting the artwork. Overlay screenshots stay
- * on the canvas tool until overlay capture lands.
+ * presented canvas instead of refitting the artwork, and its overlay camera and
+ * descriptions when the request asked for bones or a motion guide.
  */
 export function createScreenshotHandler(
   host: CaptureHost,
@@ -212,10 +220,16 @@ export function createScreenshotHandler(
           times_s: [normalized.time_s],
         }));
       const frame = await session.frame({ ...normalized, camera });
+      // The overlay is painted from the request's own seek, so its bones sit on
+      // the frame the Rust pass rendered rather than the presented stage.
+      const image =
+        request.overlay === undefined
+          ? frame
+          : paintCaptureOverlay(frame, request.overlay);
       const png = await encodePngBase64({
-        width: frame.width,
-        height: frame.height,
-        rgba: frame.rgba,
+        width: image.width,
+        height: image.height,
+        rgba: image.rgba,
       });
       return bridgeScreenshotResult(png, revision, frame.width, frame.height);
     },

@@ -12,6 +12,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   backingSize,
+  boundedBackingRatio,
   cameraProjection,
   presentationOf,
   screenToWorld,
@@ -137,6 +138,21 @@ test("resize and device pixel ratio keep CSS positions", () => {
   // offset from each pane's own centre.
   close(a.x - 320, b.x - 640, "relative x across resize");
   close(a.y - 180, b.y - 360, "relative y across resize");
+});
+
+test("a wide pane never asks for a surface beyond the device limit", () => {
+  // The WebGL2 host negotiates a 2048 texture envelope, which a 1032 px pane
+  // at ratio 2 would exceed; the stage has to present at the capped ratio.
+  const capped = boundedBackingRatio(2, 2048, 1032, 471);
+  close(capped, 2048 / 1032, "capped ratio");
+  const size = backingSize(1032, 471, capped);
+  assert.ok(
+    size.width <= 2048 && size.height <= 2048,
+    `backing ${size.width}x${size.height}`
+  );
+  close(boundedBackingRatio(2, 8192, 1032, 471), 2, "a roomy device keeps ratio 2");
+  close(boundedBackingRatio(1, 2048, 760, 318), 1, "ratio 1 stays untouched");
+  close(boundedBackingRatio(2, 0, 1032, 471), 2, "an unknown limit keeps the ratio");
 });
 
 function sample(drawables, slots = [{ id: "slot", bone: "bone", visible: true }]) {

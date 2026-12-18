@@ -67,6 +67,14 @@ export type CaptureRequest = {
   readonly camera: CaptureCamera;
   /** Alpha written to the shared clear background: 1 opaque, 0 transparent. */
   readonly alpha: number;
+  /**
+   * Evaluation plan JSON this frame renders.
+   *
+   * A clean capture derives it from the clip, skin and pose, so it always
+   * evaluates exactly one of each. A preview surface that composes a layer
+   * stack or a crossfade names the plan it installed instead.
+   */
+  readonly plan: string;
 };
 
 /** Unvalidated caller input; `normalizeCaptureRequest` resolves the defaults. */
@@ -79,6 +87,8 @@ export type CaptureRequestInput = {
   clip?: string | null;
   pose?: string | null;
   alpha?: number;
+  /** Explicit evaluation plan; omitted keeps the clean single-clip plan. */
+  plan?: string;
 };
 
 /**
@@ -245,7 +255,7 @@ export function normalizeCaptureRequest(raw: unknown): CaptureRequest {
   if (alphaValue < 0 || alphaValue > 1) {
     return invalid("alpha must be in 0..1");
   }
-  return {
+  const request: CaptureRequest = {
     width,
     height,
     clip,
@@ -254,7 +264,13 @@ export function normalizeCaptureRequest(raw: unknown): CaptureRequest {
     time_s,
     camera: { scale: scaleValue, origin_px: originPx, ...(mirror ? { mirror_x: true } : {}) },
     alpha: alphaValue,
+    plan: "",
   };
+  if (value.plan === undefined) return { ...request, plan: capturePlan(request) };
+  if (typeof value.plan !== "string" || value.plan.length === 0 || value.plan.length > 65536) {
+    return invalid("plan must be a JSON string");
+  }
+  return { ...request, plan: value.plan };
 }
 
 /**
@@ -262,7 +278,9 @@ export function normalizeCaptureRequest(raw: unknown): CaptureRequest {
  *
  * The plan carries no time, so a video worker can seek one loaded plan instead
  * of re-sending it per frame. No layer stack and no crossfade is part of a clean
- * capture: it evaluates exactly the requested clip, skin and pose.
+ * capture: it evaluates exactly the requested clip, skin and pose. A request that
+ * names its own `plan` keeps that one instead, which is how a preview surface
+ * renders a composed mix or a crossfade on the same device.
  */
 export function capturePlan(request: CaptureRequest): string {
   return JSON.stringify({

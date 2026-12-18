@@ -46,6 +46,7 @@ async function load(relativePath, fileName) {
 
 const backends = await load("src/renderer/backends.ts", "backends.ts");
 const lifecycleModule = await load("src/renderer/lifecycle.ts", "lifecycle.ts");
+const stageHost = await load("src/renderer/stageHost.ts", "stageHost.ts");
 // The fallback plugin imports the shared collector; load it into the same scratch
 // directory first so the rewritten `.mjs` specifier resolves.
 await load("vite.gpuPackage.ts", "vite.gpuPackage.ts");
@@ -544,4 +545,74 @@ test("a second start joins the build in flight instead of racing a device", asyn
   assert.deepEqual(created, ["gen-1"], "one device is requested for one mount");
   assert.equal(lifecycle.generation(), 1);
   lifecycle.dispose();
+});
+
+/** A primary-stage host stub that records its own disposal. */
+function hostStub(backend, overrides = {}) {
+  const host = {
+    backend,
+    module: {},
+    canvas: { removed: 0, remove() { this.removed += 1; } },
+    renderer: {
+      device_is_lost: false,
+      context_lost: false,
+      freed: 0,
+      free() {
+        this.freed += 1;
+      },
+    },
+    ...overrides,
+  };
+  return host;
+}
+
+test("a project open adopts the kept host instead of creating a second device", () => {
+  stageHost.releaseStageHost();
+  const host = hostStub("webgpu");
+  stageHost.keepStageHost(host);
+  assert.equal(stageHost.cachedStageHost(), host);
+  assert.equal(stageHost.takeStageHost("webgpu"), host, "the same host is handed to the next open");
+  assert.equal(host.renderer.freed, 0, "adopting a host does not free it");
+  assert.equal(host.canvas.removed, 0, "adopting a host keeps its canvas");
+  assert.equal(stageHost.takeStageHost("webgpu"), undefined, "a host is adopted once");
+});
+
+test("an incompatible backend and a lost host are never reused", () => {
+  stageHost.releaseStageHost();
+  const webgpu = hostStub("webgpu");
+  stageHost.keepStageHost(webgpu);
+  assert.equal(stageHost.takeStageHost("webgl2"), undefined);
+  assert.equal(webgpu.renderer.freed, 0, "a different backend leaves the host cached");
+
+  const webgl2 = hostStub("webgl2");
+  stageHost.keepStageHost(webgl2);
+  assert.equal(webgpu.renderer.freed, 1, "keeping another backend frees the previous host");
+  assert.equal(webgpu.canvas.removed, 1);
+
+  webgl2.renderer.device_is_lost = true;
+  assert.equal(stageHost.takeStageHost("webgl2"), undefined, "a lost device is not reused");
+  assert.equal(webgl2.renderer.freed, 1, "the lost generation is freed once");
+  assert.equal(webgl2.canvas.removed, 1);
+});
+
+test("a lost WebGL2 context is discarded so the restore rebuilds on a new canvas", () => {
+  stageHost.releaseStageHost();
+  const host = hostStub("webgl2");
+  host.renderer.context_lost = true;
+  stageHost.keepStageHost(host);
+  assert.equal(stageHost.cachedStageHost(), undefined, "a lost context is not kept");
+  assert.equal(host.renderer.freed, 1);
+  assert.equal(host.canvas.removed, 1);
+});
+
+test("leaving the Rust stage frees the kept host exactly once", () => {
+  stageHost.releaseStageHost();
+  const host = hostStub("webgpu");
+  stageHost.keepStageHost(host);
+  stageHost.releaseStageHost();
+  assert.equal(stageHost.cachedStageHost(), undefined);
+  assert.equal(host.renderer.freed, 1);
+  assert.equal(host.canvas.removed, 1);
+  stageHost.releaseStageHost();
+  assert.equal(host.renderer.freed, 1, "releasing an empty cache frees nothing else");
 });

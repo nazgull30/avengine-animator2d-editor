@@ -85,6 +85,18 @@ export type GpuRenderer = {
   presents_to_canvas: boolean;
   device_is_lost: boolean;
   device_lost_message: string;
+  /** WebGL2 canvas context lost; the generation has to be rebuilt. */
+  context_lost: boolean;
+  /** Largest texture side the device accepts; bounds the canvas surface. */
+  max_texture_dimension: number;
+  /**
+   * Textured batches the last `draw()` presented on the white texel because
+   * the document named artwork this stage never uploaded.
+   *
+   * A missing image is a placeholder silhouette, not a failure: the count is
+   * what keeps that state visible instead of silent.
+   */
+  missing_texture_batches: number;
   load_ron(source: string): void;
   /** Present a draft document from a live gizmo drag, without committing. */
   preview_ron(source: string): void;

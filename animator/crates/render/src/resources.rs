@@ -176,6 +176,23 @@ impl RenderResources {
         self.atlas.require(asset)
     }
 
+    /// The texture a host binds for one textured batch.
+    ///
+    /// A document may name an `AssetId` the host never uploaded: an artwork
+    /// pack without that file, a decode that failed, an image edited away. The
+    /// PixiJS stage draws such an attachment as an untextured silhouette rather
+    /// than dropping the slot, so a host asks this instead of [`Self::require`]
+    /// and binds its own white texel for [`BatchTexture::Missing`]. Treating an
+    /// absent upload as an error instead turned one missing file into a trapped
+    /// frame and a silent fallback to PixiJS.
+    #[must_use]
+    pub fn batch_texture<'a>(&'a self, asset: &'a AssetId) -> BatchTexture<'a> {
+        match self.get(asset) {
+            Some(texture) => BatchTexture::Resident(texture),
+            None => BatchTexture::Missing(asset),
+        }
+    }
+
     /// Resident count and lifecycle counters.
     #[must_use]
     pub fn stats(&self) -> ResourceStats {
@@ -186,4 +203,13 @@ impl RenderResources {
             evictions: self.evictions,
         }
     }
+}
+
+/// How one textured batch resolves against the host's resident textures.
+#[derive(Clone, Copy, Debug)]
+pub enum BatchTexture<'a> {
+    /// The asset is resident: bind its upload.
+    Resident(&'a GpuTexture),
+    /// The asset was never uploaded: bind the host's white texel, not an error.
+    Missing(&'a AssetId),
 }
