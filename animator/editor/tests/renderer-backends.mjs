@@ -491,3 +491,57 @@ test("a restored canvas context rebuilds through the event bridge", async () => 
   detach();
   assert.equal(listeners.size, 0);
 });
+test("a disposal during creation releases the arriving host instead of adopting it", async () => {
+  let arrive;
+  const released = [];
+  let applied = 0;
+  const lifecycle = lifecycleModule.createStageLifecycle({
+    create: () =>
+      new Promise((resolve) => {
+        arrive = resolve;
+      }),
+    snapshot: () => ({ ron: "r", plan: "p", time_s: 0, width: 8, height: 8, assets: [] }),
+    apply: () => {
+      applied += 1;
+    },
+    paint: () => 0,
+    release: (renderer) => released.push(renderer.name),
+  });
+
+  const starting = lifecycle.start();
+  // The user switched project or closed the stage while its device was still
+  // being requested: the host arrives after the generation was cancelled.
+  lifecycle.dispose();
+  arrive(rendererStub("late"));
+
+  assert.equal(await starting, false, "a cancelled build reports no presented stage");
+  assert.deepEqual(released, ["late"], "the cancelled host is released exactly once");
+  assert.equal(applied, 0, "a cancelled host never receives the document");
+  assert.equal(lifecycle.state(), "disposed");
+  assert.equal(lifecycle.renderer(), undefined);
+});
+
+test("a second start joins the build in flight instead of racing a device", async () => {
+  const created = [];
+  let arrive;
+  const lifecycle = lifecycleModule.createStageLifecycle({
+    create: () => {
+      const renderer = rendererStub(`gen-${created.length + 1}`);
+      created.push(renderer.name);
+      return new Promise((resolve) => {
+        arrive = () => resolve(renderer);
+      });
+    },
+    snapshot: () => ({ ron: "r", plan: "p", time_s: 0, width: 8, height: 8, assets: [] }),
+    apply: () => {},
+    paint: () => 0,
+  });
+
+  const first = lifecycle.start();
+  const second = lifecycle.start();
+  arrive();
+  assert.deepEqual(await Promise.all([first, second]), [true, true]);
+  assert.deepEqual(created, ["gen-1"], "one device is requested for one mount");
+  assert.equal(lifecycle.generation(), 1);
+  lifecycle.dispose();
+});

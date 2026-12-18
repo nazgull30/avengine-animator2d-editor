@@ -313,6 +313,10 @@ again without reloading the document or the page.
   resource it holds die with the context, so the host owner creates a new
   renderer on the restored canvas. `recover_surface` therefore only rebuilds an
   outdated surface, and says so instead of pretending to recover a loss.
+  Those listeners belong to the generation and are removed before their
+  closures are freed, because the stage drops the surface (which reports a
+  loss) after it has detached the canvas: a listener left registered would call
+  a dropped wasm-bindgen closure.
 - A lost device is reported, not rebuilt here: the host owner creates a new
   renderer, which is what the editor does before falling back.
 - The browser canvas is configured with a non-srgb format the adapter offers, so
