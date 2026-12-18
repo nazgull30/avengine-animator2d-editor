@@ -439,7 +439,7 @@ export function WebGpuStage(props: WebGpuStageProps) {
             }
           },
         });
-        if (selection.kind === "pixi") {
+        if (selection.kind === "unavailable") {
           throw new BackendPackageError(selection.failure, selection.detail);
         }
         const generation = selection.renderer;

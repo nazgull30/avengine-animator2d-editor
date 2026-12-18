@@ -1,6 +1,7 @@
-// Production Rust renderer by default: real canvas pixels on first launch, the
-// remembered PixiJS choice, an unsupported adapter, an adapter failure, a lost
-// device that is replaced, a device that cannot be, and a nested path.
+// Production Rust renderer: real canvas pixels on first launch, preference
+// migration from the removed PixiJS stage, an unsupported browser, an adapter
+// failure, a lost device that is replaced, a device that cannot be, and a nested
+// path.
 //
 //   npm run build:pages
 //   node tests/webgpu-stage.mjs
@@ -11,7 +12,7 @@
 // canvas is copied into a 2D canvas in the page, never attached here.
 //
 // Requires Playwright's Chromium with WebGPU. Without a built package the run
-// reports that gap and exits zero: the studio is still correct with PixiJS only.
+// reports that gap and exits zero: the studio then has no stage to present.
 
 import assert from "node:assert/strict";
 import { createReadStream } from "node:fs";
@@ -122,7 +123,7 @@ async function failurePage(init, expected, query = "") {
   const status = await page.locator("[data-renderer-status]").innerText();
   assert.match(status, expected, `fallback copy: ${status}`);
   assert.equal(await page.locator('[data-renderer="webgpu"]').count(), 0);
-  await page.locator(".stage canvas").first().waitFor();
+  await page.getByRole("button", { name: "Try Rust" }).waitFor();
   assert.deepEqual(errors, [], "a fallback raises no page error");
   await context.close();
   return status;
@@ -174,7 +175,6 @@ try {
 
   const gpuRequests = () => requests.filter((url) => url.includes("/webgpu/"));
   const status = () => page.locator("[data-renderer-status]");
-  const stage = () => page.locator(".stage canvas").first();
 
   // 1. First launch with nothing stored: the Rust stage is the default, and the
   // package arrives lazily from beside the bundle.
@@ -211,56 +211,67 @@ try {
     { timeout: 10_000 },
   );
 
-  // 3. Choose PixiJS explicitly: it returns and the edit is still unsaved.
-  await page.getByLabel("Renderer").selectOption("pixi");
-  await page.locator('[data-renderer="webgpu"]').waitFor({ state: "detached" });
-  await stage().waitFor();
-  assert.equal(await page.locator('[data-renderer="webgpu"]').count(), 0);
+  // 3. The renderer control names the only renderer the studio carries, and no
+  // switch back to a removed stage is offered.
+  assert.deepEqual(
+    await page.getByLabel("Renderer").locator("option").allInnerTexts(),
+    ["Rust (WebGPU, then WebGL2)"],
+    "the renderer control carries no second renderer",
+  );
+  assert.equal(
+    await page.getByRole("button", { name: "Use PixiJS" }).count(),
+    0,
+    "no control offers the removed PixiJS stage",
+  );
+  assert.equal(await page.locator('[data-renderer="webgpu"]').count(), 1);
   assert.equal(await page.locator(".documentName").innerText(), documentName);
   assert.match(await page.locator(".documentName").locator("..").innerText(), /Unsaved changes/);
 
-  // The export proves the edit itself survived the switch.
+  // The export proves the unsaved edit is still in the session.
   const download = page.waitForEvent("download");
   await page.getByRole("button", { name: "Save JSON", exact: true }).click();
   const saved = JSON.parse(await readFile(await (await download).path(), "utf8"));
   assert.match(JSON.stringify(saved), /webgpu migration check/);
 
-  // 4. The explicit choice is remembered: a reload keeps PixiJS and asks for no
-  // GPU package at all.
+  // 4. A preference written by a build that still offered PixiJS migrates: the
+  // reload presents the Rust stage, rewrites the stored value and fetches the
+  // package again.
   const beforeReload = gpuRequests().length;
+  await page.evaluate(() =>
+    globalThis.localStorage.setItem("avengine.animator.renderer", "pixi"),
+  );
   await page.reload();
-  await stage().waitFor();
+  await page.locator('[data-renderer="webgpu"] canvas').waitFor();
   await page.waitForFunction(
-    () => document.querySelector('[aria-label="Renderer"]')?.value === "pixi",
+    () =>
+      globalThis.localStorage.getItem("avengine.animator.renderer") === "webgpu",
     undefined,
     { timeout: 20_000 },
   );
-  await page.waitForTimeout(500);
-  assert.equal(
-    gpuRequests().length,
-    beforeReload,
-    "a stored PixiJS choice fetches no GPU package",
+  assert.ok(
+    gpuRequests().length > beforeReload,
+    "a migrated preference still loads the Rust package",
   );
-  assert.equal(await page.locator('[data-renderer="webgpu"]').count(), 0);
+  assert.equal(await page.getByLabel("Renderer").inputValue(), "webgpu");
 
-  // 5. Switch back to Rust in the same session, then leave it with the banner.
-  await page.getByLabel("Renderer").selectOption("webgpu");
+  // 5. A legacy `?renderer=pixi` link resolves to the same Rust stage instead of
+  // leaving the page without one.
+  await page.goto(`${entry}?renderer=pixi`);
   await page.locator('[data-renderer="webgpu"] canvas').waitFor();
+  assert.equal(await page.getByLabel("Renderer").inputValue(), "webgpu");
   const second = await waitForPixels(
     page.locator('[data-renderer="webgpu"] canvas'),
     page,
   );
-  await page.getByRole("button", { name: "Use PixiJS" }).click();
-  await page.locator('[data-renderer="webgpu"]').waitFor({ state: "detached" });
-  await stage().waitFor();
-  assert.deepEqual(errors, [], "no page errors during the switches");
+  assert.deepEqual(errors, [], "no page errors during the migration");
   console.log(
     `webgpu canvas pixels: ${first.width}x${first.height} ${first.colours} colours, ${(first.nonUniform * 100).toFixed(1)}% non-uniform, ${(first.opaque * 100).toFixed(1)}% opaque; repeat ${second.colours} colours ${(second.nonUniform * 100).toFixed(1)}%`,
   );
   await context.close();
 
   // 6. The browser exposes neither Rust backend: WebGPU and WebGL2 are both
-  // impossible, so the studio reports PixiJS in one localized sentence.
+  // impossible, so the studio reports that no stage can start in one localized
+  // sentence and offers the retry.
   const unsupported = await failurePage(
     () => {
       // Shadow the instance, never the native accessor: patching the prototype
@@ -278,7 +289,7 @@ try {
     /offers neither WebGPU nor WebGL2/,
   );
 
-  // 7. No WebGPU, but WebGL2: the fallback package presents instead of PixiJS.
+  // 7. No WebGPU, but WebGL2: the fallback package presents the stage.
   const noWebgpu = await fallbackBackend(
     () => {
       Object.defineProperty(window.navigator, "gpu", {
@@ -304,7 +315,7 @@ try {
 
   // 9. A lost device is replaced: the stage asks for exactly one new device,
   // replays the current document and presents real pixels again, and the
-  // remembered renderer choice is left alone.
+  // stored preference is left alone.
   const recovered = await (async () => {
     const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
     const page = await context.newPage();
@@ -400,7 +411,7 @@ try {
 
   // 10. A device that cannot be replaced: no replacement adapter is offered and
   // this browser has no WebGL2 generation to hand the stage to, so the studio
-  // presents on PixiJS, keeps the preference for the retry and stays quiet.
+  // reports no stage, keeps the preference for the retry and stays quiet.
   const unrecoverable = await (async () => {
     const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
     const page = await context.newPage();
@@ -446,7 +457,11 @@ try {
       .waitFor({ timeout: 40_000 });
     assert.equal(await status.getAttribute("data-renderer-status"), "fallback");
     assert.equal(await page.locator('[data-renderer="webgpu"]').count(), 0);
-    await page.locator(".stage canvas").first().waitFor();
+    assert.equal(
+      await page.locator(".stage canvas").count(),
+      0,
+      "a failed stage leaves no canvas behind",
+    );
     assert.equal(
       await page.locator('[aria-label="Renderer"]').inputValue(),
       "webgpu",

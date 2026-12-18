@@ -160,7 +160,7 @@ test("a stalled last backend reports an actionable timeout fallback", async () =
     release: (renderer) => released.push(renderer),
     open: async () => new Promise(() => {}),
   });
-  assert.equal(selection.kind, "pixi");
+  assert.equal(selection.kind, "unavailable");
   assert.equal(selection.failure, "timeout");
   assert.equal(selection.attempts.length, 1);
   assert.match(selection.detail, /webgl2 did not start within 10 ms/);
@@ -200,7 +200,7 @@ test("the fallback opens its own fresh canvas, never the WebGPU one", async () =
   );
 });
 
-test("no Rust backend leaves PixiJS presenting with a localized failure", async () => {
+test("no Rust backend reports an unavailable stage with a localized failure", async () => {
   const selection = await backends.selectBackend({
     capabilities: { webgpu: true, webgl2: true },
     documentLike: documentStub(),
@@ -210,7 +210,7 @@ test("no Rust backend leaves PixiJS presenting with a localized failure", async 
       throw error;
     },
   });
-  assert.equal(selection.kind, "pixi");
+  assert.equal(selection.kind, "unavailable");
   assert.equal(selection.failure, "package");
   assert.match(selection.detail, /webgl2 refused/);
 
@@ -219,7 +219,7 @@ test("no Rust backend leaves PixiJS presenting with a localized failure", async 
     documentLike: documentStub(),
     open: async () => assert.fail("no backend was offered"),
   });
-  assert.equal(none.kind, "pixi");
+  assert.equal(none.kind, "unavailable");
   assert.equal(none.failure, "unsupported");
   assert.deepEqual(none.attempts, []);
 });

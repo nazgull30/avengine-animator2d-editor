@@ -151,10 +151,16 @@ try {
     return {
       kind: line?.dataset.rendererStatus ?? null,
       text: line?.textContent ?? null,
-      // The Rust host unmounts when the stage falls back, so the receipt the
-      // stage wrote before it left is not available here; the sentence is.
+      // The Rust host unmounts when the stage fails, so the receipt the stage
+      // wrote before it left is not available here; the sentence is. No second
+      // renderer takes the pane, and the status line offers the retry.
       rustHost: Boolean(document.querySelector('[data-renderer="webgpu"]')),
-      pixiCanvas: Boolean(document.querySelector(".stage canvas")),
+      stageCanvas: Boolean(document.querySelector(".stage canvas")),
+      retry: Boolean(
+        [...document.querySelectorAll("[data-renderer-status] button")].some(
+          (button) => button.textContent?.trim() === "Try Rust",
+        ),
+      ),
     };
   });
   assert.ok(elapsedMs < 25_000, `the stalled package resolves promptly: ${elapsedMs} ms`);
@@ -162,7 +168,8 @@ try {
   assert.equal(status.kind, "fallback");
   assert.match(status.text, /did not start in time/);
   assert.equal(status.rustHost, false, "the stalled Rust stage is gone, not hidden");
-  assert.equal(status.pixiCanvas, true, "PixiJS presents after the stalled attempt");
+  assert.equal(status.stageCanvas, false, "no second renderer takes the pane");
+  assert.equal(status.retry, true, "the status line offers the retry");
   assert.deepEqual(errors, [], "no page error from the abandoned attempt");
 
   evidence.coverage.stalledPackage = { ...status, elapsedMs };

@@ -13,9 +13,9 @@
 //   a WebGPU context never returns a WebGL2 one, so reusing the WebGPU canvas
 //   would report "no WebGL2" on a browser that has it.
 //
-// Rust mode is the studio default: this module runs on startup, and only a
-// browser that presents neither backend returns to PixiJS with a localized
-// sentence from [`./choice.ts`](./choice.ts).
+// Rust mode is the studio's only renderer: this module runs on startup, and a
+// browser that presents neither backend reports one localized sentence from
+// [`./choice.ts`](./choice.ts) and offers a retry.
 
 import type { GpuRenderer } from "./gpuPackage";
 import type { RendererFailure } from "./choice";
@@ -37,15 +37,15 @@ const MANIFEST_VERSION = 1;
  *
  * A browser that exposes `navigator.gpu` can still leave `requestAdapter`,
  * `requestDevice` or a wasm future pending forever; without a budget the
- * stage would stay on "starting" with no way to reach WebGL2 or PixiJS.
+ * stage would stay on "starting" with no way to reach WebGL2.
  */
 export const BACKEND_START_TIMEOUT_MS = 8_000;
 
 /** Every renderer the stage can present with. */
-export type BackendKind = "webgpu" | "webgl2" | "pixi";
+export type BackendKind = "webgpu" | "webgl2";
 
 /** A renderer backed by the shared Rust frame preparation. */
-export type RustBackend = Exclude<BackendKind, "pixi">;
+export type RustBackend = BackendKind;
 
 /** What the page can offer, measured once per attempt. */
 export type BackendCapabilities = {
@@ -106,7 +106,7 @@ export class BackendPackageError extends Error {
  *
  * A missing capability is dropped rather than attempted, so a WebGPU-only
  * browser never creates the fallback canvas and a browser without either
- * reports PixiJS without loading a package.
+ * reports no available backend without loading a package.
  */
 export function backendOrder(capabilities: BackendCapabilities): RustBackend[] {
   const order: RustBackend[] = [];
@@ -200,14 +200,15 @@ export type BackendSelection<TRenderer> =
       attempts: BackendAttempt[];
     }
   | {
-      kind: "pixi";
+      kind: "unavailable";
       attempts: BackendAttempt[];
       failure: RendererFailure;
       detail: string;
     };
 
 /**
- * Try the Rust backends in order and return the first that presents, or PixiJS.
+ * Try the Rust backends in order and return the first that presents, or report
+ * that none could start.
  *
  * `open` receives the backend and a canvas that belongs to that attempt alone.
  * It may await the package, create the host and reject with anything: every
@@ -286,7 +287,7 @@ export async function selectBackend<TRenderer>({
   }
   const last = attempts[attempts.length - 1];
   return {
-    kind: "pixi",
+    kind: "unavailable",
     attempts,
     failure: last?.failure ?? "unsupported",
     detail: last?.detail ?? "no Rust renderer is available in this browser",

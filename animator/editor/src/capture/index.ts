@@ -85,8 +85,6 @@ export {
   type CaptureOverlayHost,
 } from "./overlay";
 export {
-  captureSelected,
-  captureUnavailable,
   exportCapturePngZip,
   exportCaptureSheet,
   type CaptureExportOptions,

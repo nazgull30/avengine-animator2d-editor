@@ -1936,6 +1936,13 @@ p {
   font-style: normal;
   color: #8f98a8;
 }
+/* A live stage keeps one line, so recovery never resizes the pane below it. */
+.rendererStatus:not([data-renderer-status="fallback"]) .rendererMessage {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .rendererStatus button {
   margin-left: auto;
   font: inherit;

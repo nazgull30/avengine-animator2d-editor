@@ -6,25 +6,18 @@
 // stored ZIP with the shared PNG entry names, or one padded sheet PNG with the
 // shared cell geometry. No naming, padding or grid logic lives here.
 //
-// The capture path is used whenever the studio presents with the Rust renderer,
-// which is the default: either browser backend captures through the same crate.
-// A PixiJS studio keeps its current export, and a capture that cannot run (no
-// package, no adapter, a lost device) reports `captureUnavailable` so the caller
-// falls back to the PixiJS adapter, the same recovery the stage offers.
+// The capture path is the only export path: the studio presents with the Rust
+// renderer, and either browser backend captures through the same crate. A
+// capture that cannot run (no package, no adapter, a lost device) reports its
+// failure to the dialog instead of falling back to a second renderer.
 
 import type { ImageAssets } from "../imageAssets";
-import {
-  browserRendererStorage,
-  selectedRendererChoice,
-  type RendererStorage,
-} from "../renderer/choice";
-import { GpuPackageError } from "../renderer/gpuPackage";
 import type { AnimatorSession } from "../session";
 import { editorCaptureSource } from "./editor";
 import { decodePngBase64, capturePngSequence } from "./png";
 import { captureSpriteSheet, type CaptureSheet } from "./sheet";
 import type { CaptureSource } from "./frame";
-import { CaptureRequestError, type CaptureCamera } from "./request";
+import type { CaptureCamera } from "./request";
 import type { PreviewCapture } from "../video/capture/preview";
 import { zipPngEntries } from "../video/codec/png";
 import type { VideoOptions } from "../video/exportVideo";
@@ -61,32 +54,6 @@ export type CaptureExportOptions = {
    */
   readonly preview?: PreviewCapture;
 };
-
-/** Whether the studio presents with the Rust renderer, which has a capture path. */
-export function captureSelected(
-  search?: string,
-  storage: RendererStorage | undefined = browserRendererStorage(),
-): boolean {
-  return selectedRendererChoice(search, storage) === "webgpu";
-}
-
-/**
- * True when a capture failure should fall back to the PixiJS export.
- *
- * Only transport-level failures qualify: a browser without WebGPU, a package
- * that is not part of this build, a lost device or a failed readback. A request
- * the document cannot honour stays an error so the dialog reports it.
- */
-export function captureUnavailable(error: unknown): boolean {
-  if (error instanceof GpuPackageError) return true;
-  if (!(error instanceof CaptureRequestError)) return false;
-  return (
-    error.code === "unsupported" ||
-    error.code === "device_lost" ||
-    error.code === "draw_failed" ||
-    error.code === "readback_failed"
-  );
-}
 
 /** The current document text and assets, from the shared editor seam. */
 function captureSource(

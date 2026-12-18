@@ -54,6 +54,8 @@ async function makeFixture(prefix = "web-fixture-") {
   await write("animator/editor/dist/assets/avengine_animator_wasm_bg-fixture.wasm", Buffer.from([0x00, 0x61, 0x73, 0x6d]));
   await write("animator/editor/dist/help/orbit.png", Buffer.from([0x89, 0x50, 0x4e, 0x47]));
   await write("animator/editor/dist/.nojekyll", "");
+  // The declared page icon is the one root file beside the bundle entry.
+  await write("animator/editor/dist/favicon.svg", "<svg xmlns=\"http://www.w3.org/2000/svg\"/>\n");
   await write("THIRD_PARTY_NOTICES.md", "# Third-party notices\n\nFixture notices.\n");
   await write("examples/orbit/animator.ron", "(fixture)\n");
   // Exact bytes: the upstream terms use CRLF and must never be rewritten.
@@ -76,6 +78,7 @@ test("collects the built bundle, the notices and every licensed pack", async () 
     const shipped = paths(files);
     for (const expected of [
       "index.html",
+      "favicon.svg",
       ".nojekyll",
       "assets/index-abc.js",
       "assets/index-abc.css",

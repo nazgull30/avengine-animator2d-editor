@@ -65,7 +65,6 @@ import {
   queryRendererChoice,
   readRendererChoice,
   writeRendererChoice,
-  type RendererChoice,
   type RendererStatus,
 } from "./renderer/choice";
 import { ReferenceControls, useReferenceMedia } from "./reference";
@@ -296,31 +295,23 @@ function AnimatorEditor({
   );
   const [savedImages, markImagesSaved] = useState<number | null>(imageGeneration);
   const dirty = saved !== content || savedImages !== imageGeneration;
-  // Renderer choice. The Rust renderer is the default and mounts its own
-  // isolated canvas; PixiJS is the explicit, remembered alternative. Switching
-  // or falling back only swaps the presentation, so the session, its revision
-  // and unsaved edits stay exactly as they were.
-  const [rendererChoice, setRendererChoice] = React.useState<RendererChoice>(
+  // Renderer. The Rust renderer is the only stage and mounts its own isolated
+  // canvas; WebGPU is tried first and WebGL2 on a canvas of its own is the
+  // fallback. A failure only swaps the presentation, so the session, its
+  // revision and unsaved edits stay exactly as they were.
+  const rendererChoice = React.useMemo(
     () =>
       queryRendererChoice(window.location.search) ??
       readRendererChoice(browserRendererStorage()),
+    [],
   );
-  const [rendererStatus, setRendererStatus] = React.useState<RendererStatus>(
-    rendererChoice === "webgpu" ? { kind: "loading" } : { kind: "pixi" },
-  );
-  const gpuStage =
-    rendererChoice === "webgpu" && rendererStatus.kind !== "fallback";
-  const chooseRenderer = (choice: RendererChoice) => {
-    setRendererChoice(choice);
-    writeRendererChoice(browserRendererStorage(), choice);
-    setRendererStatus(choice === "webgpu" ? { kind: "loading" } : { kind: "pixi" });
-  };
-  // A fallback or an explicit switch to PixiJS must not keep a GPU device
-  // alive: the stage keeps it across project opens, the studio frees it when
-  // the Rust stage is no longer presenting.
-  React.useEffect(() => {
-    if (rendererChoice !== "webgpu") releaseStageHost();
-  }, [rendererChoice]);
+  const [rendererStatus, setRendererStatus] = React.useState<RendererStatus>({
+    kind: "loading",
+  });
+  // A retry remounts the stage without touching the document; the counter is
+  // the only thing that changes, so nothing else re-renders a new generation.
+  const [stageAttempt, setStageAttempt] = React.useState(0);
+  const gpuStage = rendererStatus.kind !== "fallback";
   const gpuRon = React.useMemo(() => {
     if (!gpuStage) return "";
     try {
@@ -1373,7 +1364,9 @@ function AnimatorEditor({
             </select>
             <RendererChoiceSelect
               value={rendererChoice}
-              onChange={chooseRenderer}
+              onChange={() => {
+                writeRendererChoice(browserRendererStorage());
+              }}
             />
             <em />
             <Tool
@@ -1396,8 +1389,10 @@ function AnimatorEditor({
           </div>
           <RendererStatusLine
             status={rendererStatus}
-            onPixi={() => chooseRenderer("pixi")}
-            onRetry={() => chooseRenderer("webgpu")}
+            onRetry={() => {
+              setRendererStatus({ kind: "loading" });
+              setStageAttempt((attempt) => attempt + 1);
+            }}
           />
           {gpuStage && (
             <div
@@ -1429,6 +1424,7 @@ function AnimatorEditor({
               </div>
             )}
             <WebGpuStage
+              key={stageAttempt}
               ron={gpuRon}
               plan={gpuPlan}
               time_s={setup ? 0 : time_s}
@@ -1445,9 +1441,9 @@ function AnimatorEditor({
               select={select}
               onStatus={setRendererStatus}
               onFallback={(failure) => {
-                // A fallback ends this presentation, not the preference: the
-                // stored choice survives, so the next compatible project opens
-                // on the Rust stage again and the banner keeps the retry.
+                // A failure ends this presentation, not the preference: the
+                // next project open mounts the Rust stage again and the banner
+                // keeps the retry.
                 setRendererStatus({ kind: "fallback", failure, detail: "" });
                 releaseStageHost();
               }}

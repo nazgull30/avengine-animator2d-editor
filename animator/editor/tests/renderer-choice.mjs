@@ -1,5 +1,5 @@
-// Renderer choice: storage, query override, localized fallback copy and the
-// reproducible lazy WebGPU package the production build ships.
+// Renderer preference: storage migration, query alias, localized fallback copy
+// and the reproducible lazy WebGPU package the production build ships.
 //
 //   node --test tests/renderer-choice.mjs
 //
@@ -70,20 +70,22 @@ test("the remembered choice defaults to the Rust renderer", () => {
   );
 });
 
-test("an explicit PixiJS preference is respected", () => {
+test("a preference written by a build that offered PixiJS migrates to Rust", () => {
+  const legacy = memoryStorage({ [choice.RENDERER_STORAGE_KEY]: "pixi" });
+  assert.equal(choice.readRendererChoice(legacy), "webgpu");
   assert.equal(
-    choice.readRendererChoice(
-      memoryStorage({ [choice.RENDERER_STORAGE_KEY]: "pixi" }),
-    ),
-    "pixi",
-  );
-  // An unknown value is not a preference: the default keeps the stage on Rust.
-  assert.equal(
-    choice.readRendererChoice(
-      memoryStorage({ [choice.RENDERER_STORAGE_KEY]: "vulkan" }),
-    ),
+    legacy.items.get(choice.RENDERER_STORAGE_KEY),
     "webgpu",
+    "the stale value is rewritten so a later rollback cannot restore it",
   );
+  // An unknown value is not a preference either: it is rewritten like the rest.
+  const unknown = memoryStorage({ [choice.RENDERER_STORAGE_KEY]: "vulkan" });
+  assert.equal(choice.readRendererChoice(unknown), "webgpu");
+  assert.equal(unknown.items.get(choice.RENDERER_STORAGE_KEY), "webgpu");
+  // A stored Rust value is left exactly as it is.
+  const current = memoryStorage({ [choice.RENDERER_STORAGE_KEY]: "webgpu" });
+  assert.equal(choice.readRendererChoice(current), "webgpu");
+  assert.equal(current.items.get(choice.RENDERER_STORAGE_KEY), "webgpu");
   const blocked = {
     getItem() {
       throw Error("storage blocked");
@@ -94,20 +96,19 @@ test("an explicit PixiJS preference is respected", () => {
   };
   assert.equal(choice.readRendererChoice(blocked), "webgpu");
   // Writing to blocked storage keeps the session working.
-  choice.writeRendererChoice(blocked, "webgpu");
+  choice.writeRendererChoice(blocked);
 });
 
-test("the choice round-trips through storage", () => {
+test("the preference round-trips through storage", () => {
   const storage = memoryStorage();
-  choice.writeRendererChoice(storage, "webgpu");
+  choice.writeRendererChoice(storage);
+  assert.equal(storage.items.get(choice.RENDERER_STORAGE_KEY), "webgpu");
   assert.equal(choice.readRendererChoice(storage), "webgpu");
-  choice.writeRendererChoice(storage, "pixi");
-  assert.equal(choice.readRendererChoice(storage), "pixi");
 });
 
-test("an explicit query wins and is not a stored value", () => {
+test("an explicit query names Rust and a legacy PixiJS link resolves to it", () => {
   assert.equal(choice.queryRendererChoice("?renderer=webgpu"), "webgpu");
-  assert.equal(choice.queryRendererChoice("?renderer=pixi"), "pixi");
+  assert.equal(choice.queryRendererChoice("?renderer=pixi"), "webgpu");
   assert.equal(choice.queryRendererChoice("?renderer=metal"), undefined);
   assert.equal(choice.queryRendererChoice(""), undefined);
 });

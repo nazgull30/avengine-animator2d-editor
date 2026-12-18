@@ -36,7 +36,7 @@ export type ActiveEditor = {
   skin: string;
   dirty: boolean;
   /** Renderer selected for the stage; `webgpu` also renders clean captures. */
-  renderer: "pixi" | "webgpu";
+  renderer: "webgpu";
   /** Camera the stage draws with, so a screenshot keeps zoom, pan and mirror. */
   camera: Camera;
   /** Document rig units per stage unit the camera multiplies. */
@@ -185,14 +185,14 @@ export function useConnection() {
               { clip: editor.clip, skin: editor.skin, node: editor.view.state.joint },
               request,
             );
-          // Bones and diagnostic overlays live on the Pixi canvas, so a request
-          // that asks for them keeps the existing route. With the Rust renderer
-          // selected everything else captures on the offscreen renderer, which
-          // seeks the named timestamps instead of reading a presented stage.
+          // Every preview request captures on the offscreen Rust renderer,
+          // which seeks the named timestamps instead of reading a presented
+          // stage. Bones and diagnostic overlays are painted by the capture
+          // plan too, so a request that asks for them keeps the same route.
           const overlays =
             request.bones || (request.overlays?.length ?? 0) > 0;
           const png =
-            editor.renderer === "webgpu" && !overlays
+            !overlays
               ? await preview
                   .preview({
                     width: request.cell_width,

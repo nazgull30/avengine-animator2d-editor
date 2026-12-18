@@ -1,7 +1,7 @@
 // Renderer status line under the stage toolbar.
 //
-// It is the only place the studio explains the renderer: which backend is live,
-// why the stage moved back to PixiJS, and how to retry. Every sentence is
+// It is the only place the studio explains the renderer: which Rust backend is
+// live, which failure stopped the stage, and how to retry. Every sentence is
 // localized in the editor's two languages and follows the Help language toggle
 // while the editor is open.
 
@@ -16,9 +16,7 @@ import {
 
 export type RendererStatusLineProps = {
   status: RendererStatus;
-  /** Switch back to PixiJS explicitly. */
-  onPixi(): void;
-  /** Try the Rust renderer again after a fallback. */
+  /** Try the Rust renderer again after a failure. */
   onRetry(): void;
 };
 
@@ -39,14 +37,8 @@ const COPY = {
     en: "recovered after a lost surface",
     ru: "восстановлен после потери поверхности",
   },
-  pixi: {
-    en: "PixiJS stage",
-    ru: "Сцена PixiJS",
-  },
   retry: { en: "Try Rust", ru: "Попробовать Rust" },
-  back: { en: "Use PixiJS", ru: "Перейти на PixiJS" },
   renderer: { en: "Stage renderer", ru: "Рендерер сцены" },
-  pixiOption: { en: "PixiJS", ru: "PixiJS" },
   webgpuOption: {
     en: "Rust (WebGPU, then WebGL2)",
     ru: "Rust (WebGPU, затем WebGL2)",
@@ -59,7 +51,12 @@ function useLanguage() {
   return language;
 }
 
-/** Localized renderer select; the values stay stable for automation. */
+/**
+ * Localized renderer label for the stage toolbar.
+ *
+ * The studio carries one renderer, so this only names it; the value stays
+ * stable for automation that reads the control.
+ */
 export function RendererChoiceSelect({
   value,
   onChange,
@@ -73,24 +70,27 @@ export function RendererChoiceSelect({
       aria-label="Renderer"
       title={COPY.renderer[language]}
       value={value}
-      onChange={(event) =>
-        onChange(event.target.value === "webgpu" ? "webgpu" : "pixi")
-      }
+      onChange={() => onChange("webgpu")}
     >
-      <option value="pixi">{COPY.pixiOption[language]}</option>
       <option value="webgpu">{COPY.webgpuOption[language]}</option>
     </select>
   );
 }
 
-export function RendererStatusLine({
-  status,
-  onPixi,
-  onRetry,
-}: RendererStatusLineProps) {
+export function RendererStatusLine({ status, onRetry }: RendererStatusLineProps) {
   const language = useLanguage();
   const copy = (key: keyof typeof COPY) => COPY[key][language];
-  if (status.kind === "pixi") return null;
+  // A live stage keeps one line whether or not it recovered, so a recovery
+  // never resizes the pane it presents in; the full sentence stays available as
+  // the element's title. A failure replaces the stage and may wrap freely.
+  const message =
+    status.kind === "fallback"
+      ? failureText(status.failure, language)
+      : status.kind === "loading"
+        ? copy("loading")
+        : `${copy(status.backend)}${
+            status.kind === "recovered" ? ` · ${copy("recovered")}` : ""
+          } · ${status.adapter || status.format}`;
   return (
     <div
       className="rendererStatus"
@@ -103,24 +103,12 @@ export function RendererStatusLine({
       }
     >
       <span className="rendererDot" aria-hidden="true" />
-      <span>
-        {status.kind === "fallback" ? (
-          failureText(status.failure, language)
-        ) : status.kind === "loading" ? (
-          copy("loading")
-        ) : (
-          `${copy(status.backend)}${
-            status.kind === "recovered" ? ` · ${copy("recovered")}` : ""
-          } · ${status.adapter || status.format}`
-        )}
+      <span className="rendererMessage" title={message}>
+        {message}
       </span>
-      {status.kind === "fallback" ? (
+      {status.kind === "fallback" && (
         <button type="button" onClick={onRetry}>
           {copy("retry")}
-        </button>
-      ) : (
-        <button type="button" onClick={onPixi}>
-          {copy("back")}
         </button>
       )}
     </div>
