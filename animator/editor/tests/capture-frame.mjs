@@ -103,6 +103,7 @@ const compiled = await compileModules(editor, scratch, [
   "src/sampleForStage.ts",
   "src/model.ts",
   "src/video/render/fit.ts",
+  "src/video/capture/preview.ts",
   "src/video/sheet/plan.ts",
   "src/video/render/plan.ts",
   "src/renderer/gpuPackage.ts",
