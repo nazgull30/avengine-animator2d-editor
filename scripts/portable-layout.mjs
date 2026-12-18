@@ -11,6 +11,7 @@
 //   start.mjs                    generated, portable launcher shim
 //   README.md                    generated, short English instructions
 //   THIRD_PARTY_NOTICES.md       copied verbatim from the checkout
+//   examples/<pack>/license.txt   exact upstream terms of a licensed pack
 //   PORTABLE-MANIFEST.json       generated, path/size/SHA-256 of everything
 //   animator/launcher/*.mjs      the six launcher modules listed below
 //   animator/mcp/*               the bridge/protocol modules and tools.json
@@ -21,7 +22,8 @@
 //
 // Everything else stays out: no source tree, no Cargo workspace, no tests or
 // fixtures, no docs tree, no caches, no `runs/`, no symbolic links, no Pages
-// bundle, no `.git`, no credentials.
+// bundle, no `.git`, no credentials, and no example pack beyond the upstream
+// `examples/<pack>/license.txt` the notices link to.
 //
 // `collectPortable()` is the only place that decides what ships. It validates
 // as it collects and throws with the offending path instead of emitting an
@@ -155,6 +157,7 @@ export const ALLOWED_PREFIXES = [
   "README.md",
   "THIRD_PARTY_NOTICES.md",
   "PORTABLE-MANIFEST.json",
+  "examples/",
   "animator/launcher/",
   "animator/mcp/",
   "animator/editor/dist/",
@@ -334,6 +337,40 @@ async function readShippedFile(context, relativePath, why) {
   const data = await readFile(absPath);
   validateShippedBytes(context, relativePath, data);
   return { path: relativePath, data, mode: DEFAULT_MODE, sha256: sha256(data) };
+}
+
+/**
+ * Every licensed example pack, discovered from the checkout instead of a fixed
+ * list. The upstream `license.txt` travels byte for byte, exactly as the web
+ * packer ships it; the pack art, project and every other example file stay out.
+ *
+ * @param {{root: string, warnings: string[]}} context Collection context.
+ * @returns {Promise<Array<{path: string, data: Buffer, mode: number, sha256: string}>>}
+ */
+export async function collectExampleLicenses(context) {
+  const examplesDir = path.join(context.root, "examples");
+  const info = await lstatOrNull(examplesDir);
+  if (info === null) return [];
+  if (info.isSymbolicLink() || !info.isDirectory()) {
+    throw portableError("examples must be a real directory");
+  }
+  const collected = [];
+  for (const entry of (await readdir(examplesDir)).sort()) {
+    const packDir = path.join(examplesDir, entry);
+    const packInfo = await lstatOrNull(packDir);
+    if (packInfo === null || !packInfo.isDirectory() || packInfo.isSymbolicLink()) continue;
+    if ((await lstatOrNull(path.join(packDir, "license.txt"))) === null) continue;
+    const file = await readShippedFile(
+      context,
+      `examples/${entry}/license.txt`,
+      "the exact upstream terms of a licensed example pack",
+    );
+    if (file.data.length === 0) {
+      throw portableError(`${file.path} is empty`);
+    }
+    collected.push(file);
+  }
+  return collected;
 }
 
 /** Reject denied names, private absolute paths and private key material. */
@@ -691,6 +728,7 @@ export async function collectPortable({ root }) {
   await assertNoUnlistedModules(resolvedRoot, "animator/mcp", MCP_FILES.map((name) => `animator/mcp/${name}`));
 
   files.push(await readShippedFile(context, "THIRD_PARTY_NOTICES.md", "licenses of the components in this build"));
+  files.push(...(await collectExampleLicenses(context)));
   files.push(bufferFile("package.json", portablePackageJson(rootManifest)));
   files.push(bufferFile("start.mjs", PORTABLE_START));
   files.push(bufferFile("README.md", PORTABLE_README));
