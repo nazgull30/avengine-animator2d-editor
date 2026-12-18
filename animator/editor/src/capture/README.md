@@ -113,6 +113,23 @@ localized capture error instead of rendering nothing.
   artwork alone. Artwork painted in exactly the clear colour is treated as
   background too — a limit of the shared pass, not of this module.
 
+## Composed plans for preview surfaces
+
+A clean capture derives its plan from `clip`, `skin` and `pose`, so it always
+evaluates exactly one of each. A request may instead name its own `plan`: the
+JSON the WASM renderer validates once and seeks per playhead. That is how the
+secondary surfaces render what the editor would show without touching it —
+
+- [preview](../preview/README.md) presents one sheet per request, reloading the
+  document on its one offscreen device between compared versions;
+- the [rehearsal monitor](../rehearsal/capture.ts) keeps one device for its
+  lifetime and installs a crossfade plan so the monitored blend is the runtime's
+  own crossfade rather than a JavaScript approximation.
+
+Both read the frames back and compose them on a Canvas2D sheet, and both release
+the device they opened. A plan request is validated by the renderer like any
+other: an unknown clip, skin or mask id is an error, not a silent empty frame.
+
 ## Editor exports
 
 The Export Video dialog's **PNG sequence** and **Sprite sheet** actions use this

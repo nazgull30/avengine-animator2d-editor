@@ -64,6 +64,9 @@ test("a capture request resolves every default explicitly", () => {
     time_s: 0.25,
     camera: { scale: 0.5, origin_px: [160, 80] },
     alpha: 1,
+    // A clean request resolves the one-clip plan it renders, so a caller can
+    // compare plans without re-deriving them.
+    plan: '{"skin":"fabric","pose":null,"clip":null,"layers":[],"crossfade":null}',
   });
   const mirrored = request.normalizeCaptureRequest({
     ...base,
@@ -120,6 +123,25 @@ test("the plan carries the document ids but no time", () => {
   assert.equal(request.samePlan(resolved, resolved), true);
   const other = request.normalizeCaptureRequest({ ...base, clip: "gust", pose: "settled" });
   assert.equal(request.samePlan(resolved, other), false);
+});
+
+test("a request may name the plan it renders", () => {
+  const plan = JSON.stringify({
+    skin: "fabric",
+    pose: null,
+    clip: "breeze",
+    layers: [],
+    crossfade: { clip: "gust", offset_s: 0.25, weight: 0.4, mask: null },
+  });
+  assert.equal(request.normalizeCaptureRequest({ ...base, clip: "breeze", plan }).plan, plan);
+  assert.throws(
+    () => request.normalizeCaptureRequest({ ...base, plan: "" }),
+    /plan must be a JSON string/,
+  );
+  assert.throws(
+    () => request.normalizeCaptureRequest({ ...base, plan: 7 }),
+    /plan must be a JSON string/,
+  );
 });
 
 test("the shared clear colour is the value the capture treats as background", () => {

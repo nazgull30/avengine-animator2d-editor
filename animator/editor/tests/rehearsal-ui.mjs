@@ -6,15 +6,29 @@ import { preview } from "vite";
 const { chromium } = createRequire(import.meta.url)("playwright");
 const [outDir, evidence] = process.argv.slice(2);
 assert(outDir && evidence, "node tests/rehearsal-ui.mjs <built-dir> <evidence-dir>");
+// The rehearsal monitor renders on the shared Rust offscreen renderer; the run
+// verifies one generation and reports which one the canvas actually used.
+const BACKEND = process.env.AVENGINE_CAPTURE_BACKEND === "webgl2" ? "webgl2" : "webgpu";
 await mkdir(evidence, { recursive: true });
 const server = await preview({ build: { outDir }, preview: { host: "127.0.0.1", port: 0, open: false } });
 let browser;
 try {
   browser = await chromium.launch({
     executablePath: process.env.CHROMIUM_PATH,
-    args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"],
+    args: [
+      "--use-angle=swiftshader",
+      "--enable-unsafe-swiftshader",
+      "--enable-unsafe-webgpu",
+    ],
   });
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  if (BACKEND === "webgl2") {
+    // Hide WebGPU before any page script runs, so the monitor opens the WebGL2
+    // fallback package instead of trying the richer generation first.
+    await page.addInitScript(() => {
+      Object.defineProperty(Navigator.prototype, "gpu", { get: () => undefined });
+    });
+  }
   page.setDefaultTimeout(10000);
   const errors = [];
   page.on("pageerror", e => { errors.push(e.message); console.error(e); });
@@ -33,7 +47,34 @@ try {
     await click("Save JSON");
     return readFile(await (await pending).path(), "utf8");
   };
+  // The monitor blits frames from the shared Rust offscreen renderer, so a
+  // repaint is asynchronous. `data-request` counts requested repaints and
+  // `data-paint` the last one that reached the canvas.
+  const quiescent = () =>
+    page.waitForFunction(
+      () => {
+        const c = document.querySelector('.rhMonitor canvas');
+        return !!c && Number(c.dataset.request ?? 0) > 0 && c.dataset.request === c.dataset.paint;
+      },
+      null,
+      { timeout: 20000 },
+    );
+  const settle = async () => {
+    // Wait for a painted canvas, let React apply any just-dispatched change, and
+    // wait again, so a read never observes a pose from before the interaction.
+    await quiescent();
+    await page.evaluate(
+      () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))),
+    );
+    await quiescent();
+  };
   const capture = async name => {
+    await settle();
+    assert.equal(
+      await page.evaluate(() => document.querySelector('.rhMonitor canvas')?.dataset.backend),
+      BACKEND,
+      `rehearsal monitor rendered on ${BACKEND}`,
+    );
     await page.waitForFunction(() => {
       const c = document.querySelector('.rhMonitor canvas');
       return c && c.width > 0 && Math.abs(c.width - c.clientWidth) <= 1 && c.height === c.clientHeight;
@@ -97,15 +138,18 @@ try {
   await scrub(1);
   const clocks = () => modal.locator('.rhPair output').allTextContents();
   assert.deepEqual(await clocks(), ["1.000 s · 50%", "1.500 s · 50%"]);
-  const halves = () => modal.locator('canvas').evaluate(canvas => {
-    const c = canvas.getContext('2d'), w = canvas.width / 2;
-    return [0, w].map(x => {
-      const pixels = c.getImageData(x, 0, w, canvas.height).data;
-      let hash = 0;
-      for (const value of pixels) hash = (hash * 31 + value) | 0;
-      return hash;
+  const halves = async () => {
+    await settle();
+    return modal.locator('canvas').evaluate(canvas => {
+      const c = canvas.getContext('2d'), w = canvas.width / 2;
+      return [0, w].map(x => {
+        const pixels = c.getImageData(x, 0, w, canvas.height).data;
+        let hash = 0;
+        for (const value of pixels) hash = (hash * 31 + value) | 0;
+        return hash;
+      });
     });
-  });
+  };
   const [left, right] = await halves();
   assert(left && right && left !== right);
   await field('Clip B').selectOption('idle');
@@ -139,7 +183,7 @@ try {
   assert.equal(await button('Undo').isDisabled(), undo);
   assert.equal(await save(), before);
   assert.deepEqual(errors, []);
-  console.log('PASS', browser.version(), 'sequence, timing, shared camera, playback isolation, undo and JSON, wide/narrow');
+  console.log('PASS', BACKEND, browser.version(), 'sequence, timing, shared camera, playback isolation, undo and JSON, wide/narrow');
 } finally {
   await browser?.close();
   await server.close();
