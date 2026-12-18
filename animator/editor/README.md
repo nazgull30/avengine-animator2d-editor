@@ -464,8 +464,11 @@ The test creates a two-bone swatch through the standalone MCP server, converts i
 The stage toolbar offers **PixiJS** (default) and **WebGPU (preview)**. The
 choice is remembered per browser, never enters the document, and never reloads
 the project, so switching or falling back keeps unsaved edits, history and the
-selection. A WebGPU start lazily loads the optional package that emits beside the
-bundle; a PixiJS start downloads no GPU code at all. See
+selection. Both renderers use the editor camera, so zoom, pan, Fit, resize, the
+device pixel ratio and the preview mirror place the artwork identically, and the
+WebGPU canvas selects joints and pans with the same pointer rules as PixiJS. A
+WebGPU start lazily loads the optional package that emits beside the bundle; a
+PixiJS start downloads no GPU code at all. See
 [`src/renderer/README.md`](src/renderer/README.md) for the module map,
 presentation, fallback, recovery, the evaluation plan and the single transport
 clock rules.
@@ -473,8 +476,10 @@ clock rules.
 ```sh
 node --test tests/renderer-choice.mjs   # choice, localized copy, package manifest
 npm run build:pages                     # emits dist/webgpu/ when the package exists
+node --test tests/editor-camera.mjs     # camera, picking, DPR, mirror, pan
 node tests/webgpu-stage.mjs             # production pixels, both switches, failures
 NODE_PATH="$PWD/../../runs/node_modules" node tests/webgpu-playback.mjs  # plans, seek, pause, loop
+NODE_PATH="$PWD/../../runs/node_modules" node tests/webgpu-viewport.mjs  # drawn frame vs pointer
 ```
 
 ## Sampled stage

@@ -98,6 +98,7 @@ export function WebGpuStage(props: WebGpuStageProps) {
   const present = React.useRef<() => void>(() => {});
   const props_ = React.useRef(props);
   props_.current = props;
+  const paints = React.useRef(0);
   const drag = React.useRef<{ camera: Camera; x: number; y: number } | null>(null);
 
   const size = () => {
@@ -202,6 +203,8 @@ export function WebGpuStage(props: WebGpuStageProps) {
         host.current.dataset.drawCode = String(code);
         host.current.dataset.frameTime = String(receipt.time_s);
         host.current.dataset.items = String(receipt.items);
+        paints.current += 1;
+        host.current.dataset.paints = String(paints.current);
         host.current.dataset.meshes = String(receipt.meshes);
         host.current.dataset.view = JSON.stringify({
           width: frame.width,
@@ -487,30 +490,6 @@ export function WebGpuStage(props: WebGpuStageProps) {
         x: at.x,
         y: at.y,
         world: [world.x, world.y],
-        originY: shared.originY,
-        unit: shared.unit,
-        zoom: shared.zoom,
-        count: props.sample.drawables.length,
-        time: props.time_s,
-        nearest: (() => {
-          let best = null;
-          for (const drawable of props.sample.drawables) {
-            const m = drawable.attachment_world;
-            const distance = Math.hypot(m.tx - world.x, m.ty - world.y);
-            if (!best || distance < best.distance) {
-              best = {
-                distance: Math.round(distance * 10) / 10,
-                kind: drawable.kind.kind,
-                size:
-                  drawable.kind.kind === "rect" || drawable.kind.kind === "image"
-                    ? [drawable.kind.size.x, drawable.kind.size.y]
-                    : null,
-                origin: [Math.round(m.tx), Math.round(m.ty)],
-              };
-            }
-          }
-          return best;
-        })(),
       });
     }
     if (hit?.slot.bone) props.select(hit.slot.bone);
