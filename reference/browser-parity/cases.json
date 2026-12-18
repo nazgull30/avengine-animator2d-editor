@@ -161,6 +161,32 @@
       "skin": "orbit",
       "width": 320,
       "wrong_index": 1
+    },
+    {
+      "camera": {
+        "center_x": 95.52379608154297,
+        "center_y": -20.06012535095215,
+        "zoom": 1.1416926338909688
+      },
+      "clip": "fold",
+      "colour": true,
+      "frames": [
+        0,
+        0.5,
+        1
+      ],
+      "height": 320,
+      "id": "shear",
+      "presentation": {
+        "frame_height": 320,
+        "origin_x": 50.94118565239941,
+        "origin_y": 182.90249734811155,
+        "scale": 1.1416926338909688
+      },
+      "project": "reference/shear",
+      "skin": "shear",
+      "width": 320,
+      "wrong_index": 1
     }
   ],
   "format": 1

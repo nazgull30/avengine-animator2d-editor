@@ -320,6 +320,7 @@ NODE_PATH=<playwright-modules> CHROMIUM_PATH=<chromium> node --test tests/motion
 NODE_PATH=<playwright-modules> CHROMIUM_PATH=<chromium> node --test tests/mcp-session-parity.mjs
 node --test tests/rehearsal-clock.mjs
 node --experimental-strip-types --test tests/reference-audio.mjs
+node --experimental-strip-types --test tests/shear-affine.mjs
 node --test tests/key-batch.mjs
 node --test tests/mesh-stage.mjs
 node --test tests/linked-mesh.mjs
@@ -330,7 +331,7 @@ node tests/fabric-demo.mjs <capture-dir>
 node tests/ribbon-demo.mjs <capture-dir>
 ```
 
-`tests/joint-map.mjs` is data-only and needs no browser; it covers every source/target pair of the example packs plus the synthetic ambiguity, override and subset cases. `tests/schema-versions.mjs` is also data-only: it keeps the retarget import accepting schema v5 and still refusing unknown versions. `tests/motion-library.mjs` covers saving a personal motion, search across categories, compatible and incompatible rigs, the preserved document on refusal and the single undo after insert. The browser tests need Playwright and Chromium, and `tests/retarget.mjs` needs the production build like the rest of the transfer checks. Add `./node_modules/.bin/tsc --noEmit` for the type check.
+`tests/shear-affine.mjs` is data-only and needs no browser: it reads a sheared sample through the real overlay and pointer modules and checks that a bone follows the sampled local X column, a child origin keeps the composed translation, the skewed rect and the skinned mesh are picked inside their true parallelogram instead of an axis-aligned box, and the screen projection keeps the joint under the camera. `tests/joint-map.mjs` is data-only and needs no browser; it covers every source/target pair of the example packs plus the synthetic ambiguity, override and subset cases. `tests/schema-versions.mjs` is also data-only: it keeps the retarget import accepting schema v5 and still refusing unknown versions. `tests/motion-library.mjs` covers saving a personal motion, search across categories, compatible and incompatible rigs, the preserved document on refusal and the single undo after insert. The browser tests need Playwright and Chromium, and `tests/retarget.mjs` needs the production build like the rest of the transfer checks. Add `./node_modules/.bin/tsc --noEmit` for the type check.
 
 ## Preview clip mixer
 

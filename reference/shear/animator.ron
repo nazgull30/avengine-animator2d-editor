@@ -1,0 +1,376 @@
+(
+    schema_version: 2,
+    name: "Shear Fold",
+    units: (
+        pixels_per_unit: 1.0,
+    ),
+    skeleton: (
+        nodes: [
+            (
+                id: "root",
+                name: "Root",
+                parent: None,
+                rest: (
+                    translation: (
+                        x: 0.0,
+                        y: 0.0,
+                    ),
+                    rotation_rad: 0.0,
+                    scale: (
+                        x: 1.0,
+                        y: 1.0,
+                    ),
+                ),
+                local: (
+                    translation: (
+                        x: 0.0,
+                        y: 0.0,
+                    ),
+                    rotation_rad: 0.0,
+                    scale: (
+                        x: 1.0,
+                        y: 1.0,
+                    ),
+                ),
+                length: None,
+            ),
+            (
+                id: "torso",
+                name: "Torso",
+                parent: Some("root"),
+                rest: (
+                    translation: (
+                        x: 0.0,
+                        y: 0.0,
+                    ),
+                    rotation_rad: 0.0,
+                    scale: (
+                        x: 1.0,
+                        y: 1.0,
+                    ),
+                ),
+                local: (
+                    translation: (
+                        x: 0.0,
+                        y: 0.0,
+                    ),
+                    rotation_rad: 0.0,
+                    scale: (
+                        x: 1.0,
+                        y: 1.0,
+                    ),
+                ),
+                length: Some(140.0),
+            ),
+            (
+                id: "arm",
+                name: "Arm",
+                parent: Some("torso"),
+                rest: (
+                    translation: (
+                        x: 140.0,
+                        y: 0.0,
+                    ),
+                    rotation_rad: 0.4,
+                    scale: (
+                        x: 1.0,
+                        y: 1.0,
+                    ),
+                ),
+                local: (
+                    translation: (
+                        x: 140.0,
+                        y: 0.0,
+                    ),
+                    rotation_rad: 0.4,
+                    scale: (
+                        x: 1.0,
+                        y: 1.0,
+                    ),
+                ),
+                length: Some(90.0),
+            ),
+        ],
+    ),
+    slots: [
+        (
+            id: "torso_slot",
+            name: "Torso Slot",
+            bone: "torso",
+            layer: "base",
+            default_attachment: Some("torso_rect"),
+            draw_order: 1,
+        ),
+        (
+            id: "mesh_slot",
+            name: "Mesh Slot",
+            bone: "torso",
+            layer: "base",
+            default_attachment: Some("fold_mesh"),
+            draw_order: 0,
+        ),
+        (
+            id: "arm_slot",
+            name: "Arm Slot",
+            bone: "arm",
+            layer: "base",
+            default_attachment: Some("arm_rect"),
+            draw_order: 2,
+        ),
+    ],
+    skins: [
+        (
+            id: "shear",
+            name: "Shear",
+            slots: [
+                (
+                    slot: "torso_slot",
+                    attachments: [
+                        (
+                            id: "torso_rect",
+                            name: "Torso Rect",
+                            pivot: (
+                                offset: (
+                                    x: 70.0,
+                                    y: 0.0,
+                                ),
+                                rotation_rad: 0.0,
+                            ),
+                            kind: (
+                                kind: "rect",
+                                size: (
+                                    x: 180.0,
+                                    y: 30.0,
+                                ),
+                            ),
+                        ),
+                    ],
+                ),
+                (
+                    slot: "mesh_slot",
+                    attachments: [
+                        (
+                            id: "fold_mesh",
+                            name: "Fold Mesh",
+                            pivot: (
+                                offset: (
+                                    x: 70.0,
+                                    y: 0.0,
+                                ),
+                                rotation_rad: 0.0,
+                            ),
+                            kind: (
+                                kind: "mesh",
+                                asset: "fold",
+                                region: None,
+                                vertices: [
+                                    (
+                                        x: -90.0,
+                                        y: -40.0,
+                                    ),
+                                    (
+                                        x: -30.0,
+                                        y: -40.0,
+                                    ),
+                                    (
+                                        x: 30.0,
+                                        y: -40.0,
+                                    ),
+                                    (
+                                        x: 90.0,
+                                        y: -40.0,
+                                    ),
+                                    (
+                                        x: -90.0,
+                                        y: 40.0,
+                                    ),
+                                    (
+                                        x: -30.0,
+                                        y: 40.0,
+                                    ),
+                                    (
+                                        x: 30.0,
+                                        y: 40.0,
+                                    ),
+                                    (
+                                        x: 90.0,
+                                        y: 40.0,
+                                    ),
+                                ],
+                                uvs: [
+                                    (
+                                        x: 0.0,
+                                        y: 1.0,
+                                    ),
+                                    (
+                                        x: 0.3333,
+                                        y: 1.0,
+                                    ),
+                                    (
+                                        x: 0.6667,
+                                        y: 1.0,
+                                    ),
+                                    (
+                                        x: 1.0,
+                                        y: 1.0,
+                                    ),
+                                    (
+                                        x: 0.0,
+                                        y: 0.0,
+                                    ),
+                                    (
+                                        x: 0.3333,
+                                        y: 0.0,
+                                    ),
+                                    (
+                                        x: 0.6667,
+                                        y: 0.0,
+                                    ),
+                                    (
+                                        x: 1.0,
+                                        y: 0.0,
+                                    ),
+                                ],
+                                triangles: [
+                                    (0, 1, 4),
+                                    (1, 5, 4),
+                                    (1, 2, 5),
+                                    (2, 6, 5),
+                                    (2, 3, 6),
+                                    (3, 7, 6),
+                                ],
+                                bone_influences: [
+                                    (
+                                        bone: "torso",
+                                        weights: [
+                                            0.75,
+                                            0.6,
+                                            0.5,
+                                            0.4,
+                                            0.75,
+                                            0.6,
+                                            0.5,
+                                            0.4,
+                                        ],
+                                    ),
+                                    (
+                                        bone: "arm",
+                                        weights: [
+                                            0.25,
+                                            0.4,
+                                            0.5,
+                                            0.6,
+                                            0.25,
+                                            0.4,
+                                            0.5,
+                                            0.6,
+                                        ],
+                                    ),
+                                ],
+                            ),
+                        ),
+                    ],
+                ),
+                (
+                    slot: "arm_slot",
+                    attachments: [
+                        (
+                            id: "arm_rect",
+                            name: "Arm Rect",
+                            pivot: (
+                                offset: (
+                                    x: 45.0,
+                                    y: 0.0,
+                                ),
+                                rotation_rad: 0.0,
+                            ),
+                            kind: (
+                                kind: "rect",
+                                size: (
+                                    x: 90.0,
+                                    y: 18.0,
+                                ),
+                            ),
+                        ),
+                    ],
+                ),
+            ],
+        ),
+    ],
+    default_skin: "shear",
+    constraints: [],
+    layers: [
+        (
+            id: "base",
+            name: "Base",
+            visible: true,
+            locked: false,
+            mask: None,
+        ),
+    ],
+    masks: [],
+    clips: [
+        (
+            id: "fold",
+            name: "Fold",
+            duration_s: 1.0,
+            looping: false,
+            mask: None,
+            transform_tracks: [
+                (
+                    node: "torso",
+                    translation: [],
+                    rotation: [],
+                    scale: [],
+                    shear: [
+                        (
+                            time_s: 0.0,
+                            value: (
+                                x: 0.0,
+                                y: 0.0,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 1.0,
+                            value: (
+                                x: 0.5,
+                                y: -0.3,
+                            ),
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                    ],
+                ),
+                (
+                    node: "arm",
+                    translation: [],
+                    rotation: [
+                        (
+                            time_s: 0.0,
+                            value: 0.4,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 1.0,
+                            value: 1.1,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                    ],
+                    scale: [],
+                ),
+            ],
+            attachment_tracks: [],
+            draw_order_tracks: [],
+            events: [],
+        ),
+    ],
+    poses: [],
+)

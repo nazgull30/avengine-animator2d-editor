@@ -101,6 +101,22 @@ const PROJECTS = [
     },
   },
   {
+    id: "shear",
+    role: "sheared affine fixture",
+    dir: "reference/shear",
+    skin: "shear",
+    samples: [
+      { id: "fold@0.0", clip: "fold", time_s: 0 },
+      { id: "fold@0.5", clip: "fold", time_s: 0.5 },
+      { id: "fold@1.0", clip: "fold", time_s: 1 },
+    ],
+    anchors: {
+      // The arm origin follows the sheared torso: 140 * -0.15 on Y at half.
+      "fold@0.5": { nodes: { torso: [0, 0], arm: [140, -21] } },
+      "fold@1.0": { nodes: { arm: [140, -42] } },
+    },
+  },
+  {
     id: "gate",
     role: "shape-only fixture",
     dir: "reference/gate",
@@ -245,7 +261,7 @@ for (const project of PROJECTS) {
       const { animator } = await openProject(project);
       const summary = JSON.parse(animator.rig_summary_json("{}"));
       assert.equal(summary.ok, true);
-      const expectedChains = { orbit: 6, chain: 1, marionette: 9, mesh: 1, gate: 3 }[project.id];
+      const expectedChains = { orbit: 6, chain: 1, marionette: 9, mesh: 1, gate: 3, shear: 1 }[project.id];
       assert.equal(summary.total_chains, expectedChains);
     });
 

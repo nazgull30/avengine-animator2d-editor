@@ -32,12 +32,14 @@ UPDATE_REFERENCE_METRICS=1 node --test reference/projects.test.mjs
 | Complex rig | [`reference/marionette`](marionette/animator.ron) | 24 nodes, 9 chains, 1 skin | Two-bone IK on both arms and legs with poles, an edited mask, layers, two clips, three named poses, disabled transform constraint | Mesh deformation and modifier stacks are not exercised |
 | Shape-only fixture | [`reference/gate`](gate/animator.ron) | 5 nodes, 3 chains, 1 skin | Rect and circle attachments with no texture, a linear clip and a stepped clip driving the same joint | Straight-line artwork only; no mesh, mask or constraint |
 | Deforming mesh | [`reference/mesh`](mesh/animator.ron) | 3 nodes, 1 chain, 1 skin | Six-vertex, four-triangle mesh with three weight sets, linear clip and two named poses | The mesh has no texture bytes, so the stage draws the tinted fallback and the video exporter refuses it |
+| Sheared affine | [`reference/shear`](shear/animator.ron) | 3 nodes, 1 chain, 1 skin | Keyed X/Y shear on a torso, a child arm and a weighted mesh, with a skewed sprite rect | No texture bytes, so the parity frame compares white geometry only |
 | Textured mesh (example) | [`examples/fabric`](../examples/fabric/animator.ron) | 5 nodes, 1 chain, 1 skin | Weighted cloth bound to its generated pattern PNG, two clips, exported as PNG and WebM | Original generated texture only; no masks, constraints or modifiers |
 
-Together the five reference documents plus the `fabric` example cover a chain
+Together the six reference documents plus the `fabric` example cover a chain
 without constraints, a rig where active constraints dominate the pose, a
-mechanical rig driven by an IK arm, shape-only artwork without images, and
-skinned mesh deformation with and without texture bytes. Modifier stacks,
+mechanical rig driven by an IK arm, shape-only artwork without images, skinned
+mesh deformation with and without texture bytes, and a keyed shear whose slanted
+linear part reaches a sprite, a child and a weighted mesh. Modifier stacks,
 springs, ghosts and video references remain outside this fixture set.
 
 ## External example audit
@@ -70,6 +72,8 @@ when a named pose replaces the clip. Poses use `time_s: 0`.
 | `flat` | mesh | `mesh` | `pose: flat`, `0 s` | Banner quad starts at `(0, -12)` |
 | `arch` | mesh | `mesh` | `pose: arch`, `0 s` | Far edge bends to `(71.62, 10.19)` |
 | `wave@0.5` | mesh | `mesh` | `clip: wave`, `0.5 s` | Skinned vertices follow both arm bones |
+| `fold@0.5` | shear | `shear` | `clip: fold`, `0.5 s` | Torso shear `(0.25, -0.15)`, arm origin `(140, -21)` |
+| `fold@1.0` | shear | `shear` | `clip: fold`, `1 s` | Torso shear `(0.5, -0.3)`, arm origin `(140, -42)` |
 | `swing@0.5` | gate | `gate` | `clip: swing`, `0.5 s` | Latch `(93.241, 237.499)`, bar rotated |
 | `drop@1.0` | gate | `gate` | `clip: drop`, `1 s` | Bar falls to `(0, 60)`, stepped rotation holds |
 

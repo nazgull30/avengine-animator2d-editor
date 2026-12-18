@@ -700,7 +700,7 @@ measured evidence and the limits of its palette checks.
 The capture commands write ignored PNG evidence to `runs/native-capture/`; leave
 that directory untracked with the rest of `runs/`.
 
-`tests/reference_poses.rs` takes the reference path: it loads the five
+`tests/reference_poses.rs` takes the reference path: it loads the six
 `reference/` and `examples/orbit` documents natively, samples every pose and
 clip time recorded in `reference/metrics.json`, and builds the frame with
 `Frame::from_document`. It then compares the draw list with the recorded
@@ -708,6 +708,11 @@ anchors: node and slot translations, the visible slot set and back-to-front
 order, attachment ids, texture assets and regions, tints, clip masks, mesh
 vertices and the silhouette bounds. No JSON is parsed between the sample and
 the geometry; `serde_json` is a test-only dependency used to read the snapshot.
+`tests/shear.rs` covers the sheared affine frame: a sheared rect becomes a
+skewed four-corner triangle mesh at the exact affine corners with an axis-aligned
+control that still folds into a quad, a child composes the full sheared parent
+matrix, and a weighted mesh and its two sprite siblings present one shared
+sheared linear part.
 `tests/frame_validation.rs` covers hidden layers, mirrored rects, non-finite
 presentation, tints and shapes, degenerate shapes, invalid mesh topology,
 invalid clip outlines, surface sampling errors and the inverse presentation.
