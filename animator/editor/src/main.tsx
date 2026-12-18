@@ -551,7 +551,12 @@ function AnimatorEditor({
         current() {
           if (!portableGuard.current || portableGuard.current.busy() || images.loading)
             throw Error("Local project or image work pending");
-          return { session, images, epoch: assetEpoch.current + images.loadStarts };
+          return {
+            session,
+            images,
+            epoch: assetEpoch.current + images.loadStarts,
+            license: project.license,
+          };
         },
         confirmOpen: async () => portableGuard.current?.confirmOpen() ?? false,
         open: opened,
