@@ -1,7 +1,7 @@
 //! Native half of the aligned frame-parity comparison.
 //!
 //! The Chromium test (`animator/editor/tests/native-frame-parity.mjs`) captures
-//! the production Pixi video stage for a few committed projects at fixed clip
+//! the production browser video stage for a few committed projects at fixed clip
 //! times and writes `cases.json`, which carries the exact camera it fitted.
 //! This host replays the same documents and times through the published
 //! renderer on one host-owned Metal device and camera, then reduces both PNG
@@ -40,8 +40,8 @@ const PAINT: i32 = 24;
 pub struct CapturedFrame {
     /// Clip time in seconds.
     pub time_s: f64,
-    /// Pixi PNG produced by the browser test, relative to the repository root.
-    pub pixi: PathBuf,
+    /// Browser PNG produced by the browser test, relative to the repository root.
+    pub browser: PathBuf,
 }
 
 /// Camera the browser fitted, in document rig units (Y up).
@@ -224,12 +224,12 @@ pub struct FrameComparison {
     pub time_s: f64,
     /// Native metrics.
     pub native: Metrics,
-    /// Pixi metrics.
-    pub pixi: Metrics,
+    /// Browser metrics.
+    pub browser: Metrics,
     /// Empty when the pair is inside the tolerance.
     pub reasons: Vec<String>,
-    /// Pixi PNG path, relative to the repository root.
-    pub pixi_path: PathBuf,
+    /// Browser PNG path, relative to the repository root.
+    pub browser_path: PathBuf,
     /// Native PNG path, relative to the repository root.
     pub native_path: PathBuf,
 }
@@ -243,7 +243,7 @@ pub struct Report {
     pub backend: String,
     /// One entry per compared frame.
     pub frames: Vec<FrameComparison>,
-    /// Wrong-frame pairs the tolerances rejected, as `case: t_native vs t_pixi`.
+    /// Wrong-frame pairs the tolerances rejected, as `case: t_native vs t_browser`.
     pub rejected: Vec<String>,
     /// Wrong-frame pairs that were wrongly accepted.
     pub accepted_wrong: Vec<String>,
@@ -262,7 +262,7 @@ impl Report {
     #[must_use]
     pub fn summary(&self) -> String {
         let mut lines = vec![
-            "aligned native and Pixi frame parity".to_owned(),
+            "aligned native and browser frame parity".to_owned(),
             format!("adapter: {} ({})", self.adapter, self.backend),
             format!(
                 "frames: {} in {} cases",
@@ -277,13 +277,13 @@ impl Report {
                 frame.case,
                 frame.time_s,
                 frame.native.coverage,
-                frame.pixi.coverage,
+                frame.browser.coverage,
                 tolerance.map_or_else(
                     || "n/a".to_owned(),
                     |value| format!("{:.0}%", 100.0 * value.coverage)
                 ),
                 frame.native.mean,
-                frame.pixi.mean,
+                frame.browser.mean,
                 if frame.reasons.is_empty() {
                     ""
                 } else {
@@ -338,7 +338,7 @@ pub fn load_cases(path: &Path) -> Result<Vec<FrameCase>, String> {
             .map(|frame| {
                 Ok(CapturedFrame {
                     time_s: number(frame, "time_s")?,
-                    pixi: PathBuf::from(string(frame, "pixi")?),
+                    browser: PathBuf::from(string(frame, "browser")?),
                 })
             })
             .collect::<Result<Vec<_>, String>>()?;
@@ -460,26 +460,26 @@ pub fn metrics_of(width: u32, height: u32, rgba: &[u8]) -> Metrics {
     }
 }
 
-/// Reasons a Pixi frame is outside the native frame's tolerance, empty when it
+/// Reasons a browser frame is outside the native frame's tolerance, empty when it
 /// is inside. The native metrics are the reference side.
 #[must_use]
 pub fn reasons(
     native: &Metrics,
-    pixi: &Metrics,
+    browser: &Metrics,
     tolerance: &Tolerance,
     colour: bool,
 ) -> Vec<String> {
     let mut reasons = Vec::new();
     let coverage = (tolerance.coverage * native.coverage as f64).max(3.0);
-    let drift = (pixi.coverage as f64 - native.coverage as f64).abs();
+    let drift = (browser.coverage as f64 - native.coverage as f64).abs();
     if drift > coverage {
         reasons.push(format!(
             "coverage {:.0} vs {:.0} (allowed {coverage:.0})",
-            pixi.coverage, native.coverage
+            browser.coverage, native.coverage
         ));
     }
     let grid_limit = (tolerance.grid_l1 * native.coverage as f64).max(4.0);
-    let grid_drift: f64 = pixi
+    let grid_drift: f64 = browser
         .grid
         .iter()
         .zip(&native.grid)
@@ -488,7 +488,7 @@ pub fn reasons(
     if grid_drift > grid_limit {
         reasons.push(format!("grid L1 {grid_drift:.0} > {grid_limit:.0}"));
     }
-    match (native.bbox, pixi.bbox) {
+    match (native.bbox, browser.bbox) {
         (Some(expected), Some(actual)) => {
             for edge in 0..4 {
                 let delta = actual[edge].abs_diff(expected[edge]);
@@ -497,34 +497,34 @@ pub fn reasons(
                 }
             }
         }
-        (Some(_), None) => reasons.push("pixi frame lost its painted extent".to_owned()),
-        (None, Some(_)) => reasons.push("pixi frame gained a painted extent".to_owned()),
+        (Some(_), None) => reasons.push("browser frame lost its painted extent".to_owned()),
+        (None, Some(_)) => reasons.push("browser frame gained a painted extent".to_owned()),
         (None, None) => {}
     }
     if !colour {
         return reasons;
     }
     let worst = (0..3)
-        .map(|channel| (pixi.mean[channel] - native.mean[channel]).abs())
+        .map(|channel| (browser.mean[channel] - native.mean[channel]).abs())
         .max()
         .unwrap_or(0);
     if worst > tolerance.mean {
         reasons.push(format!("mean colour off by {worst}"));
     }
-    let colour_drift = pixi
+    let colour_drift = browser
         .colours
         .iter()
         .zip(&native.colours)
         .map(|(actual, expected)| f64::from((actual - expected).abs()))
         .sum::<f64>()
-        / pixi.colours.len().max(1) as f64;
+        / browser.colours.len().max(1) as f64;
     if colour_drift > tolerance.colour {
         reasons.push(format!(
             "cell colour drift {colour_drift:.2} > {:.2}",
             tolerance.colour
         ));
     }
-    let colour_worst = pixi
+    let colour_worst = browser
         .colours
         .iter()
         .zip(&native.colours)
@@ -596,16 +596,16 @@ pub fn verify(repo_root: &Path, capture_dir: &Path, cases_path: &Path) -> Result
                 .join(format!("{}@{:.3}.png", case.id, frame.time_s));
             write_png(&native_png, case.width, case.height, &first)?;
             let native_metrics = metrics_of(case.width, case.height, &first);
-            let pixi_path = repo_root.join(&frame.pixi);
-            let (pixi_width, pixi_height, pixi_rgba) = read_png(&pixi_path)?;
-            let pixi_metrics = metrics_of(pixi_width, pixi_height, &pixi_rgba);
+            let browser_path = repo_root.join(&frame.browser);
+            let (browser_width, browser_height, browser_rgba) = read_png(&browser_path)?;
+            let browser_metrics = metrics_of(browser_width, browser_height, &browser_rgba);
             frames.push(FrameComparison {
                 case: case.id.clone(),
                 time_s: frame.time_s,
                 native: native_metrics,
-                pixi: pixi_metrics.clone(),
+                browser: browser_metrics.clone(),
                 reasons: Vec::new(),
-                pixi_path: frame.pixi.clone(),
+                browser_path: frame.browser.clone(),
                 native_path: native_png
                     .strip_prefix(repo_root)
                     .map_or_else(|_| native_png.clone(), Path::to_path_buf),
@@ -613,7 +613,7 @@ pub fn verify(repo_root: &Path, capture_dir: &Path, cases_path: &Path) -> Result
 
             // Misalignment control: the same frame rendered with the camera
             // panned by 1/50 of the frame must be rejected against the aligned
-            // Pixi frame. A comparison that accepted it would not be measuring
+            // browser frame. A comparison that accepted it would not be measuring
             // alignment at all.
             if frame_index == 0 {
                 let shift = f64::from(case.width) / 50.0 / case.camera.zoom;
@@ -629,7 +629,7 @@ pub fn verify(repo_root: &Path, capture_dir: &Path, cases_path: &Path) -> Result
                 let panned = host.capture(&control.list, &resources, case.width, case.height)?;
                 let panned_metrics = metrics_of(case.width, case.height, &panned);
                 let label = format!("{}: camera panned {shift:.2} rig units", case.id);
-                if reasons(&panned_metrics, &pixi_metrics, &tolerance, case.colour).is_empty() {
+                if reasons(&panned_metrics, &browser_metrics, &tolerance, case.colour).is_empty() {
                     accepted_controls.push(label);
                 } else {
                     rejected_controls.push(label);
@@ -639,12 +639,17 @@ pub fn verify(repo_root: &Path, capture_dir: &Path, cases_path: &Path) -> Result
     }
     for frame in &mut frames {
         let tolerance = tolerances[&frame.case];
-        frame.reasons = reasons(&frame.native, &frame.pixi, &tolerance, colours[&frame.case]);
+        frame.reasons = reasons(
+            &frame.native,
+            &frame.browser,
+            &tolerance,
+            colours[&frame.case],
+        );
     }
 
     // Wrong-frame rejection: each case declares one other frame whose pose the
     // document moves clearly away from its first frame. Frame 0 of the native
-    // product must be rejected against that Pixi frame by the same tolerance,
+    // product must be rejected against that browser frame by the same tolerance,
     // otherwise a frozen renderer or a broken time mapping could pass silently.
     let mut rejected = Vec::new();
     let mut accepted_wrong = Vec::new();
@@ -666,12 +671,12 @@ pub fn verify(repo_root: &Path, capture_dir: &Path, cases_path: &Path) -> Result
         let tolerance = tolerances[case];
         let wrong = reasons(
             &frames[first].native,
-            &frames[wrong_index].pixi,
+            &frames[wrong_index].browser,
             &tolerance,
             colours[case],
         );
         let label = format!(
-            "{case}: native {:.3}s vs pixi {:.3}s",
+            "{case}: native {:.3}s vs browser {:.3}s",
             frames[first].time_s, frames[wrong_index].time_s
         );
         if wrong.is_empty() {
@@ -707,7 +712,7 @@ pub fn write_report(capture_dir: &Path, report: &Report) -> Result<PathBuf, Stri
             "case": frame.case,
             "time_s": frame.time_s,
             "native": frame.native.to_json(),
-            "pixi": frame.pixi.to_json(),
+            "browser": frame.browser.to_json(),
             "tolerance": {
                 "coverage": tolerance.coverage,
                 "bbox": tolerance.bbox,
@@ -718,7 +723,7 @@ pub fn write_report(capture_dir: &Path, report: &Report) -> Result<PathBuf, Stri
             },
             "reasons": frame.reasons,
             "native_png": frame.native_path,
-            "pixi_png": frame.pixi_path,
+            "browser_png": frame.browser_path,
         }));
     }
     let mut cases = Map::new();
@@ -758,11 +763,11 @@ pub fn write_report(capture_dir: &Path, report: &Report) -> Result<PathBuf, Stri
     .map_err(|error| format!("write {}: {error}", path.display()))?;
 
     let mut markdown = String::from(
-        "# Aligned native and Pixi frame parity\n\n\
+        "# Aligned native and browser frame parity\n\n\
          Text metrics only: coverage, painted extent, mean painted colour and a 16x16\n\
          colour grid. Tolerances are the committed per-case bounds; a neighbouring\n\
          frame of the same clip must fall outside them.\n\n\
-         | Case | Time | Coverage native/pixi | Mean native/pixi | Reasons |\n\
+         | Case | Time | Coverage native/browser | Mean native/browser | Reasons |\n\
          | --- | --- | --- | --- | --- |\n",
     );
     for frame in &report.frames {
@@ -771,9 +776,9 @@ pub fn write_report(capture_dir: &Path, report: &Report) -> Result<PathBuf, Stri
             frame.case,
             frame.time_s,
             frame.native.coverage,
-            frame.pixi.coverage,
+            frame.browser.coverage,
             frame.native.mean,
-            frame.pixi.mean,
+            frame.browser.mean,
             if frame.reasons.is_empty() {
                 "inside".to_owned()
             } else {
@@ -942,7 +947,7 @@ impl DeviceHost {
 
     /// Render one draw list into a fresh host target cleared to `clear`.
     ///
-    /// The Pixi comparison clears transparent, so a PNG with the stage's own
+    /// The aligned comparison clears transparent, so a PNG with the stage's own
     /// background shares one backdrop. The browser comparison passes the
     /// browser host's opaque backdrop instead, because both products then
     /// carry an identical alpha channel and the same clear colour.
@@ -1015,7 +1020,7 @@ impl DeviceHost {
 }
 
 /// Copy the target into a host staging buffer and un-premultiply it, because
-/// the contract has the target store associated colour and the Pixi PNG is
+/// the contract has the target store associated colour and the browser PNG is
 /// straight-alpha.
 fn copy_pixels(
     device: &wgpu::Device,
@@ -1458,6 +1463,37 @@ mod tests {
             }
         }
         rgba
+    }
+
+    #[test]
+    fn the_manifest_names_the_browser_capture_of_each_frame() {
+        let path = std::env::temp_dir().join(format!(
+            "native-frame-parity-cases-{}.json",
+            std::process::id()
+        ));
+        let manifest = json!({
+            "format": 1,
+            "cases": [{
+                "id": "sprites",
+                "project": "examples/raptor",
+                "clip": "walk",
+                "width": 320,
+                "height": 320,
+                "camera": { "zoom": 0.25, "centerX": 0.0, "centerY": 0.0 },
+                "frames": [{
+                    "time_s": 0.0,
+                    "browser": "runs/native-parity/browser/sprites@0.000.png",
+                }],
+            }],
+        });
+        std::fs::write(&path, manifest.to_string()).expect("write manifest");
+        let cases = load_cases(&path).expect("the browser manifest parses");
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(cases.len(), 1);
+        assert_eq!(
+            cases[0].frames[0].browser,
+            PathBuf::from("runs/native-parity/browser/sprites@0.000.png")
+        );
     }
 
     #[test]

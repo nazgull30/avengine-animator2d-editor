@@ -1,4 +1,4 @@
-// Aligned Pixi captures for the native frame-parity comparison.
+// Aligned browser captures for the native frame-parity comparison.
 //
 // The video exporter's own offscreen stage is driven directly, without the
 // editor UI, so the comparison controls the camera, the frame size and the
@@ -66,7 +66,7 @@ function stageCamera(x: number, y: number, zoom: number) {
  * Render one case and return the fitted camera plus every PNG frame.
  *
  * The stage is torn down before returning, so repeated calls start from the
- * same empty Pixi application.
+ * same empty offscreen application.
  */
 export async function captureCase(request: ParityCase): Promise<ParityCaseResult> {
   const session = await createAnimatorSession();

@@ -1,4 +1,4 @@
-// Aligned Pixi captures for the native frame-parity comparison.
+// Aligned browser captures for the native frame-parity comparison.
 //
 //   node tests/native-frame-parity.mjs <capture-dir>
 //
@@ -24,7 +24,7 @@ import { createServer } from "vite";
 const { chromium } = createRequire(import.meta.url)("playwright");
 const dir = process.argv[2];
 assert(dir, "Usage: node tests/native-frame-parity.mjs <capture-dir>");
-await mkdir(join(dir, "pixi"), { recursive: true });
+await mkdir(join(dir, "browser"), { recursive: true });
 
 const editorRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const repoRoot = resolve(editorRoot, "../..");
@@ -180,18 +180,18 @@ try {
       assert.equal(
         repeat.frames[index].png,
         frame.png,
-        `${sample.id}@${frame.time_s}s: Pixi capture is not reproducible`,
+        `${sample.id}@${frame.time_s}s: browser capture is not reproducible`,
       );
 
     const frames = [];
     for (const [index, frame] of first.frames.entries()) {
       const name = `${sample.id}@${frame.time_s.toFixed(3)}.png`;
-      const path = join(dir, "pixi", name);
+      const path = join(dir, "browser", name);
       await writeFile(path, Buffer.from(frame.png, "base64"));
       frames.push({
         time_s: frame.time_s,
-        pixi: relative(repoRoot, path).split("\\").join("/"),
-        pixi_bytes: Buffer.from(frame.png, "base64").length,
+        browser: relative(repoRoot, path).split("\\").join("/"),
+        browser_bytes: Buffer.from(frame.png, "base64").length,
         order: index,
       });
     }
@@ -219,7 +219,7 @@ try {
   const casesPath = join(dir, "cases.json");
   await writeFile(casesPath, `${JSON.stringify({ format: 1, cases: measured }, null, 2)}\n`);
   assert.deepEqual(errors, [], `page errors: ${errors.join("; ")}`);
-  console.log(`PASS ${measured.length} aligned Pixi cases captured reproducibly`);
+  console.log(`PASS ${measured.length} aligned browser cases captured reproducibly`);
   console.log(`cases: ${casesPath}`);
 } finally {
   await browser?.close();

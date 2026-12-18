@@ -1,7 +1,7 @@
 # Native frame parity consumer
 
 An isolated comparison between the two real renderers of one animator frame:
-the production **Pixi** stage the editor exports video with, captured in
+the production **browser** video stage the editor exports video with, captured in
 Chromium, and the production **`avengine-animator-render`** draw list, rendered
 through a host-owned Metal device. It is the differential half of
 [`docs/native-render-contract.md`](../../docs/native-render-contract.md): the
@@ -22,7 +22,7 @@ the ignored `runs/native-parity/` directory of the worktree that runs them.
 
 | Piece | Path | Role |
 | --- | --- | --- |
-| Browser capture | [`animator/editor/tests/native-frame-parity.mjs`](../../animator/editor/tests/native-frame-parity.mjs) | Drives the production video stage, writes Pixi PNGs and `cases.json` with the fitted camera |
+| Browser capture | [`animator/editor/tests/native-frame-parity.mjs`](../../animator/editor/tests/native-frame-parity.mjs) | Drives the production video stage, writes browser PNGs and `cases.json` with the fitted camera |
 | Browser module | [`animator/editor/tests/native-frame-parity.browser.ts`](../../animator/editor/tests/native-frame-parity.browser.ts) | Loads the project, samples the clip, fits one camera, paints and encodes the frames |
 | Native comparison | `src/lib.rs` | Replays the same project, clip, times and camera on Metal, computes both metric sets, compares and reports |
 | Frame benchmark | `src/bench.rs`, `src/bin/native-frame-bench.rs` | Measures sample, plan, prepare, upload, record, submit, readback and GPU pass time with draw and memory counts |
@@ -57,7 +57,7 @@ directory is external, as the editor guide explains.
 export CARGO_TARGET_DIR="$PWD/runs/target" CARGO_BUILD_JOBS=2 CARGO_INCREMENTAL=0
 export CARGO_PROFILE_TEST_DEBUG=0
 
-# Pixi half: Chromium captures, one PNG per frame and cases.json.
+# Browser half: Chromium captures, one PNG per frame and cases.json.
 (cd animator/editor && NODE_PATH=<playwright-modules> \
   node tests/native-frame-parity.mjs ../../runs/native-parity)
 
@@ -82,7 +82,7 @@ without Metal, exactly like the render crate's own GPU receipts.
 Measured on an Apple M1 running macOS, Rust 1.99.1, `wgpu 30.0.1`, Chromium via
 Playwright 1.66 in software WebGL. Frame size `320x320`, transparent background.
 
-| Case | Coverage native/pixi | Coverage drift | Grid L1 drift | Mean colour drift | Cell colour peak |
+| Case | Coverage native/browser | Coverage drift | Grid L1 drift | Mean colour drift | Cell colour peak |
 | --- | --- | --- | --- | --- | --- |
 | `sprites` | 23636 / 23518 | 0.50 % | 0.58 % | 0 | 2 |
 | `sprites` | 22766 / 22625 | 0.62 % | 0.66 % | 1 | 2 |
@@ -183,7 +183,7 @@ fixed camera, not the browser-fitted parity camera.
 
 ## Retained reports
 
-`runs/native-parity/` holds `cases.json`, `pixi/`, `native/`,
+`runs/native-parity/` holds `cases.json`, `browser/`, `native/`,
 `native-parity-report.json` (every metric, tolerance, reason and PNG path) and
 `native-parity-report.md` (the table above). `runs/native-bench/` holds
 `native-bench-report.json` and `native-bench-report.md` with every phase summary
@@ -246,6 +246,6 @@ cargo run --offline --manifest-path consumers/native-frame-parity/Cargo.toml \
 ```
 
 The baseline uses the browser host's own opaque backdrop, so both products share
-one clear colour and one alpha channel; the Pixi comparison keeps its transparent
+one clear colour and one alpha channel; the aligned comparison keeps its transparent
 one. `tests/browser_baseline.rs` checks the manifest, the camera-to-presentation
 math and the fixture shape without a device.
