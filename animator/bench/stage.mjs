@@ -112,6 +112,10 @@ export function stageReport({ requested = "auto", host = null, canvas = null, st
       draws: counter(host?.draws),
       meshes: counter(host?.meshes),
       frame_time_s: counter(host?.frame_time_s),
+      // Textured batches presented on the white texel because the document
+      // named artwork the stage never received: the placeholder silhouette is
+      // a receipt, not an error the probe should hide.
+      missing_textures: counter(host?.missing_textures),
     },
     gpu_timing: gpuTimingReport(),
   };

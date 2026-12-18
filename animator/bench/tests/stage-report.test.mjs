@@ -73,7 +73,7 @@ test("a PixiJS page reports PixiJS and unavailable GPU timing", () => {
 test("the Rust container names the presenting backend and its receipts", () => {
   const report = stageReport({
     requested: "webgl2",
-    host: { backend: "webgl2", generation: "1", paints: "12", draws: "0", meshes: "48", frame_time_s: "0.5" },
+    host: { backend: "webgl2", generation: "1", paints: "12", draws: "0", meshes: "48", missing_textures: "0", frame_time_s: "0.5" },
     canvas: { width: 1024, height: 768 },
     status: { backend: "webgl2", text: "WebGL2 stage · ANGLE (Apple, M3)" },
     webgpu: false,
@@ -90,6 +90,7 @@ test("the Rust container names the presenting backend and its receipts", () => {
     draws: 0,
     meshes: 48,
     frame_time_s: 0.5,
+    missing_textures: 0,
   });
   assert.equal(report.gpu_timing.available, false);
 });
@@ -103,6 +104,22 @@ test("the status line is enough when the container has no backend yet", () => {
   assert.equal(report.backend, "webgpu");
   assert.equal(report.backend_source, "status-line");
   assert.equal(report.stage.paints, null);
+});
+
+test("a placeholder batch count is reported, never hidden", () => {
+  // Artwork the document names but the page never received draws on the
+  // host's white texel. The count is a receipt, so a probe can tell a
+  // placeholder silhouette from a missing draw instead of guessing.
+  const webgl2 = stageReport({
+    requested: "webgl2",
+    host: { backend: "webgl2", paints: "3", meshes: "23", missing_textures: "12" },
+  });
+  assert.equal(webgl2.stage.missing_textures, 12);
+  assert.equal(webgl2.stage.meshes, 23);
+  // No Rust container means no receipt: the field stays missing, not zero.
+  const pixi = stageReport({ requested: "webgpu", canvas: { width: 640, height: 480 } });
+  assert.equal(pixi.stage.present, false);
+  assert.equal(pixi.stage.missing_textures, null);
 });
 
 test("paint receipts give a delta or stay explicitly missing", () => {
