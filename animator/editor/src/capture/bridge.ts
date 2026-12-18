@@ -141,7 +141,11 @@ export type ScreenshotCaptureRequest = {
   readonly skin?: string;
   readonly pose?: string | null;
   readonly alpha?: number;
-  /** Explicit camera; omitted measures the artwork and fits it to the target. */
+  /**
+   * Camera the stage drew with; omitted measures the artwork and fits it.
+   * The editor's live screenshot passes its shared `StageView`, so the image
+   * keeps zoom, pan, mirror and the pinned setup pose.
+   */
   readonly camera?: CaptureCamera;
 };
 
@@ -157,7 +161,9 @@ export type ScreenshotHandler = {
  *
  * The result is the exact `animator_screenshot` envelope the canvas tool
  * returns, so a caller can switch producers without changing its parser.
- * Overlay screenshots stay on the canvas tool until overlay capture lands.
+ * The wired editor passes its shared stage camera, so the capture matches the
+ * presented canvas instead of refitting the artwork. Overlay screenshots stay
+ * on the canvas tool until overlay capture lands.
  */
 export function createScreenshotHandler(
   host: CaptureHost,

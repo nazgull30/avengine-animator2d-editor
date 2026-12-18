@@ -632,6 +632,10 @@ function AnimatorEditor({
       clip: setup ? null : clip?.id ?? null,
       skin,
       dirty,
+      renderer: rendererChoice,
+      camera,
+      pixelsPerUnit: doc.units.pixels_per_unit,
+      mirrored: angle.active && angle.view.mirrored,
       checkpoints,
       assets: {
         current() {

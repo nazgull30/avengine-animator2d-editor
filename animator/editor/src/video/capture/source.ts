@@ -15,7 +15,7 @@
 // package or adapter is unavailable.
 
 import { fitCaptureCamera } from "../../capture/fit";
-import { openCapture, type CaptureSource } from "../../capture/frame";
+import { openCapture, type CaptureBackend, type CaptureSource } from "../../capture/frame";
 import type { CaptureCamera } from "../../capture/request";
 import { throwIfAborted } from "../codec/errors";
 import { VideoExportError } from "../render/plan";
@@ -34,6 +34,8 @@ export type CaptureVideoFrames = {
   readonly transparent: boolean;
   /** Adapter the browser granted, for evidence and diagnostics. */
   readonly adapter: string;
+  /** Offscreen generation actually opened: WebGPU or its WebGL2 fallback. */
+  readonly backend: CaptureBackend;
   /** Textures resident for the loaded document. */
   readonly resident_textures: number;
   /** Captures performed so far; cancellation checks use it. */
@@ -186,6 +188,9 @@ export async function openCaptureVideoFrames(
     transparent,
     get adapter() {
       return session.adapter;
+    },
+    get backend() {
+      return session.backend;
     },
     get resident_textures() {
       return session.resident_textures;

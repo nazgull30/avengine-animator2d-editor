@@ -8,6 +8,8 @@
 //   AVENGINE_WASM_RENDER_PKG=<built pkg> \
 //     NODE_PATH=<editor node_modules> CHROMIUM_PATH=<chromium> \
 //     node tests/video-capture.mjs
+//   AVENGINE_CAPTURE_BACKEND=webgl2 AVENGINE_WASM_RENDER_PKG=<built pkg-webgl> \
+//     node tests/video-capture.mjs
 //
 // Encoded files are verified numerically: container parsers assert frame count,
 // per-frame delays and total duration (GIF, WebP, WebM, MP4), the browser
@@ -16,9 +18,11 @@
 // consecutive exports of the same reel are part of the same run.
 //
 // Without the built package, Playwright, Chromium or a WebGPU adapter the suite
-// prints one `skip:` line and exits zero. MP4 is checked `where supported`:
-// when the browser exposes no H.264 decoder the container still has to be
-// valid and the decode part is reported as skipped.
+// prints one `skip:` line and exits zero. The optional `AVENGINE_CAPTURE_BACKEND`
+// forces the WebGL2 fallback package and hides `navigator.gpu`, so the same
+// multi-clip reel must prove the session reported the forced backend. MP4 is
+// checked `where supported`: when the browser exposes no H.264 decoder the
+// container still has to be valid and the decode part is reported as skipped.
 
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
@@ -36,8 +40,15 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 const editor = resolve(HERE, "..");
 const root = resolve(editor, "../..");
 const pkg = resolve(
-  process.env.AVENGINE_WASM_RENDER_PKG ?? join(root, "animator/crates/wasm-render/pkg"),
+  process.env.AVENGINE_WASM_RENDER_PKG ??
+    join(
+      root,
+      process.env.AVENGINE_CAPTURE_BACKEND === "webgl2"
+        ? "animator/crates/wasm-render/pkg-webgl"
+        : "animator/crates/wasm-render/pkg",
+    ),
 );
+const BACKEND = process.env.AVENGINE_CAPTURE_BACKEND === "webgl2" ? "webgl2" : "webgpu";
 const project = join(root, "examples/fabric");
 const ENTRY = "avengine_animator_wasm_render.js";
 const WASM = "avengine_animator_wasm_render_bg.wasm";
@@ -45,7 +56,7 @@ const WASM = "avengine_animator_wasm_render_bg.wasm";
 try {
   await stat(join(pkg, ENTRY));
 } catch {
-  console.log(`skip: the WebGPU package is not built at ${pkg}`);
+  console.log(`skip: the ${BACKEND === "webgl2" ? "WebGL2" : "WebGPU"} package is not built at ${pkg}`);
   process.exit(0);
 }
 
@@ -329,6 +340,7 @@ const harness = `<!doctype html>
             mime: blob.type,
             bytes,
             adapter: frames.adapter,
+            backend: frames.backend,
             residents: frames.resident_textures,
             captured: frames.captured,
             lastProgress,
@@ -358,6 +370,7 @@ const harness = `<!doctype html>
           transparent,
           mime: encoded.mime,
           adapter: encoded.adapter,
+          backend: encoded.backend,
           residents: encoded.residents,
           captured: encoded.captured,
           lastProgress: encoded.lastProgress,
@@ -645,6 +658,7 @@ const harness = `<!doctype html>
         }
         return {
           mime: first.type,
+          backend: frames.backend,
           length: firstBytes.length,
           size: MULTI_SIZE,
           fps: MULTI_FPS,
@@ -709,6 +723,7 @@ const harness = `<!doctype html>
           fps: FPS,
           frameCount: reel.frameCount,
           adapter: results[0].adapter,
+          backend: results[0].backend,
           residents: results[0].residents,
           requests,
           results: results.map(({ base64, ...rest }) => ({ ...rest, base64 })),
@@ -777,10 +792,10 @@ const server = createServer((request, response) => {
   } else if (pathname.startsWith("/src/")) {
     const name = pathname.slice("/src/".length);
     path = compiled.get(`src/${name.replace(/\.mjs$/, ".ts")}`) ?? join(scratch, "src", name);
-  } else if (pathname === "/webgpu/manifest.json") {
+  } else if (pathname === `/${BACKEND}/manifest.json`) {
     path = join(scratch, "manifest.json");
-  } else if (pathname.startsWith("/webgpu/")) {
-    path = join(pkg, pathname.slice("/webgpu/".length));
+  } else if (pathname.startsWith(`/${BACKEND}/`)) {
+    path = join(pkg, pathname.slice(`/${BACKEND}/`.length));
   } else if (pathname.startsWith("/project/")) {
     path = join(project, pathname.slice("/project/".length));
   } else if (pathname === "/vendor/gifenc.js") {
@@ -801,7 +816,10 @@ const origin = `http://127.0.0.1:${server.address().port}`;
 
 const launchOptions = {
   headless: true,
-  args: ["--enable-unsafe-webgpu", "--enable-features=Vulkan"],
+  args:
+    BACKEND === "webgl2"
+      ? ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"]
+      : ["--enable-unsafe-webgpu", "--enable-features=Vulkan"],
 };
 if (process.env.CHROMIUM_PATH) launchOptions.executablePath = process.env.CHROMIUM_PATH;
 
@@ -824,6 +842,14 @@ function passes(name, detail) {
 
 try {
   const page = await browser.newPage();
+  if (BACKEND === "webgl2") {
+    await page.addInitScript(() => {
+      Object.defineProperty(Navigator.prototype, "gpu", {
+        configurable: true,
+        get: () => undefined,
+      });
+    });
+  }
   page.on("console", (message) => {
     if (message.type() === "error") console.log(`page console: ${message.text()}`);
   });
@@ -837,6 +863,7 @@ try {
     process.exitCode = 1;
   } else {
     check(result.requests.length === 2, `two project fetches, got ${result.requests.length}`);
+    check(result.backend === BACKEND, `capture backend expected ${BACKEND}, got ${result.backend}`);
     check(result.residents === 1, `one resident texture, got ${result.residents}`);
     check(result.frameCount === 24, `the reel has 24 output frames, got ${result.frameCount}`);
 
@@ -911,6 +938,7 @@ try {
     check(result.selected.abortError && result.selected.abortError.name === "AbortError", `selected cancellation raised ${result.selected.abortError && result.selected.abortError.name}`);
 
     const multi = result.multi;
+    check(multi.backend === BACKEND, `multi-clip backend expected ${BACKEND}, got ${multi.backend}`);
     check(multi.frameCount === 72, `the multi-clip reel has 72 output frames, got ${multi.frameCount}`);
     check(
       multi.segmentFrames.length === 2 && multi.segmentFrames[0] === 48 && multi.segmentFrames[1] === 24,

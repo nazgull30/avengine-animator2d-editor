@@ -49,6 +49,8 @@ export type CaptureCamera = {
   readonly scale: number;
   /** Presentation origin in target pixels, before the shared Y flip. */
   readonly origin_px: readonly [number, number];
+  /** Reflect the frame on X, matching a mirrored editor stage. */
+  readonly mirror_x?: boolean;
 };
 
 /** A validated capture request with every default resolved. */
@@ -235,6 +237,10 @@ export function normalizeCaptureRequest(raw: unknown): CaptureRequest {
     finite(origin[0], "camera.origin_px[0]"),
     finite(origin[1], "camera.origin_px[1]"),
   ];
+  const mirror = (camera as Record<string, unknown>).mirror_x;
+  if (mirror !== undefined && typeof mirror !== "boolean") {
+    return invalid("camera.mirror_x must be a boolean");
+  }
   const alphaValue = value.alpha === undefined ? 1 : finite(value.alpha, "alpha");
   if (alphaValue < 0 || alphaValue > 1) {
     return invalid("alpha must be in 0..1");
@@ -246,7 +252,7 @@ export function normalizeCaptureRequest(raw: unknown): CaptureRequest {
     skin,
     pose,
     time_s,
-    camera: { scale: scaleValue, origin_px: originPx },
+    camera: { scale: scaleValue, origin_px: originPx, ...(mirror ? { mirror_x: true } : {}) },
     alpha: alphaValue,
   };
 }

@@ -14,14 +14,23 @@ export function registerScreenshotStage(app: Application): void {
 const limit = 1024;
 const pngPrefix = "data:image/png;base64,";
 
+/** One screenshot failure envelope, shared by the canvas and clean routes. */
+export function screenshotFailure(
+  revision: number,
+  code: string,
+  message: string,
+): BridgeToolResult {
+  const text = JSON.stringify({ ok: false, revision, error: { code, message } });
+  return { isError: true, content: [{ type: "text", text }] };
+}
+
 export function toolScreenshot(
   session: Pick<AnimatorSession, "loaded" | "revision">,
   args: Record<string, unknown>,
 ): BridgeToolResult {
   const revision = session.loaded ? session.revision : 0;
   function fail(code: string, message: string): BridgeToolResult {
-    const text = JSON.stringify({ ok: false, revision, error: { code, message } });
-    return { isError: true, content: [{ type: "text", text }] };
+    return screenshotFailure(revision, code, message);
   }
   if (!args || typeof args !== "object" || Array.isArray(args) || Object.keys(args).length) {
     return fail("invalid_arguments", "Screenshot accepts only an empty object.");

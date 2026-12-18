@@ -78,6 +78,7 @@ const compiled = await compileModules(editor, scratch, [
   "src/renderer/textures.ts",
   "src/decodedImage.ts",
   "src/video/render/fit.ts",
+  "src/decodedImage.ts",
 ]);
 
 async function manifest() {

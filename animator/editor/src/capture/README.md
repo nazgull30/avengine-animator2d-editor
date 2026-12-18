@@ -6,6 +6,12 @@ explicit playhead and an explicit background alpha. Nothing in this directory
 touches the editor stage, the PixiJS scene, the presentation canvas, the
 document or its history.
 
+The offscreen session is the same code on either Rust generation: WebGPU when
+the page exposes `navigator.gpu`, and the WebGL2 fallback package when it does
+not or when the WebGPU package, adapter or device is unavailable. A request, a
+camera, a decoded image and a reload are identical on both, and a caller sees
+which one opened through `session.backend`.
+
 A presented canvas can lag the pose that was just requested, which is why the
 editor's canvas snapshot is not a capture contract. This path has no canvas to
 snapshot: the frame is encoded by the shared Rust sampler, recorded into a
@@ -15,10 +21,11 @@ the frame the request named.
 | Module | Responsibility |
 | --- | --- |
 | [`request.ts`](request.ts) | Explicit, validated request: size, clip, skin, pose, time, camera, alpha |
-| [`frame.ts`](frame.ts) | One offscreen session: load once, upload once, seek and read back |
+| [`frame.ts`](frame.ts) | One offscreen session on WebGPU or WebGL2: load once, upload once, seek and read back |
 | [`alpha.ts`](alpha.ts) | Background alpha over the shared clear colour, with the matched count |
 | [`sheet.ts`](sheet.ts) | Deterministic row-major cells for a multi-timestamp sheet |
 | [`fit.ts`](fit.ts) | Artwork bounds from a readback, and the camera that fits them |
+| [`stageView.ts`](stageView.ts) | The shared editor stage camera mapped onto a capture target |
 | [`handler.ts`](handler.ts) | One hosted session across requests, reloaded when the document revision changes |
 | [`editor.ts`](editor.ts) | Editor-to-capture seam: source and hosted host over the mounted editor |
 | [`png.ts`](png.ts) | Bare base64 PNG from one frame or sheet, in an `OffscreenCanvas` |
@@ -50,6 +57,7 @@ const capture = await capturePreviewPng(
 ```ts
 const session = await openCapture({ ron, assets }, { width, height });
 try {
+  // session.backend is "webgpu" or "webgl2" for the receipt and diagnostics.
   for (const time_s of times) {
     const frame = await session.frame({ ...request, time_s });
     // frame.rgba is top-down RGBA8, width * height * 4 bytes
@@ -79,19 +87,34 @@ The PNG sequence and sprite sheet exports in [`export.ts`](export.ts) build thei
 sessions from `editorCaptureSource`, so one seam serves the dialog, the bridge and
 the PNG products instead of a second host.
 
+Both generations expose the same `openCapture`, `captureFrame`,
+`capturePreviewPng` and handler API, so a PNG, sheet or video worker does not
+branch on the backend: `openCapture` asks WebGPU only when the page offers it
+and falls through to WebGL2 when that package, adapter or device is missing. A
+caller that already holds a loaded package can pass it as `module`; the
+constructor it exposes selects the generation. A browser with neither reports a
+localized capture error instead of rendering nothing.
+
 ## Camera, time and alpha are explicit
 
 - **Camera** is `{ scale, origin_px }` in target pixels and multiplies the
-  document's `pixels_per_unit`. A capture never reads the editor's zoom or pan,
-  so the same request renders the same frame in a browser and in a later run.
+  document's `pixels_per_unit`; `mirror_x` optionally reflects the frame. A
+  preview never reads the editor's viewport, so the same request renders the
+  same frame in a browser and in a later run, and an omitted camera is fitted.
+  A screenshot instead carries the stage's own [`StageView`](../editorCamera.ts)
+  through [`stageView.ts`](stageView.ts): zoom, pan and mirror become the same
+  device-pixel scale and origin the canvas drew with, scaled down uniformly
+  when the backing store exceeds the capture budget, so the image lines up with
+  the presented canvas instead of refitting the artwork.
   The shared offscreen API exposes counts rather than bounds, so [`fit.ts`](fit.ts)
   measures artwork from one opaque readback: pixels that differ from the clear
   colour form a union, and a probe that reaches an edge shrinks and repeats
   before it is trusted. The fitted camera centres that union and leaves the
-  same padding the editor preview uses. The shared entry always flips around
-  its own 160-pixel frame height, so this module shifts the caller's
-  target-local origin back onto that axis and the browser check at a 160x80
-  target fails if the constant ever changes.
+  same padding the editor preview uses. An older package without
+  `set_presentation` keeps the shared entry's fixed 160-pixel flip height, so
+  this module shifts the caller's target-local origin back onto that axis and
+  the browser check at a 160x80 target fails if the constant ever changes; a
+  mirror request on such a package is rejected instead of captured wrongly.
 - **Time** is the only per-frame input. The plan carries no time, so a video
   worker installs it once per clip/skin/pose and seeks freely. The receipt
   reports the time the sampler actually used, which differs from the request
@@ -154,17 +177,24 @@ tools can switch to:
   camera is given and returns that same screenshot envelope.
 
 Both handlers take the document from a host (`source`, `revision`, `current`)
-and never write it. They are not yet wired into the editor default: that switch
-changes what the studio sends to a connected MCP client and waits for the
-viewport wiring. The interfaces above are the contract that integration
-consumes.
+and never write it. The editor's `Connection` wires them when the Rust renderer
+is selected: `onPreview` captures the named timestamps on the offscreen
+renderer, and `animator_screenshot` captures the current playhead, selected clip
+and skin through the stage's own camera. Requests that ask for bones or
+diagnostic overlays keep the existing Pixi canvas route, and a Pixi default, an
+unusable package or a missing adapter also falls back to it. The handlers read
+the live session, so an unsaved edit reaches the very next capture without
+reopening the device, and the screenshot envelope keeps the document revision.
 
 ## Verification
 
 ```sh
 node --test tests/capture-request.mjs      # request, alpha, sheet, envelopes; no browser
 node tests/capture-frame.mjs               # real offscreen pixels, seek and document state
+AVENGINE_CAPTURE_BACKEND=webgl2 node tests/capture-frame.mjs  # same PNG and sheet checks, forced WebGL2
 node tests/capture-handlers.mjs            # fitted camera, immediate seek, edit freshness
+node tests/capture-bridge.mjs              # real editor, real bridge tool calls, WebGPU route
+AVENGINE_CAPTURE_BACKEND=webgl2 node tests/capture-bridge.mjs  # same flow, forced WebGL2
 node tests/capture-export.mjs              # editor PNG archive and sheet, with a stub renderer
 ```
 
@@ -177,7 +207,9 @@ a different time and a different camera differ, an opaque request is fully
 opaque, a transparent request clears exactly the reported background pixels, and
 a three-timestamp sheet keeps its requested cell order with an empty fourth
 cell. The harness page exposes no `<canvas>`, so no check can pass by
-snapshotting a presented surface.
+snapshotting a presented surface. `AVENGINE_CAPTURE_BACKEND=webgl2` hides
+`navigator.gpu`, serves `pkg-webgl` and asserts `session.backend` is `webgl2`
+while the same PNGs, transparent cells and sheets keep their measured bytes.
 
 `tests/capture-handlers.mjs` uses the same package and browser, but drives the
 hosted handlers against a fake editor host. It checks that the fitted camera
@@ -188,6 +220,29 @@ returns the validated envelope with the same pixels as the preview at that
 time. It also pins the unsupported bones/overlay rejection that keeps the
 canvas path authoritative.
 
+`tests/capture-bridge.mjs` runs the editor itself on a Vite dev server, the real
+MCP server in bridge mode and the real `Connection`: the page is opened with
+`?renderer=webgpu`, connected through the MCP panel and driven only by
+`animator_view`, `animator_preview` and `animator_screenshot` tool calls. A
+clean frame is recognised by the shared Rust clear colour, so a check cannot
+pass from a Pixi canvas. It seeks the playhead, makes an unsaved inspector
+edit, and checks that both captures change, that the screenshot envelope
+revision follows the session, that bones and overlay previews still come from
+the canvas route, and that switching the renderer back to PixiJS restores the
+canvas screenshot. It then zooms and pans the stage, seeks and edits again, and
+compares each screenshot with the presented canvas: the normalized
+bounding box, coverage share and painted centroid must match, and the same
+check runs after mirroring in Preview. Pixels are decoded only into text
+metrics. Without a built package, Playwright or a GPU adapter it prints one
+`skip:` line and exits zero.
+
+`AVENGINE_CAPTURE_BACKEND=webgl2` runs that whole flow again with
+`navigator.gpu` hidden before any page script: the stage must report the WebGL2
+backend and every clean preview and screenshot must still carry the Rust clear
+colour, change after a seek, follow an unsaved edit and mirror with the canvas.
+The same assertions therefore fail if a supported request silently drops to the
+canvas route, while the WebGPU run keeps the WebGPU pixel receipts.
+
 ### Measured result
 
 Apple Silicon macOS, Playwright Chromium (headed-capable, headless run) with the
@@ -195,18 +250,31 @@ host WebGPU adapter, `examples/fabric`, package built through
 `animator/crates/wasm-render/build.sh`:
 
 ```text
-capture target:   320x160, coverage 3042 pixels, 28 colours, fully opaque
-seek:             t=0 repeated byte for byte; t=0.5 differs by 5294 bytes;
+capture target:   320x160, coverage 3042 pixels, 31 colours, fully opaque
+seek:             t=0 repeated byte for byte; t=0.5 differs by 5292 bytes;
                   camera 0.2/0.4 differs by 9486 bytes
 receipts:         items 2, meshes 1, planned draws 2 at t=0, 0.5 and back to 0
 request time:     receipt 0 and 0.5 exactly as requested, no lag
-png:              opaque 2172 B, transparent 7405 B with 48169 cleared pixels
-sheet:            320x160, 160x80 cells, timestamp cells differ by 1301 bytes,
-                  repeated timestamp identical, 12052 / 12057 / 12052 background
+png:              opaque 2687 B, transparent 8628 B with 48169 cleared pixels
+sheet:            320x160, 160x80 cells, timestamp cells differ by 1291 bytes,
+                  repeated timestamp identical, 12052 / 12059 / 12052 background
 canvas elements:  0 in the capture page
 immutable state:  project fetched twice, one resident texture, source RON and
                   asset ids unchanged; an earlier frame keeps its own bytes
 timings:          whole harness 1.2 s including five frames and two sheets
+```
+
+Forced WebGL2 offscreen frames, same project, `navigator.gpu` hidden and the
+fallback package loaded:
+
+```text
+backend:          webgl2, ANGLE SwiftShader adapter
+frame:            coverage 3042 pixels, 31 colours, fully opaque, same as WebGPU
+seek and camera:  t=0 repeated byte for byte; t=0.5 differs by 5292 bytes;
+                  camera 0.2/0.4 differs by 9486 bytes
+png:              opaque 2687 B, transparent 8629 B, 48169 background pixels
+sheet:            same 12052 / 12059 / 12052 background pixels, 1291-byte cells
+canvas elements:  0; no presented canvas took part
 ```
 
 Handler receipt, same platform and project:
@@ -221,10 +289,48 @@ canvas:      0 elements in the handler page, 1.7 s for the whole harness
 
 `tests/capture-request.mjs` passes 12 cases; `tsc --noEmit` is clean.
 
+Bridge wiring, same platform, Chromium with the host WebGPU adapter, editor
+served by Vite in dev, Orbit project:
+
+```text
+preview:      320x160, 2 flat colours, 18.2% non-uniform, corner 10/13/18/255
+screenshot:   760x167 (stage backing store), t=0 and t=0.5 differ by hash
+unsaved edit: r0 -> r1, screenshot hash changed, envelope revision matched
+zoom+pan:     bbox 0.000/0.000/0.505/1.000, coverage 35.7%, canvas 16x16 grid matched
+zoomed seek:  t=0.25 differs by hash, then an unsaved edit r2; centroid
+              0.137/0.575 matched the canvas
+mirror:       1024x234 preview pane, screenshot and canvas mirrored together
+overlays:     bones and overlays render 489 colours on the canvas route
+pixi switch:  760x363 stage pixels, 342 colours, corner 0/0/0/0
+prompts:      4 screenshot permissions answered, no page errors
+```
+
+Forced WebGL2, same platform, `navigator.gpu` hidden before any page script and
+the fallback package built through
+`animator/crates/wasm-render/build-webgl.sh`:
+
+```text
+backend:      Gl, stage data-renderer-backend="webgl2"
+preview:      320x160, 2 flat colours, 18.2% non-uniform, corner 10/13/18/255
+screenshot:   760x159 (fallback backing store), t=0 and t=0.5 differ by hash
+unsaved edit: r0 -> r1, screenshot and preview changed, envelope revision matched
+zoom+pan:     bbox 0.000/0.000/0.500/1.000, coverage 35.5%, canvas grid matched
+zoomed seek:  t=0.25 differs by hash, then an edit r2; centroid 0.138/0.568
+mirror:       1024x234 screenshot and canvas mirrored together
+overlays:     bones and overlays stay on the canvas route
+pixi switch:  the Pixi canvas screenshot route still answers
+```
+
 ### Deliberate gaps
 
-- Not wired into the editor preview or screenshot tools yet; both handlers exist
-  and are tested, the switch waits for the viewport wiring.
+- The wired screenshot keeps the stage's zoom, pan, mirror, active setup or
+  animated pose and the document revision, but not the pinned reference pose,
+  ghost layers or the reference backdrop, which have no Rust stage drawing
+  and stay on the canvas route. A mirrored capture needs a package with
+  `set_presentation`; an older package falls back to the canvas screenshot.
+- Overlays and bones always take the canvas preview route, and any clean capture
+  failure falls back to it, so a call never fails because the GPU path is
+  unavailable.
 - Only the dialog's PNG sequence and sprite sheet actions use this path. The
   video formats still render through the stage adapter, so a change to the shared
   reel settings in `video/exportVideo.ts` must be mirrored in `export.ts` until
