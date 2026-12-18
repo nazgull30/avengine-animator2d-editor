@@ -87,6 +87,8 @@ export type GpuRenderer = {
   device_lost_message: string;
   /** WebGL2 canvas context lost; the generation has to be rebuilt. */
   context_lost: boolean;
+  /** Largest texture side the device accepts; bounds the canvas surface. */
+  max_texture_dimension: number;
   load_ron(source: string): void;
   /** Present a draft document from a live gizmo drag, without committing. */
   preview_ron(source: string): void;

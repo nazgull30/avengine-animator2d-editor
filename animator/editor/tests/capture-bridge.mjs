@@ -244,6 +244,48 @@ function changedPixels(before, after) {
   };
 }
 
+/**
+ * One canvas as the browser presents it, with no editor chrome on top.
+ *
+ * Playwright clips a page screenshot to the element box, so an element
+ * screenshot also carries every HUD layer painted above the canvas: the bone
+ * legend, the pose gizmo and the event panel. A clean capture paints none of
+ * those, so measuring them as artwork would compare the screenshot with the
+ * editor's own chrome. Hide every element that overlaps the canvas box and is
+ * neither the canvas nor one of its ancestors for the duration of the shot.
+ */
+async function presentedCanvasPng(page, canvas) {
+  const box = await canvas.boundingBox();
+  assert(box, "the stage canvas has no presentable box");
+  await page.evaluate((rect) => {
+    const target = document.querySelector('[data-renderer="webgpu"] canvas');
+    for (const element of document.body.querySelectorAll("*")) {
+      if (element === target || target.contains(element) || element.contains(target)) continue;
+      if (getComputedStyle(element).visibility === "hidden") continue;
+      const bounds = element.getBoundingClientRect();
+      if (
+        bounds.right <= rect.x ||
+        bounds.left >= rect.x + rect.width ||
+        bounds.bottom <= rect.y ||
+        bounds.top >= rect.y + rect.height
+      )
+        continue;
+      element.dataset.captureHidden = "1";
+      element.style.visibility = "hidden";
+    }
+  }, box);
+  try {
+    return await canvas.screenshot();
+  } finally {
+    await page.evaluate(() => {
+      for (const element of document.querySelectorAll("[data-capture-hidden]")) {
+        element.style.visibility = "";
+        delete element.dataset.captureHidden;
+      }
+    });
+  }
+}
+
 /** Next animation frames until the presented stage canvas settles. */
 async function stageMetrics(page) {
   const canvas = page.locator('[data-renderer="webgpu"] canvas').first();
@@ -254,11 +296,12 @@ async function stageMetrics(page) {
       () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))),
     );
     // A WebGL2 drawing buffer is not guaranteed to survive compositing, so the
-    // fallback reads the canvas as the browser presents it. WebGPU keeps the
-    // exact backing-store PNG the earlier runs measured.
+    // fallback reads the canvas as the browser presents it, minus the editor
+    // HUD layers a page-region shot would otherwise fold into the artwork.
+    // WebGPU keeps the exact backing-store PNG the earlier runs measured.
     const metrics =
       BACKEND === "webgl2"
-        ? paintMetrics(decodePng(await canvas.screenshot()))
+        ? paintMetrics(decodePng(await presentedCanvasPng(page, canvas)))
         : paintMetrics(
             decodePng(
               Buffer.from(

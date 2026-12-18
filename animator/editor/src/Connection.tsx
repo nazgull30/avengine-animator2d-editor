@@ -233,7 +233,13 @@ export function useConnection() {
           if (!stage) return null;
           // The screenshot takes the camera the stage actually drew with, so a
           // zoom, pan or mirror reaches the capture instead of being refitted.
-          const ratio = Math.min(globalThis.devicePixelRatio || 1, 2);
+          // The stage caps its device ratio to the renderer's texture limit, so
+          // the ratio comes from the backing store it presented rather than
+          // from the window's device ratio.
+          const ratio =
+            stage.clientWidth > 0 && stage.width > 0
+              ? stage.width / stage.clientWidth
+              : Math.min(globalThis.devicePixelRatio || 1, 2);
           const presented = stageView(
             editor.camera,
             editor.pixelsPerUnit,
