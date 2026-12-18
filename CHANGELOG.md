@@ -5,6 +5,20 @@ project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) for
 the editor, the portable folder and the Rust workspace, which share one version
 number.
 
+## [Unreleased]
+
+### Changed
+
+- The editor, previews and exports share one Rust stage: WebGPU first, and the
+  WebGL2 generation of the same host when WebGPU is missing. When neither
+  backend starts, the stage shows the localized failure sentence with a retry.
+
+### Removed
+
+- The PixiJS stage, its renderer option and its stored preference. A stored
+  `pixi` value and a legacy `?renderer=pixi` link resolve to the Rust stage
+  instead of naming a renderer this build does not carry.
+
 ## [0.1.0] - 2026-12-18
 
 First versioned release. The editor, launcher, standalone MCP server, batch CLI
