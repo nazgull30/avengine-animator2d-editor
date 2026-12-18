@@ -1,4 +1,4 @@
-import { fps } from "./model";
+import { fps } from "./model.ts";
 import type { StageSample } from "./sampleStage";
 
 // A pinned pose is one sampled frame kept exactly as it was captured. Playback,

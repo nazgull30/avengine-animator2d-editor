@@ -123,3 +123,23 @@
 .audioWaveContent .audioWaveCue:focus-visible::before { background: #ffffff; }
 .audioCues { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .audioCueReadout { color: var(--muted); font-variant-numeric: tabular-nums; }
+/* One isolated guide canvas under the artwork: reference media, onion skins and
+   the pinned pose. The layer drawImage's the media, so the element only stays
+   addressable for the paused seeker and never lays the picture out. */
+.stageGuides {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+  user-select: none;
+  z-index: -1;
+}
+.stage:has(> .stageGuides) { isolation: isolate; }
+/* The Rust pane clears its canvas opaquely, so the guides composite above it
+   there and stay below the editing overlays; the mesh renderer draws them
+   before the artwork once it owns the pass. */
+.rustStagePane > .stageGuides { z-index: 0; }
+.stageGuides > .ghostSurface {
+  position: absolute;
+  inset: 0;
+}
