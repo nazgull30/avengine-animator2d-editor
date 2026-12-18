@@ -10,8 +10,11 @@
 // sampled geometry. This check drives both on the presented canvas: it opens a
 // fixture of plain rectangles, frames it, then zooms, pans and refits; it turns
 // the balance overlay on and off and reads its own colours, its marker colours
-// and the overlap with the artwork extent; it also confirms that a fit does not
-// disturb picking and that Preview still shows no balance overlay.
+// and the overlap with the artwork extent; it also compares the traced rings
+// with the rectangles the document poses at that frame and with the camera the
+// pane publishes, so one stale capture cannot agree with another. It also
+// confirms that a fit does not disturb picking and that Preview still shows no
+// balance overlay.
 //
 // The other layers over the pane (guides, overlays, mesh tools) are hidden only
 // while the artwork extent is measured, so a fit is judged from the Rust
@@ -109,6 +112,30 @@ function colourPixels(image, target, tolerance = 24) {
 }
 
 /**
+ * True when a colour appears within `radius` pixels of one image point.
+ *
+ * A traced ring is a thin stroke, so a point on the outline only has to be near
+ * it, while a region the silhouette does not cover has no such colour nearby.
+ */
+function colourNear(image, point, target, radius = 3, tolerance = 24) {
+  const { width, height, pixels } = image;
+  const x0 = Math.round(point.x);
+  const y0 = Math.round(point.y);
+  for (let y = y0 - radius; y <= y0 + radius; y++) {
+    for (let x = x0 - radius; x <= x0 + radius; x++) {
+      if (x < 0 || y < 0 || x >= width || y >= height) continue;
+      const at = (y * width + x) * 4;
+      const distance =
+        Math.abs(pixels[at] - target[0]) +
+        Math.abs(pixels[at + 1] - target[1]) +
+        Math.abs(pixels[at + 2] - target[2]);
+      if (distance <= tolerance) return true;
+    }
+  }
+  return false;
+}
+
+/**
  * Bounds of the largest painted region of the Rust surface.
  *
  * A pane can show small glyphs or a hint through its transparent surface, so
@@ -164,7 +191,164 @@ function artworkBounds(image) {
   return { width, height, bbox: best?.bbox ?? null, painted: best?.count ?? 0 };
 }
 
+/**
+ * The rectangles one clip time poses the document into, from the document
+ * alone.
+ *
+ * The fixture keeps translation-only children, no rotation and plain rect
+ * attachments, so a node's document position is the sum of its ancestors'
+ * local translations and an attachment is the box its pivot offset centres. A
+ * clip's translation keys replace a node's local translation and interpolate
+ * linearly, exactly as the document declares. Nothing here reads the editor, so
+ * the outline the stage paints is judged against independent geometry instead
+ * of another capture.
+ */
+function posedSilhouette(document, time_s) {
+  const nodes = new Map(document.skeleton.nodes.map((node) => [node.id, node]));
+  const tracks = new Map();
+  for (const clip of document.clips ?? []) {
+    if (time_s > clip.duration_s) continue;
+    for (const track of clip.transform_tracks ?? [])
+      if (track.translation?.length) tracks.set(track.node, track.translation);
+  }
+  const sampleTranslation = (track) => {
+    if (time_s <= track[0].time_s) return { ...track[0].value };
+    for (let index = 1; index < track.length; index++) {
+      const previous = track[index - 1];
+      const key = track[index];
+      if (time_s > key.time_s) continue;
+      const span = key.time_s - previous.time_s;
+      if (!(span > 0)) return { ...key.value };
+      const share = (time_s - previous.time_s) / span;
+      return {
+        x: previous.value.x + (key.value.x - previous.value.x) * share,
+        y: previous.value.y + (key.value.y - previous.value.y) * share,
+      };
+    }
+    return { ...track[track.length - 1].value };
+  };
+  const placed = new Map();
+  const place = (node) => {
+    const known = placed.get(node.id);
+    if (known) return known;
+    const parent = node.parent ? nodes.get(node.parent) : undefined;
+    const origin = parent ? place(parent) : { x: 0, y: 0 };
+    const local = tracks.has(node.id)
+      ? sampleTranslation(tracks.get(node.id))
+      : node.local.translation;
+    const point = { x: origin.x + local.x, y: origin.y + local.y };
+    placed.set(node.id, point);
+    return point;
+  };
+  const bones = new Map(document.slots.map((slot) => [slot.id, slot.bone]));
+  const skin = document.skins.find((entry) => entry.id === document.default_skin);
+  const rects = [];
+  for (const slot of skin.slots) {
+    const attachment = slot.attachments[0];
+    if (attachment?.kind?.kind !== "rect") continue;
+    const origin = place(nodes.get(bones.get(slot.slot)));
+    const centre = {
+      x: origin.x + attachment.pivot.offset.x,
+      y: origin.y + attachment.pivot.offset.y,
+    };
+    const half = {
+      x: attachment.kind.size.x / 2,
+      y: attachment.kind.size.y / 2,
+    };
+    rects.push({
+      x0: centre.x - half.x,
+      x1: centre.x + half.x,
+      y0: centre.y - half.y,
+      y1: centre.y + half.y,
+    });
+  }
+  const strictlyInside = (rect, point) =>
+    rect.x0 < point.x &&
+    point.x < rect.x1 &&
+    rect.y0 < point.y &&
+    point.y < rect.y1;
+  const touching = (a, b) =>
+    a.x0 <= b.x1 && b.x0 <= a.x1 && a.y0 <= b.y1 && b.y0 <= a.y1;
+  // Touching rectangles merge into one island because the traced alpha joins
+  // them, which is why the overlay reports fewer rings than attachments.
+  const group = rects.map((_, index) => index);
+  const root = (index) =>
+    group[index] === index ? index : (group[index] = root(group[index]));
+  for (let a = 0; a < rects.length; a++)
+    for (let b = a + 1; b < rects.length; b++)
+      if (touching(rects[a], rects[b])) group[root(a)] = root(b);
+  const rings = new Set(rects.map((_, index) => root(index))).size;
+  const bbox = rects.reduce(
+    (box, rect) => ({
+      x0: Math.min(box.x0, rect.x0),
+      x1: Math.max(box.x1, rect.x1),
+      y0: Math.min(box.y0, rect.y0),
+      y1: Math.max(box.y1, rect.y1),
+    }),
+    { x0: Infinity, x1: -Infinity, y0: Infinity, y1: -Infinity },
+  );
+  // A rectangle corner sits on the union outline unless another rectangle
+  // covers it strictly; a corner that lands on another edge stays an outline
+  // vertex, so a shared edge is checked from both ends.
+  const outline = [];
+  for (const rect of rects)
+    for (const point of [
+      { x: rect.x0, y: rect.y0 },
+      { x: rect.x1, y: rect.y0 },
+      { x: rect.x0, y: rect.y1 },
+      { x: rect.x1, y: rect.y1 },
+    ])
+      if (!rects.some((other) => strictlyInside(other, point)))
+        outline.push(point);
+  const centreOf = (rect) => ({
+    x: (rect.x0 + rect.x1) / 2,
+    y: (rect.y0 + rect.y1) / 2,
+  });
+  // The body's own centre and every rectangle a sibling covers entirely: a ring
+  // around a covered rectangle would be a hole that is not there.
+  const interior = [
+    centreOf(rects[0]),
+    ...rects
+      .map(centreOf)
+      .filter((point, index) =>
+        rects.some(
+          (other, at) => at !== index && strictlyInside(other, point),
+        ),
+      ),
+  ];
+  // Grid points of the union box that no rectangle covers, kept six units off
+  // every painted edge so a two-and-a-half pixel stroke cannot reach them.
+  const notch = [];
+  for (let column = 1; column < 12; column++) {
+    for (let row = 1; row < 12; row++) {
+      const point = {
+        x: bbox.x0 + ((bbox.x1 - bbox.x0) * column) / 12,
+        y: bbox.y0 + ((bbox.y1 - bbox.y0) * row) / 12,
+      };
+      if (rects.some((rect) => strictlyInside(rect, point))) continue;
+      const gap = Math.min(
+        ...rects.map((rect) =>
+          Math.max(
+            rect.x0 - point.x,
+            point.x - rect.x1,
+            rect.y0 - point.y,
+            point.y - rect.y1,
+          ),
+        ),
+      );
+      if (gap >= 6) notch.push(point);
+    }
+  }
+  const area = rects.reduce(
+    (total, rect) => total + (rect.x1 - rect.x0) * (rect.y1 - rect.y0),
+    0,
+  );
+  return { rects, rings, bbox, outline, interior, notch, area };
+}
+
 let browser;
+/** Set by a failing assertion so the cleanup below cannot hide it. */
+let failed = false;
 try {
   browser = await chromium.launch({
     executablePath: process.env.CHROMIUM_PATH,
@@ -370,10 +554,23 @@ try {
   const on = await paneShot(page, "balance-on");
   const rings = colourPixels(on, silhouette);
   assert(rings.count > 100, `the silhouette rings are painted, got ${rings.count} pixels`);
+  // What the overlay may trace is the connected outline of the alpha the stage
+  // paints, and the posed rectangles are known from the document alone: the
+  // lower rectangle lies inside the body and the swayed upper rectangle touches
+  // its top edge, so the union is one island with no hole.
+  const fixtureDocument = JSON.parse(String(fixture));
+  const frameMax = Number(
+    await page.getByRole("slider", { name: "Frame" }).getAttribute("aria-valuemax"),
+  );
+  const posed = posedSilhouette(
+    fixtureDocument,
+    (24 / frameMax) * (fixtureDocument.clips[0]?.duration_s ?? 0),
+  );
+  assert.equal(posed.rings, 1, "the posed rectangles overlap into one island");
   assert.equal(
     Number(await overlays.getAttribute("data-balance")),
-    3,
-    "one ring per visible rectangle of the fixture",
+    posed.rings,
+    "the overlay traces one ring per connected island of the painted alpha",
   );
   for (const [index, edge] of [
     [0, "left"],
@@ -387,6 +584,68 @@ try {
         `${rings.bbox[index]} against ${offArtwork.bbox[index]}`,
     );
   }
+  // The same outline once more, this time projected from the posed rectangles
+  // through the camera the pane publishes, so a ring that only matched the
+  // artwork capture cannot drift along with it.
+  const camera = await cameraNow();
+  const stageBox = await page.locator(".webgpuStage").boundingBox();
+  assert(stageBox, "the Rust surface is laid out");
+  const toPane = (point) => ({
+    x: stageBox.x - pane.x + camera.originX + point.x * camera.scale,
+    y: stageBox.y - pane.y + camera.originY - point.y * camera.scale,
+  });
+  const projected = [
+    toPane({ x: posed.bbox.x0, y: posed.bbox.y1 }),
+    toPane({ x: posed.bbox.x1, y: posed.bbox.y1 }),
+    toPane({ x: posed.bbox.x0, y: posed.bbox.y0 }),
+    toPane({ x: posed.bbox.x1, y: posed.bbox.y0 }),
+  ];
+  const expected = [
+    Math.min(...projected.map((point) => point.x)),
+    Math.min(...projected.map((point) => point.y)),
+    Math.max(...projected.map((point) => point.x)),
+    Math.max(...projected.map((point) => point.y)),
+  ];
+  for (const [index, edge] of [
+    [0, "left"],
+    [1, "top"],
+    [2, "right"],
+    [3, "bottom"],
+  ]) {
+    assert(
+      Math.abs(rings.bbox[index] - expected[index]) <= 3,
+      `the silhouette ${edge} edge follows the posed rectangles, got ` +
+        `${rings.bbox[index]} against ${expected[index].toFixed(1)}`,
+    );
+  }
+  // Every outer corner of the posed union carries the stroke, the covered lower
+  // rectangle adds no inner ring, and the concave gap stays empty.
+  for (const corner of posed.outline) {
+    assert(
+      colourNear(on, toPane(corner), silhouette),
+      `the ring follows the posed corner ${corner.x}/${corner.y}`,
+    );
+  }
+  for (const point of posed.interior) {
+    assert(
+      !colourNear(on, toPane(point), silhouette, 0),
+      `no ring crosses the posed interior at ${point.x}/${point.y}`,
+    );
+  }
+  assert(posed.notch.length > 0, "the posed union has a concave gap to check");
+  for (const point of posed.notch) {
+    assert(
+      !colourNear(on, toPane(point), silhouette),
+      `the ring stays out of the concave gap at ${point.x}/${point.y}`,
+    );
+  }
+  // A two-and-a-half pixel stroke cannot cover a large share of the union,
+  // while a filled silhouette would.
+  assert(
+    rings.count < (posed.area * camera.scale ** 2) / 4,
+    `the silhouette is one stroke, not a fill, got ${rings.count} of ` +
+      `${Math.round(posed.area * camera.scale ** 2)} pixels`,
+  );
   assert(colourPixels(on, centreOfMass).count > 4, "the centre of mass is drawn");
   assert.match(await legend.innerText(), /2 supports/);
   assert(
@@ -423,8 +682,13 @@ try {
     `Rust stage fit and balance: framing ${fittedBox.join("/")} at scale ` +
       `${fittedCamera.scale}; zoom and pan refit to the same box; ` +
       `${rings.count} silhouette pixels on the artwork extent; ` +
+      `${posed.rings} ring through ${posed.outline.length} posed corners and ` +
+      `${posed.notch.length} empty gaps; ` +
       `picking, restore and Preview isolation passed`,
   );
+} catch (error) {
+  failed = true;
+  throw error;
 } finally {
   await browser?.close();
   // The dev server's plugin watchers keep the process alive after a run.
@@ -432,5 +696,7 @@ try {
     server.close(),
     new Promise((done) => setTimeout(done, 5_000)),
   ]);
-  process.exit(process.exitCode ?? 0);
+  // A clean run ends here, because the dev server's watchers keep the loop
+  // alive; a failure propagates so the assertion reaches the console.
+  if (!failed) process.exit(0);
 }
