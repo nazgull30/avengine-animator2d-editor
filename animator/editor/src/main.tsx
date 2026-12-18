@@ -319,6 +319,15 @@ function AnimatorEditor({
     [speedOn, setSpeedOn] = useState(false),
     [balanceOn, setBalanceOn] = useState(false),
     [pan, setPan] = useState(false);
+  // An automatic camera keeps the whole live clip framed. Choosing another clip
+  // refits once, while a manual zoom or pan leaves the view where the user put
+  // it and keeps it there across clip switches.
+  const followedClip = useRef(clipId);
+  useEffect(() => {
+    if (followedClip.current === clipId) return;
+    followedClip.current = clipId;
+    if (camera.follow) setCamera((current) => ({ ...current, fit: "request" }));
+  }, [clipId, camera.follow]);
   const [layout, setLayout] = useState<LayoutState>(() =>
     loadLayout(browserLayoutStorage(), {
       width: innerWidth,
@@ -586,7 +595,7 @@ function AnimatorEditor({
           if (patch.fit) setCamera({ ...camera, fit: "request" });
           else if (patch.zoom !== undefined || patch.pan) {
             const next = patch.zoom === undefined ? camera : zoomBy(camera, patch.zoom / camera.zoom);
-            setCamera({ ...next, ...patch.pan, fit: undefined });
+            setCamera({ ...next, ...patch.pan, fit: undefined, follow: false });
           }
         },
         seek(time) {
@@ -1100,13 +1109,13 @@ function AnimatorEditor({
             <Tool
               icon={Minus}
               label="Zoom out"
-              onClick={() => setCamera(zoomBy(camera, 1 / 1.1))}
+              onClick={() => setCamera({ ...zoomBy(camera, 1 / 1.1), follow: false })}
             />
             <code>{Number((camera.zoom * 100).toPrecision(3))}%</code>
             <Tool
               icon={Plus}
               label="Zoom in"
-              onClick={() => setCamera(zoomBy(camera, 1.1))}
+              onClick={() => setCamera({ ...zoomBy(camera, 1.1), follow: false })}
             />
             <em />
             <Tool

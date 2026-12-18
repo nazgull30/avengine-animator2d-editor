@@ -363,6 +363,15 @@ try {
       const rest = await stageSubject(page, canvas, `${dir}/${pack.id}-rest.png`);
       if (pack.seed) assertSeed(rest, `${pack.label} seed frame`);
       else assertFramed(rest, `${pack.label} rest pose`);
+      if (index === 0) {
+        // The transport keeps Analyze clickable at every window size.
+        const analyze = page.getByRole("button", { name: "Analyze", exact: true });
+        await analyze.click();
+        const dialog = page.getByRole("dialog", { name: "Motion analysis" });
+        await dialog.waitFor();
+        await page.getByRole("button", { name: "Close analysis" }).click();
+        await dialog.waitFor({ state: "hidden" });
+      }
       for (const value of clips) {
         await clip.selectOption(value);
         assert.equal(await clip.inputValue(), value);
@@ -401,23 +410,43 @@ try {
         await settle();
       }
       if (pack.id === "stretchyman") {
-        // A stride travels much farther than the clip's first pose. Fit frames
-        // the whole live clip, so one press keeps every sampled stride frame
-        // on stage instead of leaving a foot at the edge.
+        // A stride travels much farther than the clip's first pose, so the
+        // camera is still automatic when Sneak is chosen: the clip switch alone
+        // frames every sampled stride frame without a Fit press.
         const fit = button("Fit");
         await clip.selectOption("sneak");
         await settle();
         const end = Number(await ruler.getAttribute("aria-valuemax"));
         assert(end >= 44, `the sneak clip spans ${end} frames`);
-        await fit.click();
-        await settle();
         for (const frame of [0, 11, 22, 33, 44]) {
           await seek(frame);
           assertPadded(
-            await stageSubject(page, canvas, `${dir}/stretchyman-sneak-${frame}.png`),
-            `Stretchyman sneak frame ${frame}`,
+            await stageSubject(page, canvas, `${dir}/stretchyman-sneak-${frame}-open.png`),
+            `Stretchyman sneak frame ${frame} before Fit`,
           );
         }
+        // A manual zoom ends automatic framing: switching clips keeps the view
+        // exactly where the user put it, and an explicit Fit frames the whole
+        // live clip again.
+        const scale = page.locator(".toolbar code");
+        await button("Zoom in").click();
+        const zoomed = await scale.innerText();
+        await clip.selectOption(pack.opens);
+        await settle();
+        await clip.selectOption("sneak");
+        await settle();
+        assert.equal(
+          await scale.innerText(),
+          zoomed,
+          "manual zoom survives a clip switch",
+        );
+        await fit.click();
+        await settle();
+        await seek(44);
+        assertPadded(
+          await stageSubject(page, canvas, `${dir}/stretchyman-sneak-44-fit.png`),
+          "Stretchyman sneak frame 44 after Fit",
+        );
         await clip.selectOption(pack.opens);
         await settle();
       }

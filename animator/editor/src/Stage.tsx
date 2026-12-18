@@ -14,6 +14,7 @@ import { overlayLayers } from "./overlayLayers";
 import type { Overlays } from "./overlays";
 import { orbitIds, sampleLayers, type StageSample } from "./sampleStage";
 import { sampleForStage } from "./sampleForStage";
+import { fitSampleTimes } from "./fitSample";
 import { outlineFromPixels } from "./silhouetteBalance";
 
 const ink = 0x192331,
@@ -106,6 +107,8 @@ export type Camera = {
   zoom: number;
   center?: { x: number; y: number }; // Y-down stage units.
   fit?: "open" | "request";
+  // Automatic framing: a clip change refits the view until a manual zoom or pan.
+  follow?: boolean;
 };
 
 export function zoomBy(camera: Camera, factor: number): Camera {
@@ -170,7 +173,8 @@ function fitCamera(
     if (!enabled || (kind.kind !== "ik" && kind.kind !== "two_bone_ik") || !kind.pole) continue;
     include(kind.pole.x, kind.pole.y);
   }
-  if (!bounds.isValid) return { x: 0, y: 0, zoom: 1, center: { x: 0, y: 0 } };
+  if (!bounds.isValid)
+    return { x: 0, y: 0, zoom: 1, center: { x: 0, y: 0 }, follow: true };
   if (
     preserveOrbit &&
     pixelsPerUnit === 1 &&
@@ -191,18 +195,11 @@ function fitCamera(
     y: 0,
     zoom: Number.isFinite(scale) ? scale / pixelsPerUnit : 1,
     center: { x: bounds.x + bounds.width / 2, y: bounds.y + bounds.height / 2 },
+    follow: true,
   };
 }
 
 /** Even frames sampled once for an open or requested fit of the live clip. */
-const FIT_SAMPLE_INTERVALS = 16;
-
-function fitSampleTimes(duration: number, current: number) {
-  const end = Number.isFinite(duration) && duration > 0 ? duration : 0;
-  const times = new Set<number>([Math.min(Math.max(current, 0), end)]);
-  for (let i = 0; i <= FIT_SAMPLE_INTERVALS; i++) times.add((end * i) / FIT_SAMPLE_INTERVALS);
-  return [...times].sort((a, b) => a - b);
-}
 type Props = (
   | {
       sample?: undefined;
@@ -560,12 +557,13 @@ export function Stage(props: Props) {
         backgroundPosition: `calc(50% + ${(x % step) + step / 2}px) calc(50% + ${(y % step) + step / 2}px)`,
       }}
       onWheel={(e) =>
-        setCamera(
-          zoomBy(
+        setCamera({
+          ...zoomBy(
             c,
             Math.exp(-Math.max(-500, Math.min(500, e.deltaY)) * 0.0015),
           ),
-        )
+          follow: false,
+        })
       }
       onPointerDown={(e) => {
         if (props.pan || e.button === 1 || e.altKey) {
@@ -575,7 +573,7 @@ export function Stage(props: Props) {
       }}
       onPointerMove={(e) => {
         const d = drag.current;
-        if (d) setCamera({ ...d, x: d.x + e.clientX, y: d.y + e.clientY });
+        if (d) setCamera({ ...d, x: d.x + e.clientX, y: d.y + e.clientY, follow: false });
       }}
       onLostPointerCapture={() => (drag.current = null)}
     >
