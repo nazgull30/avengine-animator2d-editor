@@ -52,7 +52,9 @@ use std::fmt;
 use std::ops::Range;
 
 use avengine_animator_runtime::{
-    Affine2, MeshBindingError, MeshDraw, Sample, SampleError, SampleRequest, mesh_drawables, sample,
+    Affine2, CrossfadeRequest, MeshBindingError, MeshDraw, MixError, MixRequest, Sample,
+    SampleError, SampleRequest, crossfade_with_mesh_deform, mesh_drawables,
+    mesh_drawables_with_deform, mix_with_mesh_deform, sample,
 };
 use avengine_animator_schema::{
     AnimDocument, AssetId, AttachmentId, AttachmentKind, BlendMode, ClipId, ClipMaskId, LayerId,
@@ -572,6 +574,8 @@ pub enum BuildError {
     MeshBinding(MeshBindingError),
     /// Sampling a document failed inside the runtime.
     Sample(SampleError),
+    /// Mixing or crossfading layers failed inside the runtime.
+    Mix(MixError),
 }
 
 impl fmt::Display for BuildError {
@@ -603,6 +607,7 @@ impl fmt::Display for BuildError {
             Self::InvalidClip { id } => write!(f, "invalid clip outline {id:?}"),
             Self::MeshBinding(error) => write!(f, "mesh binding failed: {error}"),
             Self::Sample(error) => write!(f, "sampling failed: {error}"),
+            Self::Mix(error) => write!(f, "mixing failed: {error}"),
         }
     }
 }
@@ -612,6 +617,7 @@ impl std::error::Error for BuildError {
         match self {
             Self::MeshBinding(error) => Some(error),
             Self::Sample(error) => Some(error),
+            Self::Mix(error) => Some(error),
             _ => None,
         }
     }
@@ -626,6 +632,12 @@ impl From<MeshBindingError> for BuildError {
 impl From<SampleError> for BuildError {
     fn from(error: SampleError) -> Self {
         Self::Sample(error)
+    }
+}
+
+impl From<MixError> for BuildError {
+    fn from(error: MixError) -> Self {
+        Self::Mix(error)
     }
 }
 
@@ -923,6 +935,46 @@ impl Frame {
     ) -> Result<Self, BuildError> {
         let sampled = sample(document, request)?;
         let meshes = mesh_drawables(document, &sampled)?;
+        Self::from_sample(&sampled, &meshes, presentation)
+    }
+
+    /// Sample an ordered layer mix and build its frame.
+    ///
+    /// The runtime returns the composed sample and its pre-blended mesh
+    /// deformation, so the shared resolver skins the same pose the layers
+    /// produced and no layer is sampled a second time.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BuildError::Mix`] for an unknown skin, pose, clip or mask, an
+    /// invalid weight or time, and every other [`BuildError`] the draw list
+    /// reports.
+    pub fn from_mix(
+        document: &AnimDocument,
+        request: &MixRequest,
+        presentation: Presentation,
+    ) -> Result<Self, BuildError> {
+        let (sampled, deform) = mix_with_mesh_deform(document, request)?;
+        let meshes = mesh_drawables_with_deform(document, &sampled, Some(&deform))?;
+        Self::from_sample(&sampled, &meshes, presentation)
+    }
+
+    /// Sample a crossfade between two clips and build its frame.
+    ///
+    /// A crossfade is the runtime's one-layer mix on both sides, so the same
+    /// deformation blending and the same draw list apply.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BuildError::Mix`] for an unknown clip, skin, pose or mask, an
+    /// invalid blend, and every other [`BuildError`] the draw list reports.
+    pub fn from_crossfade(
+        document: &AnimDocument,
+        request: &CrossfadeRequest,
+        presentation: Presentation,
+    ) -> Result<Self, BuildError> {
+        let (sampled, deform) = crossfade_with_mesh_deform(document, request)?;
+        let meshes = mesh_drawables_with_deform(document, &sampled, Some(&deform))?;
         Self::from_sample(&sampled, &meshes, presentation)
     }
 

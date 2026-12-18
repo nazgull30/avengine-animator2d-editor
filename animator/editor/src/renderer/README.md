@@ -52,13 +52,20 @@ A fallback writes `pixi` to the stored preference, so a failed choice does not
 greet the next session, and the banner keeps an explicit **Try WebGPU** button.
 The status line follows the Help language toggle.
 
-## Scope with the playback task
+## Evaluation plan
 
-This task connects presentation and the choice. Sampling still uses the shared
-Rust `Frame::from_document` with the current clip and playhead; skin selection,
-mixing, path animation and per-slot colours in WebGPU mode belong to the
-following playback task, which must reuse these modules rather than add a second
-canvas.
+The stage sends one small plan JSON to `set_plan` after a skin, pose, clip or
+mix edit: the active skin, an optional named pose, the primary clip (`null` for
+the setup pose) and an optional layer stack or crossfade. Layer times are offsets
+from the playhead, so a moving playhead calls `encode_plan_frame(time, scale, x,
+y)` with primitives only. The shared Rust sampler evaluates skin, pose, mixing,
+path tracks and slot colour tracks; the stage receives integer counts and the
+sampler's normalized `time_s`, never mesh data.
+
+The editor transport remains the single clock. The stage owns no timer and
+never advances a frame: each React playhead change paints once from that value,
+so pause, seek and loop cannot advance twice. `data-plan`, `data-frame-time`,
+`data-items` and `data-draw-code` expose that receipt to browser checks.
 
 ## Verification
 
@@ -66,6 +73,7 @@ canvas.
 node --test tests/renderer-choice.mjs                       # choice, copy, packaging
 npm run build:pages                                          # needs the Rust package
 node tests/webgpu-stage.mjs                                  # production pixels
+NODE_PATH="$PWD/../../runs/node_modules" node tests/webgpu-playback.mjs  # plan and one clock
 ```
 
 `tests/renderer-choice.mjs` needs no browser and no GPU. `tests/webgpu-stage.mjs`
@@ -80,25 +88,31 @@ Measured in this worktree on Apple Silicon macOS, Chromium 1260 from Playwright
 1.66.0 (headed, host GPU), Pages bundle served from `/releases/v0.1.0/`:
 
 ```text
-webgpu package: wasm 2409179 B, glue 86289 B, 3 files, manifest format 1
+webgpu package: wasm 2507043 B, glue 88634 B, 3 files, manifest format 1
 pixi default:   0 requests under /webgpu/, no canvas element
 webgpu switch:  manifest + glue + one wasm request, draw code 0
 webgpu canvas pixels: 760x196, 22 colours, 4.7% non-uniform, 100.0% opaque
 repeat switch:  22 colours, 4.7% non-uniform
 unsaved edit:   note survived both switches, document name unchanged
 fallback copy:  93 / 75 / 90 characters (unsupported / adapter / device lost)
+webgpu playback: 12 outfits in plan, 76 items, clock 0.250->0.583 s,
+                 seek 0.125 s, loop wrapped to 0.500 s, canvas 1577 colours
 ```
 
 ### Deliberate gaps
 
-- The WebGPU stage draws the document's current clip and playhead only; bones,
-  gizmos, overlays, weight painting and hit testing remain PixiJS features until
-  the playback task routes them through the shared renderer.
+- The WebGPU stage evaluates skin, pose, clip, mixing, path tracks and slot
+  colours, but bones, gizmos, overlays, weight painting and hit testing remain
+  PixiJS features for dedicated editing-overlay tasks.
+- The angle preset and ghost layers stay editor-side; the WebGPU plan evaluates
+  the clip and mix exactly as the PixiJS sampler does without them.
 - The PixiJS stage stays mounted behind the WebGPU canvas, hidden by CSS, so a
   switch back is instant. It renders only when its props change, so the cost is
   the retained memory, not a second frame loop.
 - Presentation requires a real GPU compositor. A headless SwiftShader WebGPU
   canvas is not readable, so the browser receipt runs headed and the test skips
-  with a diagnostic when the package was never built.
+  with a diagnostic when the package was never built. A Chromium snapshot of a
+  presenting canvas can lag the latest present, so plan pixels are compared in
+  the package readback harness rather than from the stage canvas.
 - One device and one surface per stage. A lost device falls back rather than
   rebuilding in place; a surface loss is recovered in place.

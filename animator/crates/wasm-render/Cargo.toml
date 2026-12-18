@@ -18,6 +18,8 @@ wgpu = ["avengine-animator-render/wgpu"]
 avengine-animator-render = { path = "../render" }
 avengine-animator-runtime = { path = "../runtime" }
 avengine-animator-schema = { path = "../schema" }
+serde.workspace = true
+serde_json.workspace = true
 
 # The bindings themselves. `wasm-bindgen` is already a workspace dependency of
 # the JSON adapter; the browser host adds no common-crate dependency.

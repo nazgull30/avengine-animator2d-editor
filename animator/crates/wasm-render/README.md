@@ -20,6 +20,9 @@ through its lazy `webgpu/` URL after the user chooses WebGPU (see
 - `avengine-animator-render::Frame::from_document` builds the frame from a
   validated document with the same runtime sampler and mesh resolver the native
   host and the reference-pose tests use.
+- `Frame::from_mix` and `Frame::from_crossfade` build a layered or crossfaded
+  frame from the runtime's composed sample and its pre-blended mesh deformation,
+  so skinning never samples a layer twice.
 - `PreparedFrame::prepare` and `PreparedFrame::draw` prepare one frame and record
   it into the host's pass. The crate never creates a device, pipeline or pass.
 - `SPRITE_WGSL`, `MESH_WGSL`, `blend_state`, `SpriteUniforms` and
@@ -49,7 +52,10 @@ JavaScript never receives a draw list, mesh vertices, UVs, indices or tints.
 | `adapter_name`, `adapter_backend`, `adapter_driver`, `max_texture_dimension` | host identity, read once |
 | `load_ron(source)` | the project text, once per open |
 | `upload_texture(asset, width, height, rgba8)` | decoded straight-alpha RGBA8 texels, once per asset |
-| `encode_frame(clip, time_s, scale, origin_x, origin_y)` | five primitives in, `FrameReceipt` counts out |
+| `set_plan(plan)` | one validated evaluation plan per skin, pose, clip or mix edit |
+| `clear_plan()` | forget the plan; the next plan frame reports an error |
+| `encode_frame(clip, time_s, scale, origin_x, origin_y)` | the single-clip recipe path, five primitives in |
+| `encode_plan_frame(time_s, scale, origin_x, origin_y)` | the playback path: only time and presentation cross per frame |
 | `draw()` | records every prepared frame into one host pass, submits and presents; returns a surface status code |
 | `recover_surface()` | rebuilds a lost canvas surface, keeping prepared frames and textures |
 | `resize(width, height)` | follows the canvas backing store without a document reload |
@@ -58,9 +64,14 @@ JavaScript never receives a draw list, mesh vertices, UVs, indices or tints.
 | `prepared_frames`, `last_batches`, `resident_textures`, `texture_uploads`, `clear_frames()` | integer lifecycle counters |
 
 `FrameReceipt` exposes `items`, `quads`, `meshes`, `mesh_vertices`,
-`mesh_indices` and `planned_draws`. A frame request is a clip id, a time and
-presentation numbers; the binding samples, builds and uploads geometry inside
-WASM. No mesh JSON crosses the boundary per frame.
+`mesh_indices`, `planned_draws` and `time_s`. A plan is a small JSON with the
+active skin, an optional named pose, an optional primary clip and an optional
+ordered layer stack or crossfade; every layer time is an offset from the
+playhead, so the plan is sent once per edit. A frame request is then only a time
+and presentation numbers; the binding samples, builds and uploads geometry
+inside WASM. No mesh JSON crosses the boundary per frame, and the receipt's
+`time_s` is the sampler's normalized time, which is how a loop wraps without a
+second clock.
 
 ## Build (opt-in package)
 
@@ -104,6 +115,10 @@ npm install --prefix runs playwright@1.66.0   # verification-only, gitignored
 NODE_PATH="$PWD/runs/node_modules" CHROMIUM_PATH="<chromium>" \
 AVENGINE_WASM_RENDER_PKG="$PWD/animator/crates/wasm-render/pkg" \
   node animator/crates/wasm-render/tests/browser_readback.mjs
+
+NODE_PATH="$PWD/runs/node_modules" \
+AVENGINE_WASM_RENDER_PKG="$PWD/animator/crates/wasm-render/pkg" \
+  node animator/crates/wasm-render/tests/playback_pixels.mjs
 ```
 
 `tests/package.mjs` stages each package next to a `{"type":"module"}`
@@ -115,7 +130,15 @@ typings take only primitives per frame. `tests/browser_readback.mjs` serves this
 crate's `web/` harness with `examples/fabric` and the built package, renders the
 two recipe instances into one pass and reads the target back. It also loads the
 same page with `navigator.gpu` removed and asserts that zero package requests are
-made.
+made. `tests/playback_pixels.mjs` renders `examples/mix-and-match`,
+`examples/fabric` and `examples/vine` through plans and reads every frame back:
+two outfits and the setup pose differ, a loop wraps to the same pixels, a
+unit-weight override layer equals the plain clip, both crossfade endpoints equal
+their source clips, the vine path spacing moves the chain, and the slot colour
+track shifts the painted mean. The production stage itself is checked by
+`animator/editor/tests/webgpu-playback.mjs`, which seeks, plays, pauses and loops
+on the editor's single transport and fails if the receipt time advances faster
+than wall time.
 
 ### Measured result
 
@@ -126,8 +149,8 @@ the `webgpu` and `wgsl` features, Chromium from Playwright 1.66.0 headless with
 ```text
 wasm package receipt (Node, no device)
 json-adapter: wasm 6442673 B (gzip 1322467 B), glue 40004 B, types 21000 B, instantiate 6.9 ms
-webgpu-renderer: wasm 2409179 B (gzip 570628 B), glue 86289 B, types 13639 B, instantiate 4.2 ms
-webgpu-renderer vs json-adapter: wasm 37% raw, 43% gzip, instantiate 61%
+webgpu-renderer: wasm 2507043 B (gzip 612454 B), glue 88634 B, types 15500 B, instantiate 4.2 ms
+webgpu-renderer vs json-adapter: wasm 39% raw, 46% gzip, instantiate 60%
 node WebGPU available: reported false
 
 browser WebGPU renderer receipt
@@ -138,8 +161,13 @@ receipts: breeze items=2 quads=1 meshes=1 vertices=20 indices=72 draws=2;
           gust   items=2 quads=1 meshes=1 vertices=20 indices=72 draws=2
 coverage: 3031 / 3042 of 51200 pixels, bright 1704 / 1698, dark 1053 / 992, differing 1767
 timings ms: create 235.6, encode two frames 3.1, draw 1.7, readback 269.7
-pixel checksum: 339229845, repeat identical: true
+pixel checksum: 1673744684, repeat identical: true
 fallback: unavailable (navigator.gpu is undefined) with 0 package requests
+
+WebGPU plan pixels (offscreen readback, 320x160, scale 0.4)
+vine: 0px -> 2805px at 10.4 s, tint shift 307.38 levels, hashes differ
+outfits: blue 7025px / winter 3013px / setup 7129px, hashes all differ
+fabric: loop, unit override layer and both crossfade endpoints match their plain clips
 ```
 
 The coverage is the native host's own figure for the same frame (`3031 / 3042`),
@@ -161,8 +189,9 @@ never copies a pixel back, which is what the editor's renderer choice uses.
   renderer, which is what the editor does before falling back.
 - The browser canvas is configured with a non-srgb format the adapter offers, so
   the shared pipelines keep their blend state without an sRGB conversion step.
-- The first skin in the document is used, exactly like the native host recipe.
-  Multi-skin or per-instance skin selection is not exposed.
+- The plan selects the active skin, an optional named pose, the primary clip and
+  an optional layer stack or crossfade. Angle presets, ghosts and editing
+  overlays stay in the editor and are outside this evaluation.
 - One device and one target per `BrowserRenderer`. Two instances in one frame share
   the device and pass, as the native host proves, but nothing here creates a
   second device.
@@ -179,3 +208,6 @@ never copies a pixel back, which is what the editor's renderer choice uses.
 - The committed JSON adapter is unchanged by this crate; only the shared
   `build.sh` gained the optional package and feature variables, and its default
   output was re-verified to match `crates/wasm/pkg` byte for byte.
+- The editor stage's presenting canvas is not pixel-diffed across plans in
+  Chromium: a canvas snapshot can lag the latest present. Plan pixels are
+  measured through the same package's offscreen readback instead.

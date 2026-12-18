@@ -485,6 +485,42 @@ function AnimatorEditor({
       },
     };
   }, [session, preview, clip, mix, angle.active, angle.preset, angle.view.degrees, angle.view.mirrored]);
+
+  // The WebGPU stage evaluates the same Preview mix the PixiJS stage does.
+  // The plan carries no time: the transport alone advances the playhead, so
+  // the stage never runs a second clock and never double-advances one frame.
+  const gpuPlan = React.useMemo(() => {
+    const primary = setup ? null : clip?.id ?? null;
+    const visible =
+      preview && !angle.active && primary
+        ? mix.layers.filter((layer) => layer.enabled)
+        : [];
+    const crossfade =
+      visible.length === 1 && visible[0].mode === "crossfade"
+        ? {
+            clip: visible[0].clip,
+            offset_s: visible[0].offset,
+            weight: visible[0].weight,
+            mask: visible[0].mask || null,
+          }
+        : null;
+    return JSON.stringify({
+      skin,
+      pose: null,
+      clip: primary,
+      layers: crossfade
+        ? []
+        : visible.map((layer) => ({
+            clip: layer.clip,
+            offset_s: layer.offset,
+            weight: layer.weight,
+            mode: layer.mode === "additive" ? "additive" : "override",
+            mask: layer.mask || null,
+            enabled: layer.enabled,
+          })),
+      crossfade,
+    });
+  }, [skin, setup, clip?.id, preview, angle.active, mix]);
   const [meshPreview, showMeshPreview] = React.useState<ReturnType<typeof sampleForStage>>();
   const { sample, sampleError } = React.useMemo(() => {
     try {
@@ -1180,9 +1216,8 @@ function AnimatorEditor({
           {gpuStage && (
             <WebGpuStage
               ron={gpuRon}
-              clip={setup ? undefined : clip?.id}
+              plan={gpuPlan}
               time_s={setup ? 0 : time_s}
-              pixelsPerUnit={doc.units.pixels_per_unit}
               assets={images}
               onStatus={setRendererStatus}
               onFallback={(failure) => {

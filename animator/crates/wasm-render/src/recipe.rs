@@ -10,8 +10,215 @@
 //! the shared draw list, so no mesh or vertex data crosses to JavaScript.
 
 use avengine_animator_render::{DrawList, Frame, Geometry, Presentation};
-use avengine_animator_runtime::SampleRequest;
-use avengine_animator_schema::AnimDocument;
+use avengine_animator_runtime::{
+    CrossfadeRequest, DiscreteTrackPolicy, MixLayer, MixLayerMode, MixRequest, SampleRequest,
+};
+use avengine_animator_schema::{AnimDocument, ClipId, MaskId, PoseId, SkinId};
+use serde::Deserialize;
+
+/// One mixed layer, with its time as an offset from the playhead.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct LayerPlan {
+    /// Clip sampled by this layer.
+    pub clip: ClipId,
+    /// Seconds added to the playhead for this layer.
+    #[serde(default)]
+    pub offset_s: f64,
+    /// Contribution weight in the inclusive range `0..=1`.
+    #[serde(default = "unit_weight")]
+    pub weight: f64,
+    /// Override or additive contribution relative to the base pose.
+    pub mode: MixLayerMode,
+    /// Optional existing mask, or `None` for no layer mask.
+    #[serde(default)]
+    pub mask: Option<MaskId>,
+    /// Whether this layer participates; a hidden layer keeps its weight.
+    #[serde(default = "layer_enabled")]
+    pub enabled: bool,
+}
+
+/// A crossfade partner, with its time as an offset from the playhead.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct CrossfadePlan {
+    /// Clip at `blend == 1`.
+    pub clip: ClipId,
+    /// Seconds added to the playhead for the incoming clip.
+    #[serde(default)]
+    pub offset_s: f64,
+    /// Crossfade weight in the inclusive range `0..=1`.
+    #[serde(default = "unit_weight")]
+    pub weight: f64,
+    /// Optional existing mask applied to both sides.
+    #[serde(default)]
+    pub mask: Option<MaskId>,
+}
+
+/// One browser evaluation request: active skin, pose, clip and optional mix.
+///
+/// The plan carries no time: every layer time is relative to the playhead, so
+/// a moving playhead only changes the primitive argument of
+/// [`frame_at`]. JavaScript sends this once per skin, pose, clip or mix edit,
+/// never per rendered frame.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Evaluation {
+    /// Active skin used to resolve every attachment.
+    pub skin: SkinId,
+    /// Named pose applied before the clip, or `None`.
+    #[serde(default)]
+    pub pose: Option<PoseId>,
+    /// Primary clip, or `None` for the setup pose.
+    #[serde(default)]
+    pub clip: Option<ClipId>,
+    /// Ordered layer stack on top of the primary clip.
+    #[serde(default)]
+    pub layers: Vec<LayerPlan>,
+    /// Two-clip crossfade, or `None` for a layer stack.
+    #[serde(default)]
+    pub crossfade: Option<CrossfadePlan>,
+}
+
+fn unit_weight() -> f64 {
+    1.0
+}
+
+fn layer_enabled() -> bool {
+    true
+}
+
+impl Evaluation {
+    /// Reject a plan whose ids are absent from this document before a frame
+    /// is built, so a stale skin, clip, pose or mask reports once per edit.
+    ///
+    /// # Errors
+    ///
+    /// Returns a message naming the first unresolved reference.
+    pub fn validate(&self, document: &AnimDocument) -> Result<(), String> {
+        if !document.skins.iter().any(|skin| skin.id == self.skin) {
+            return Err(format!("unknown skin {}", self.skin));
+        }
+        if let Some(pose) = &self.pose
+            && !document.poses.iter().any(|candidate| &candidate.id == pose)
+        {
+            return Err(format!("unknown pose {pose}"));
+        }
+        if let Some(clip) = &self.clip
+            && !document.clips.iter().any(|candidate| &candidate.id == clip)
+        {
+            return Err(format!("unknown clip {clip}"));
+        }
+        let check_clip = |clip: &ClipId| {
+            if document.clips.iter().any(|candidate| &candidate.id == clip) {
+                Ok(())
+            } else {
+                Err(format!("unknown clip {clip}"))
+            }
+        };
+        let check_mask = |mask: &MaskId| {
+            if document.masks.iter().any(|candidate| &candidate.id == mask) {
+                Ok(())
+            } else {
+                Err(format!("unknown mask {mask}"))
+            }
+        };
+        for layer in &self.layers {
+            check_clip(&layer.clip)?;
+            if let Some(mask) = &layer.mask {
+                check_mask(mask)?;
+            }
+        }
+        if let Some(crossfade) = &self.crossfade {
+            check_clip(&crossfade.clip)?;
+            if let Some(mask) = &crossfade.mask {
+                check_mask(mask)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Sample one evaluation at a playhead time through the shared renderer.
+///
+/// The primary clip, every layer and the crossfade partner are built from the
+/// same [`Evaluation`], so skin switching, setup pose, mixing and path or
+/// colour tracks all use the runtime sampler the native host uses. A loop
+/// wraps inside the sampler, so the returned frame time is the normalized time
+/// for the same single playhead.
+///
+/// # Errors
+///
+/// Returns the renderer's own build, mix or sampling message.
+pub fn frame_at(
+    document: &AnimDocument,
+    evaluation: &Evaluation,
+    time_s: f64,
+    presentation: Presentation,
+) -> Result<Frame, String> {
+    if let Some(crossfade) = &evaluation.crossfade {
+        let from_clip = evaluation
+            .clip
+            .clone()
+            .ok_or_else(|| "a crossfade needs a primary clip".to_owned())?;
+        let request = CrossfadeRequest {
+            from_clip,
+            from_time_s: time_s,
+            to_clip: crossfade.clip.clone(),
+            to_time_s: time_s + crossfade.offset_s,
+            blend: crossfade.weight,
+            mask: crossfade.mask.clone(),
+            pose: evaluation.pose.clone(),
+            skin: evaluation.skin.clone(),
+            discrete_policy: DiscreteTrackPolicy::default(),
+        };
+        return Frame::from_crossfade(document, &request, presentation)
+            .map_err(|error| error.to_string());
+    }
+    if !evaluation.layers.is_empty() {
+        let primary = evaluation
+            .clip
+            .clone()
+            .ok_or_else(|| "a layer stack needs a primary clip".to_owned())?;
+        let mut layers = vec![MixLayer {
+            clip: primary,
+            time_s,
+            weight: 1.0,
+            mode: MixLayerMode::Override,
+            enabled: true,
+            mask: None,
+        }];
+        layers.extend(
+            evaluation
+                .layers
+                .iter()
+                .filter(|layer| layer.enabled)
+                .map(|layer| MixLayer {
+                    clip: layer.clip.clone(),
+                    time_s: time_s + layer.offset_s,
+                    weight: layer.weight,
+                    mode: layer.mode,
+                    enabled: true,
+                    mask: layer.mask.clone(),
+                }),
+        );
+        let request = MixRequest {
+            pose: evaluation.pose.clone(),
+            skin: evaluation.skin.clone(),
+            layers,
+            discrete_policy: DiscreteTrackPolicy::default(),
+        };
+        return Frame::from_mix(document, &request, presentation)
+            .map_err(|error| error.to_string());
+    }
+    let request = SampleRequest {
+        clip: evaluation.clip.clone(),
+        pose: evaluation.pose.clone(),
+        skin: evaluation.skin.clone(),
+        time_s,
+    };
+    Frame::from_document(document, &request, presentation).map_err(|error| error.to_string())
+}
 
 /// Colour-target width in pixels: two disjoint 160-pixel instance halves.
 pub const TARGET_WIDTH: u32 = 320;

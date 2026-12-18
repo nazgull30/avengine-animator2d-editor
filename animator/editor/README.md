@@ -465,13 +465,14 @@ the project, so switching or falling back keeps unsaved edits, history and the
 selection. A WebGPU start lazily loads the optional package that emits beside the
 bundle; a PixiJS start downloads no GPU code at all. See
 [`src/renderer/README.md`](src/renderer/README.md) for the module map,
-presentation, fallback and recovery rules, and the scope left to the playback
-task.
+presentation, fallback, recovery, the evaluation plan and the single transport
+clock rules.
 
 ```sh
 node --test tests/renderer-choice.mjs   # choice, localized copy, package manifest
 npm run build:pages                     # emits dist/webgpu/ when the package exists
 node tests/webgpu-stage.mjs             # production pixels, both switches, failures
+NODE_PATH="$PWD/../../runs/node_modules" node tests/webgpu-playback.mjs  # plans, seek, pause, loop
 ```
 
 ## Sampled stage

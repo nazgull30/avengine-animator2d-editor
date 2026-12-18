@@ -91,6 +91,8 @@ dependencies = [
  "avengine-animator-runtime",
  "avengine-animator-schema",
  "js-sys",
+ "serde",
+ "serde_json",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",
