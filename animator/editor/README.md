@@ -461,26 +461,41 @@ The test creates a two-bone swatch through the standalone MCP server, converts i
 
 ## Renderer choice
 
-The stage toolbar offers **PixiJS** (default) and **WebGPU (preview)**. The
-choice is remembered per browser, never enters the document, and never reloads
-the project, so switching or falling back keeps unsaved edits, history and the
-selection. Both renderers use the editor camera, so zoom, pan, Fit, resize, the
-device pixel ratio and the preview mirror place the artwork identically, and the
-WebGPU canvas selects joints and pans with the same pointer rules as PixiJS. A
-WebGPU start lazily loads the optional package that emits beside the bundle; a
-PixiJS start downloads no GPU code at all. See
+The stage toolbar offers **PixiJS** (default) and **Rust (WebGPU, then
+WebGL2)**. The choice is remembered per browser, never enters the document, and
+never reloads the project, so switching or falling back keeps unsaved edits,
+history and the selection. The production build emits both lazy GPU packages
+beside the bundle, each from the same reproducible collector: `webgpu/` for the
+WebGPU host and `webgl2/` for the fallback built from the same crate with its
+`webgl` feature. A PixiJS start downloads neither. Rust mode tries WebGPU first
+and opens the WebGL2 package on an independent second canvas when WebGPU is
+missing or refuses, so the status line names the backend that presents; only a
+browser with neither falls back to PixiJS. A restored canvas context rebuilds
+the generation and replays the current state without modifying the document.
+
+Both Rust backends use the editor camera, so zoom, pan, Fit, resize, the device
+pixel ratio and the preview mirror place the artwork identically, and the
+stage canvas selects joints and pans with the same pointer rules as PixiJS. See
 [`src/renderer/README.md`](src/renderer/README.md) for the module map,
-presentation, fallback, recovery, the evaluation plan and the single transport
-clock rules.
+selection, lifecycle, presentation, fallback, recovery, the evaluation plan and
+the single transport clock rules.
 
 ```sh
-node --test tests/renderer-choice.mjs   # choice, localized copy, package manifest
-npm run build:pages                     # emits dist/webgpu/ when the package exists
-node --test tests/editor-camera.mjs     # camera, picking, DPR, mirror, pan
-node tests/webgpu-stage.mjs             # production pixels, both switches, failures
+node --test tests/renderer-choice.mjs     # choice, localized copy, package manifest
+node --test tests/renderer-backends.mjs    # order, fresh canvas, lifecycle, fallback package
+node --test tests/editor-camera.mjs        # camera, picking, DPR, mirror, pan
+npm run build:pages                       # emits webgpu/ and webgl2/ for every built package
+node tests/webgpu-stage.mjs               # production pixels, both switches, failures
+node tests/webgl2-stage.mjs               # real editor on the fallback backend
+node tests/webgl2-fallback.mjs            # built fallback under a nested path, restore
 NODE_PATH="$PWD/../../runs/node_modules" node tests/webgpu-playback.mjs  # plans, seek, pause, loop
 NODE_PATH="$PWD/../../runs/node_modules" node tests/webgpu-viewport.mjs  # drawn frame vs pointer
 ```
+
+Both GPU packages are built on demand from [`crates/wasm-render`](../crates/wasm-render/README.md):
+`build.sh` writes `pkg` and `build-webgl.sh` writes `pkg-webgl`, and the editor
+plugins read those directories. An unbuilt package is absent from the bundle
+and reports the localized "package unavailable" sentence instead of a 404.
 
 ## Sampled stage
 
