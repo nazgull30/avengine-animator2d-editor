@@ -8,17 +8,21 @@ use crate::DrawList;
 
 /// Blend modes an adapter implements.
 ///
-/// The contract's `multiply` and `screen` have no reference-host blend state,
-/// so an adapter must declare support instead of drawing them as `normal`.
+/// The contract's `multiply` and `screen` have no reference-host blend
+/// state, so an adapter must declare whether it draws them instead of
+/// silently compositing them as `normal`. The crate's `wgpu` adapter now
+/// declares all four through premultiplied fixed-function state; the
+/// conservative [`BlendSupport::NORMAL_ADDITIVE`] set stays available for a
+/// host that only reproduces the two reference modes.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct BlendSupport {
     /// Source-over `normal` mode.
     pub normal: bool,
     /// `additive` mode.
     pub additive: bool,
-    /// `multiply` mode, unimplemented by both reference hosts.
+    /// `multiply` mode.
     pub multiply: bool,
-    /// `screen` mode, unimplemented by both reference hosts.
+    /// `screen` mode.
     pub screen: bool,
 }
 

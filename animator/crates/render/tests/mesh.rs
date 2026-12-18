@@ -207,7 +207,15 @@ fn expected_pixel(
     let uniforms =
         avengine_animator_render::SpriteUniforms::new(target_px, texture.region, image.size())
             .expect("uniform");
-    let straight = image.sample_encoded(uniforms.atlas_uv(uv));
+    let sampled = image.sample_encoded(uniforms.atlas_uv(uv));
+    // The mesh pass applies the draw's straight tint once, then premultiplies.
+    let tint = item.straight_rgba();
+    let straight = [
+        sampled[0] * tint[0],
+        sampled[1] * tint[1],
+        sampled[2] * tint[2],
+        sampled[3] * tint[3],
+    ];
     let alpha = straight[3].clamp(0.0, 1.0);
     let channel = |value: f32| (value.clamp(0.0, 1.0) * 255.0).round() as u8;
     Some((

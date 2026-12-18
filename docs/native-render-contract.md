@@ -404,15 +404,26 @@ cargo test --locked -p avengine-render backends
   Avengine docs, no Galaxy A10 receipt exists and the single real Android
   receipt makes no performance claim. Vulkan 1.0 and GLES 3.0 paths are allowed
   by the envelope and untested.
-- `multiply` and `screen` blend modes have no reference-host blend state.
-  Implementations must declare support and reject the rest.
+- `multiply` and `screen` have no reference-host blend state, so the contract
+  still requires an adapter to declare which modes it draws. The native
+  renderer's `wgpu` adapter now implements all four by premultiplying in its
+  reference shaders and using per-channel `dst` and `1-src` factors; the
+  editor, VFX and Avengine hosts have not adopted that state.
 - The sprite and mesh passes are reference shaders and layouts only: the crate
-  publishes `SPRITE_WGSL`, `MESH_WGSL`, `SpriteUniforms`, the 48-byte instance
-  layout and the 16-byte mesh vertex layout, and the host still owns the
-  pipeline, bind groups, sampler, blend state, target and pass. The mesh pass
-  carries no per-draw tint yet.
+  publishes `SPRITE_WGSL`, `MESH_WGSL`, `SpriteUniforms`, `MeshUniforms`, the
+  48-byte instance layout and the 16-byte mesh vertex layout, and the host
+  still owns the pipeline, bind groups, sampler, blend state, target and pass.
+  The mesh uniform carries the draw's straight RGBA tint and the shader applies
+  it once; the mesh pass still samples one atlas region per draw.
   Pixels were read back on `Apple M1 (Metal)` through a test host; no Avengine,
   VFX, Vulkan, GLES or DX12 receipt exists.
+- Blend-mode pixels were measured only on `Apple M1 (Metal)` through the
+  test host: `tests/blending.rs` covers all four modes for sprites and
+  meshes over transparent, dark, light and translucent `Rgba8Unorm` targets,
+  including destination alpha, zero alpha, per-draw mesh tints and mixed
+  sprite/mesh order. A target must be a non-sRGB colour format; an sRGB
+  target is rejected because the formulas blend in encoded space. Vulkan,
+  GLES, DX12 and an sRGB swapchain path are unmeasured.
 - Orbit contains no texture bytes and no image attachments, so its pixel receipt
   covers its 11 rect slots through a synthetic atlas; texture UVs and region
   edges were measured on the Owl example and a synthetic atlas instead.

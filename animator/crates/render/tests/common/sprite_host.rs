@@ -1,19 +1,33 @@
 //! Host stand-in sprite pipeline shared by the GPU tests.
 //!
 //! The crate under test never creates a pipeline. This test-only host builds one
-//! from the published [`SPRITE_WGSL`], so every pixel test draws through the same
-//! shader the reference hosts use, and supplies the bind groups the adapter asks
-//! for per batch.
+//! per schema blend mode from the published [`SPRITE_WGSL`], so every pixel test
+//! draws through the same shader and the same fixed-function state the reference
+//! hosts use, and supplies the bind groups the adapter asks for per batch.
 
 use std::sync::Mutex;
 
 use avengine_animator_render::{BatchKey, DrawKind, HostBatches, SPRITE_WGSL, SpriteUniforms};
 use avengine_animator_schema::BlendMode;
 
-/// The sprite pipeline: unit quad in vertex slot 0, instances in slot 1.
+/// Index of a blend mode in the host's four-element pipeline arrays.
+#[must_use]
+pub const fn blend_index(mode: BlendMode) -> usize {
+    match mode {
+        BlendMode::Normal => 0,
+        BlendMode::Additive => 1,
+        BlendMode::Multiply => 2,
+        BlendMode::Screen => 3,
+    }
+}
+
+/// The sprite pipelines: unit quad in vertex slot 0, instances in slot 1.
+///
+/// One pipeline per blend mode, so a batch selects the fixed-function state the
+/// adapter's [`avengine_animator_render::blend_state`] maps for that mode.
 pub struct SpritePipeline {
-    /// The render pipeline a host would own.
-    pub pipeline: wgpu::RenderPipeline,
+    /// The four render pipelines, indexed by [`blend_index`].
+    pub pipelines: [wgpu::RenderPipeline; 4],
     /// Layout of the per-draw uniform bind group.
     pub uniform_layout: wgpu::BindGroupLayout,
     /// Layout of the atlas texture and sampler bind group.
@@ -21,7 +35,7 @@ pub struct SpritePipeline {
 }
 
 impl SpritePipeline {
-    /// Build the pipeline from [`SPRITE_WGSL`] for an `Rgba8Unorm` target.
+    /// Build the pipelines from [`SPRITE_WGSL`] for an `Rgba8Unorm` target.
     pub fn new(device: &wgpu::Device) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("animator sprite test shader"),
@@ -70,47 +84,64 @@ impl SpritePipeline {
         const INSTANCE: [wgpu::VertexAttribute; 4] = wgpu::vertex_attr_array![
             1 => Float32x2, 2 => Float32x2, 3 => Float32x4, 4 => Float32x4
         ];
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("animator sprite test pipeline"),
-            layout: Some(&layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_sprite"),
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-                buffers: &[
-                    Some(wgpu::VertexBufferLayout {
-                        array_stride: 8,
-                        step_mode: wgpu::VertexStepMode::Vertex,
-                        attributes: &CORNERS,
-                    }),
-                    Some(wgpu::VertexBufferLayout {
-                        array_stride: 48,
-                        step_mode: wgpu::VertexStepMode::Instance,
-                        attributes: &INSTANCE,
-                    }),
-                ],
-            },
-            primitive: wgpu::PrimitiveState::default(),
-            depth_stencil: None,
-            multisample: wgpu::MultisampleState::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_sprite"),
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: wgpu::TextureFormat::Rgba8Unorm,
-                    blend: avengine_animator_render::blend_state(BlendMode::Normal),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            multiview_mask: None,
-            cache: None,
+        let build = |mode| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("animator sprite test pipeline"),
+                layout: Some(&layout),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some("vs_sprite"),
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    buffers: &[
+                        Some(wgpu::VertexBufferLayout {
+                            array_stride: 8,
+                            step_mode: wgpu::VertexStepMode::Vertex,
+                            attributes: &CORNERS,
+                        }),
+                        Some(wgpu::VertexBufferLayout {
+                            array_stride: 48,
+                            step_mode: wgpu::VertexStepMode::Instance,
+                            attributes: &INSTANCE,
+                        }),
+                    ],
+                },
+                primitive: wgpu::PrimitiveState::default(),
+                depth_stencil: None,
+                multisample: wgpu::MultisampleState::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some("fs_sprite"),
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: wgpu::TextureFormat::Rgba8Unorm,
+                        blend: avengine_animator_render::blend_state(mode),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let pipelines = std::array::from_fn(|index| {
+            let mode = match index {
+                0 => BlendMode::Normal,
+                1 => BlendMode::Additive,
+                2 => BlendMode::Multiply,
+                _ => BlendMode::Screen,
+            };
+            build(mode)
         });
         Self {
-            pipeline,
+            pipelines,
             uniform_layout,
             texture_layout,
         }
+    }
+
+    /// The pipeline for one blend mode.
+    #[must_use]
+    pub fn for_blend(&self, mode: BlendMode) -> &wgpu::RenderPipeline {
+        &self.pipelines[blend_index(mode)]
     }
 
     /// Upload one draw's 32-byte uniform and return its bind group.
@@ -167,7 +198,7 @@ impl SpritePipeline {
 pub struct SpriteHost<'a> {
     /// The host device the bind groups are created from.
     pub device: &'a wgpu::Device,
-    /// The host pipeline built from [`SPRITE_WGSL`].
+    /// The host pipelines built from [`SPRITE_WGSL`].
     pub pipeline: &'a SpritePipeline,
     /// The atlas view the batch samples.
     pub view: &'a wgpu::TextureView,
@@ -182,14 +213,20 @@ pub struct SpriteHost<'a> {
 }
 
 impl HostBatches for SpriteHost<'_> {
-    fn begin_batch(&self, pass: &mut wgpu::RenderPass<'_>, key: &BatchKey, kind: DrawKind) {
+    fn begin_batch(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        key: &BatchKey,
+        kind: DrawKind,
+        _tint: [f32; 4],
+    ) {
         assert_eq!(kind, DrawKind::InstancedQuads, "sprite host draws quads");
         self.draws.lock().expect("draw log").push(key.clone());
         let uniforms =
             SpriteUniforms::new(self.target_px, key.region, self.atlas_px).expect("uniform");
         let uniform = self.pipeline.uniform(self.device, uniforms);
         let texture = self.pipeline.texture(self.device, self.view, self.sampler);
-        pass.set_pipeline(&self.pipeline.pipeline);
+        pass.set_pipeline(self.pipeline.for_blend(key.blend));
         pass.set_bind_group(0, &uniform, &[]);
         pass.set_bind_group(1, &texture, &[]);
     }

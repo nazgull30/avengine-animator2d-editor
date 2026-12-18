@@ -9,8 +9,8 @@
 #![cfg(feature = "wgpu")]
 
 use avengine_animator_render::{
-    BatchKey, DrawItem, DrawKind, DrawList, Geometry, GpuAtlas, HostBatches,
-    MESH_VERTEX_ATTRIBUTES, MESH_VERTEX_BYTES, MESH_WGSL, MeshVertex, PreparedFrame,
+    BatchKey, DrawItem, DrawKind, DrawList, Geometry, GpuAtlas, HostBatches, MESH_UNIFORM_BYTES,
+    MESH_VERTEX_ATTRIBUTES, MESH_VERTEX_BYTES, MESH_WGSL, MeshUniforms, MeshVertex, PreparedFrame,
     SpriteUniforms, TargetFormat, TextureBinding, TextureColorSpace, TextureImage, blend_state,
 };
 use avengine_animator_schema::{AttachmentId, BlendMode, LayerId, SlotColor, SlotId};
@@ -242,15 +242,22 @@ struct ExternalMeshHost<'a> {
 }
 
 impl HostBatches for ExternalMeshHost<'_> {
-    fn begin_batch(&self, pass: &mut wgpu::RenderPass<'_>, key: &BatchKey, kind: DrawKind) {
+    fn begin_batch(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        key: &BatchKey,
+        kind: DrawKind,
+        tint: [f32; 4],
+    ) {
         assert_eq!(
             kind,
             DrawKind::Triangles,
             "mesh batches are indexed triangles"
         );
-        let uniforms =
-            SpriteUniforms::new(self.target_px, key.region, self.atlas_px).expect("region uniform");
+        let uniforms = MeshUniforms::new(self.target_px, key.region, self.atlas_px, tint)
+            .expect("region uniform");
         let bytes = uniforms.to_le_bytes();
+        assert_eq!(bytes.len(), MESH_UNIFORM_BYTES);
         let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("external mesh uniform"),
             size: bytes.len() as u64,

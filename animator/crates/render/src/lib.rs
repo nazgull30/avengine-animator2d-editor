@@ -28,9 +28,10 @@
 //!   and its per-draw uniform, which clamp the interpolated atlas UV to the
 //!   region's outer texel centres so a bilinear tap never reads a neighbouring
 //!   region; the crate creates no pipeline or bind group from them;
-//! - [`MESH_WGSL`], [`MESH_VERTEX_ATTRIBUTES`] and [`MeshVertex`], the reference
-//!   indexed-mesh shader text and vertex layout, which read the same per-draw
-//!   region uniform and apply the same clamp to uploaded triangles;
+//! - [`MESH_WGSL`], [`MESH_UNIFORM_BYTES`], [`MESH_VERTEX_ATTRIBUTES`],
+//!   [`MeshUniforms`] and [`MeshVertex`], the reference indexed-mesh shader text,
+//!   its per-draw region-plus-tint uniform and its vertex layout, which apply
+//!   the same clamp and the same one-time tint as the sprite pass;
 //! - the optional `wgpu` module, which maps the blend modes, limits and
 //!   capability set onto `wgpu =30.0.1` types without creating anything;
 //! - the optional `wgpu` adapter, which accepts a host-owned device, queue,
@@ -84,7 +85,10 @@ pub use sprite::{
 
 mod mesh;
 
-pub use mesh::{MESH_VERTEX_ATTRIBUTES, MESH_VERTEX_BYTES, MESH_WGSL, MeshVertex};
+pub use mesh::{
+    MESH_UNIFORM_BYTES, MESH_VERTEX_ATTRIBUTES, MESH_VERTEX_BYTES, MESH_WGSL, MeshUniforms,
+    MeshVertex,
+};
 
 #[cfg(feature = "wgpu")]
 pub use gpu_atlas::{
@@ -469,7 +473,9 @@ pub struct DrawItem {
     pub draw_order: i32,
     /// Compositing mode resolved for this frame.
     pub blend: BlendMode,
-    /// Straight RGBA multiplier resolved for this frame.
+    /// Straight RGBA multiplier resolved for this frame. The sprite pass
+    /// applies it per instance and the mesh pass applies it once per draw,
+    /// after the sampled texel.
     pub tint: SlotColor,
     /// Texture to sample, `None` for untextured shapes.
     pub texture: Option<TextureBinding>,

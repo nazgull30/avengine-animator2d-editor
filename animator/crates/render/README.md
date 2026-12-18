@@ -49,13 +49,17 @@ The host owns the device and the backend. The animator publishes what to draw.
   apply the intersection yet; it rejects a clipped frame instead of drawing
   it unclipped.
 - `DrawList::batches()` merges only *adjacent* items sharing `(texture, region,
+  blend, clip)`; `FramePlan` additionally splits triangle runs when the
+  per-draw tint changes, because a mesh tint is a draw uniform.
   blend, clip)`.
 - `SPRITE_WGSL` and `SpriteUniforms` are a reference sprite pass: the shader
-  maps pixel positions to clip space, applies the straight RGBA tint, and
+  maps pixel positions to clip space, applies the straight RGBA tint once and
   clamps the interpolated atlas UV to the region's outer texel centres, so a
   bilinear tap never reads a neighbouring atlas region. `SpriteUniforms` derives
   the region and texel size from a source-pixel region and carries the 32-byte
   layout a host uploads. `SPRITE_INSTANCE_ATTRIBUTES` states the vertex layout.
+  The fragment output is premultiplied (`rgb * alpha, alpha`) so every blend
+  mode is one fixed-function state.
 - `Capabilities` plus `DrawList::validate` reject a frame that needs an
   undeclared blend mode or a texture region above the host limit, rather than
   silently drawing it as `normal`.
@@ -142,12 +146,16 @@ safely:
 The `wgpu` feature is off by default. When a host enables it, the crate depends
 on `wgpu =30.0.1` with `default-features = false` and only maps types:
 
-- `blend_state(BlendMode)` returns the fixed-function state the contract fixes
-  for `normal` and `additive`, and `None` for `multiply` and `screen`, which
-  neither reference host implements.
+- `blend_state(BlendMode)` returns the fixed-function state for all four
+  schema modes, assuming the published shaders' premultiplied output:
+  `normal` is source-over, `additive` adds premultiplied colour and keeps
+  destination alpha, `multiply` uses `dst, 1-src_alpha` colour and `screen`
+  uses `one, 1-src` colour. No mode returns `None`.
 - `downlevel_limits(&adapter_limits)` is
   `Limits::downlevel_defaults().using_resolution(adapter)`.
-- `capabilities_from_limits(&limits)` derives the draw-list capability set.
+- `capabilities_from_limits(&limits)` derives the draw-list capability set
+  and declares all four blend modes; only the texture dimension follows the
+  device.
 - `SPRITE_WGSL`, `SpriteUniforms`, `MESH_WGSL`, `MESH_VERTEX_ATTRIBUTES` and
   `MeshVertex` are always available, with or without the feature: the shaders
   are text and the layouts are plain data.
@@ -279,7 +287,12 @@ instance order inside one batch.
 
 ### Mesh pass
 
-`shaders/mesh.wgsl` is published as `MESH_WGSL`, and the 16-byte indexed-mesh
+`shaders/mesh.wgsl` is published as `MESH_WGSL`, its 48-byte per-draw uniform as
+`MeshUniforms` and `MESH_UNIFORM_BYTES`, and the 16-byte indexed-mesh vertex as
+`MESH_VERTEX_ATTRIBUTES`, `MESH_VERTEX_BYTES` and `MeshVertex`. The host still
+owns the pipeline, bind groups, primitive and blend state, target and pass;
+`PreparedFrame` uploads the vertices and `Uint32` indices and records the
+draws.
 vertex as `MESH_VERTEX_ATTRIBUTES`, `MESH_VERTEX_BYTES` and `MeshVertex`. The
 host still owns the pipeline, bind groups, primitive and blend state, target and
 pass; `PreparedFrame` uploads the vertices and `Uint32` indices and records the
@@ -287,18 +300,20 @@ draws.
 
 - Vertex slot 0 reads `Float32x2` position at offset 0 and `Float32x2`
   region-relative UV at offset 8, with `Uint32` indices into the same buffer.
-- Group 0 is the same 32-byte `SpriteUniforms` region uniform, so the mesh and
-  sprite passes share one bind group layout. The fragment stage applies the same
-  clamp to the region's outer texel centres, so a cropped mesh never samples a
-  neighbouring atlas region.
+- Group 0 is `MeshUniforms`: the same 32-byte `SpriteUniforms` region plus one
+  straight RGBA `tint`, 48 bytes in total and still bindable through the
+  sprite uniform layout. The fragment stage applies the tint once to the
+  sampled texel and premultiplies, then applies the same region clamp, so a
+  cropped mesh never samples a neighbouring atlas region.
 - The vertex stage undoes the presentation Y flip into clip space, so a
   document-space counter-clockwise triangle is front-facing under
   `FrontFace::Ccw`; culling stays a host choice.
 - Sprite and mesh items keep draw-list order. `FramePlan` merges only adjacent
   items sharing the batch key and geometry shape, so a sprite batch and a mesh
   batch never reorder each other.
-- A mesh item's straight RGBA colour is not uploaded yet, so the shader samples
-  the atlas without a per-draw tint; that wire and advanced blending stay open.
+- A mesh item's straight RGBA colour travels with its draw: `PlannedDraw::tint`
+  is passed to `HostBatches::begin_batch`, and two adjacent meshes with
+  different tints stay separate draws. Sprite tint stays per instance.
 
 `tests/common/mesh_host.rs` builds its pipelines from the published `MESH_WGSL`
 and `MESH_VERTEX_ATTRIBUTES`, keeping only the culling controls and the draw log
@@ -306,6 +321,46 @@ test-only, so the mesh and capture pixel tests draw through the production
 shader. `tests/mesh_pipeline.rs` is an external-consumer check: it imports only
 the published constants and types, builds its own pipeline, records one
 region-clamped triangle through `PreparedFrame` and reads the target back.
+
+### Blend modes: Normal, Additive, Multiply and Screen
+
+Both published shaders multiply the sampled texel by the draw's straight RGBA
+tint once and output premultiplied colour. `blend_state` maps each schema
+formula to fixed-function state, with no per-mode shader:
+
+| Mode | Colour factors | Alpha factors | Formula |
+| --- | --- | --- | --- |
+| `normal` | `one, 1-src_alpha` | `one, 1-src_alpha` | `src*a + dst*(1-a)` |
+| `additive` | `one, one` | `zero, one` | `src*a + dst`, destination alpha kept |
+| `multiply` | `dst, 1-src_alpha` | `one, 1-src_alpha` | `dst*(src*a + 1-a)` |
+| `screen` | `one, 1-src` | `one, 1-src` | `1-(1-dst)*(1-src*a)` |
+
+`a` is the source alpha, `src` the straight sampled-and-tinted colour and
+`dst` the destination colour. Only `additive` keeps the destination alpha by
+design, so added light never creates coverage; the other three use the normal
+alpha `a + dst_a*(1-a)`. Zero alpha leaves colour and alpha untouched in
+every mode, because the premultiplied source is exactly zero.
+
+The target must be a non-sRGB colour format such as `Rgba8Unorm`:
+`TargetFormat::new` rejects `Rgba8UnormSrgb`, because the formulas and the
+editor preview blend in encoded channel space. The host still owns the target,
+load op, pass and submission; the adapter only records draws.
+
+Reproducible verification: `tests/blending.rs` runs eight tests with
+`--features wgpu` and skips when no adapter exists. The matrix renders every
+mode through both the sprite and the triangle pipeline over transparent
+(`[0, 0, 0, 0]`), dark (`[20, 24, 28, 255]`), light (`[230, 232, 236, 255]`)
+and translucent (`[30, 60, 90, 128]`) destinations, and compares each probe
+pixel including its alpha with an independent formula within 2 unorm steps.
+Further tests cover two translucent overlaps per mode, zero-alpha draws,
+per-draw mesh tints (two adjacent meshes with different tints stay two draws),
+and a sprite/mesh pair in both orders where the draw log must follow the list.
+A dedicated receipt prints the adapter and reruns the full matrix only on
+`Apple M1 (Metal)`; on this machine all eight tests pass, so the receipt
+measured a real Metal target. Transparent-destination alpha stays 0, the
+translucent destination reaches the formula alpha rather than 255, and
+`additive` keeps its destination alpha.
+
 
 ### Window-free capture and PNG readback
 
@@ -419,9 +474,9 @@ uploaded triangles cover the same silhouette the committed stage reference
 records.
 
 These captures draw through the published `MESH_WGSL` and vertex layout; the
-test host keeps only its pipelines, culling controls and draw log. The draw list
-carries no per-draw mesh colour yet, so the published shader samples the atlas
-without a tint. Winding is measured as a
+test host keeps only its pipelines, culling controls and draw log. The mesh
+uniform carries the item's straight RGBA tint, the shader applies it once, and
+`tests/blending.rs` exercises every mode with that tint. Winding is measured as a
 host contract: because the vertex stage flips the presentation Y back into clip
 space, a document-space counter-clockwise triangle is front-facing in clip
 space, so `FrontFace::Ccw` with back-face culling keeps it and naming `Cw`
@@ -441,6 +496,7 @@ cargo test  --offline --manifest-path animator/Cargo.toml -p avengine-animator-r
 cargo test  --offline --manifest-path animator/Cargo.toml -p avengine-animator-render --features wgpu --test texture_atlas
 cargo test  --locked --manifest-path animator/Cargo.toml -p avengine-animator-render --test mesh
 cargo test  --offline --manifest-path animator/Cargo.toml -p avengine-animator-render --features wgpu --test mesh
+cargo test  --offline --manifest-path animator/Cargo.toml -p avengine-animator-render --features wgpu --test blending
 cargo build --offline --manifest-path consumers/native-drawlist/Cargo.toml
 ```
 
@@ -484,16 +540,11 @@ tests print a skip reason; the CPU planning tests always run.
 - No CPU clip application: a frame with a clipped item is rejected by
   `PreparedFrame::prepare` instead of drawn unclipped, and the intersection
   that emits clipped triangles is still adapter work.
-- No texture decoding or bind group, and no pipeline, shader or blend
-  application: the host decodes its image into RGBA8 bytes, and its
-  `HostBatches` selects the pipeline and bind group per batch. Upload itself
-  is `TextureImage`/`TextureAtlas` on the CPU and `GpuAtlas` behind `wgpu`.
-  `SPRITE_WGSL`, `MESH_WGSL`, `SpriteUniforms` and the vertex layouts are
-  published text and data, not a pipeline, and the only pixel checks are the
-  test host's own readbacks.
-- No per-draw mesh colour and no advanced mesh blend state: the published mesh
-  shader samples the atlas without a tint, so a mesh item's straight RGBA colour
-  is still unused on the GPU.
+- No pipeline, shader or in-crate blend application: the host owns the device,
+  backend, pipeline and pass, and decodes its own image into RGBA8 bytes.
+  `SPRITE_WGSL`, `MESH_WGSL`, `SpriteUniforms`, `MeshUniforms` and the vertex
+  layouts are published text and data; the only pixel checks are the test
+  host's own readbacks.
 - A cropped region samples one shared base texture. The reference sprite shader
   clamps to the region's outer texel centres so no neighbour bleeds, but a host
   that writes its own shader must keep that clamp or upload gutters, and
@@ -502,8 +553,9 @@ tests print a skip reason; the CPU planning tests always run.
 - Uploads are one mip level, no array layers and no compression, and an asset
   image is replaced by `remove` plus `ensure`, not by re-uploading under the
   same id.
-- `multiply` and `screen` are const-expressible but not implemented, matching
-  both reference hosts, so a frame needing one is rejected before upload.
+- Blend state is fixed-function and selected per batch: the crate maps all four
+  modes but records no pipeline. A triple-source or dual-source formula outside
+  the four schema modes would need a new mapping and is not covered.
 - A target must not be an sRGB format until blending in linear space is
   measured against the editor preview; the rejection is deliberate.
 - A quad stays a positive axis-aligned rectangle and mirrors through its UV
@@ -514,10 +566,10 @@ tests print a skip reason; the CPU planning tests always run.
   host's triangle pipeline on `MeshVertex` in vertex slot 0. The published
   reference shader covers quads, so the mesh captures use a test-host shader
   instead.
-- A triangle run carries no per-draw colour: the batch key has no tint, so
-  adjacent mesh items with different tints would merge and the host cannot
-  select a colour for them. Per-draw mesh colour and blending are the next
-  task's wire; every mesh pixel check here uses a white tint.
+- A triangle run is split when its tint changes, so two adjacent meshes with
+  different tints stay separate draws; a host must pass the tint on to
+  `MeshUniforms`. Empty-tint runs do not merge with white ones even though the
+  pixels would be identical.
 - Window-free capture lives in the test host, not in this crate: no crate API
   creates a target, copies it or writes a PNG, and `png` is a test-only
   dependency. A host that wants the same path reuses `SpriteHost`, `MeshHost`
