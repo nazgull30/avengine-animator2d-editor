@@ -1,11 +1,12 @@
-//! Reference indexed-mesh shader and the vertex layout it reads.
+//! Reference indexed-mesh shader, its per-draw tint uniform and vertex layout.
 //!
 //! The shader is text: this crate still creates no device, pipeline, bind group
 //! or sampler. A host builds its own triangle pipeline from [`MESH_WGSL`], binds
-//! the shared atlas and one per-draw region uniform, and keeps its blend state,
-//! target and pass. The per-draw uniform is the same 32-byte
-//! [`crate::SpriteUniforms`] the sprite pass reads, so a host can share one
-//! uniform layout between both shapes.
+//! the shared atlas and one per-draw uniform, and keeps its blend state,
+//! target and pass. The per-draw uniform is [`MeshUniforms`]: the same 32-byte
+//! [`crate::SpriteUniforms`] region the sprite pass reads plus the draw's
+//! straight RGBA tint, 48 bytes in total. It binds through the same group 0
+//! uniform layout, so a host can share one layout between both shapes.
 //!
 //! The fragment stage clamps the interpolated atlas UV to the region's outer
 //! texel centres, exactly like the sprite pass: one texture holds every region
@@ -17,8 +18,118 @@
 //! each other: adjacent items merge only when their batch key and geometry shape
 //! match, and the adapter records the resulting batches in list order.
 
+use crate::SpriteUniforms;
 /// The reference indexed-mesh shader source, as WGSL text.
 pub const MESH_WGSL: &str = include_str!("../shaders/mesh.wgsl");
+
+/// Bytes of the per-draw mesh uniform: the 32-byte sprite region plus one
+/// `f32` RGBA tint, no padding.
+pub const MESH_UNIFORM_BYTES: usize = 48;
+
+/// Per-draw values the reference mesh shader reads.
+///
+/// The first eight `f32` are exactly a [`SpriteUniforms`] value; `tint` is the
+/// draw's straight RGBA multiplier. The layout matches `MeshFrame` in
+/// [`MESH_WGSL`], and its 48 bytes bind through the sprite pass's group 0
+/// uniform layout.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MeshUniforms {
+    /// Physical colour-target size in pixels.
+    pub target_px: [f32; 2],
+    /// Region minimum `(u, v)` in normalized atlas coordinates.
+    pub region_min: [f32; 2],
+    /// Region maximum `(u, v)` in normalized atlas coordinates.
+    pub region_max: [f32; 2],
+    /// One atlas texel in normalized atlas coordinates.
+    pub texel_size: [f32; 2],
+    /// Straight RGBA multiplier applied once to the sampled texel.
+    pub tint: [f32; 4],
+}
+
+impl MeshUniforms {
+    /// Build the uniform for one atlas region and tint.
+    ///
+    /// `region` and `texture_px` follow [`SpriteUniforms::new`].
+    ///
+    /// # Errors
+    ///
+    /// Returns every [`crate::SpriteUniformError`] that
+    /// [`SpriteUniforms::new`] reports.
+    pub fn new(
+        target_px: [f32; 2],
+        region: Option<[u16; 4]>,
+        texture_px: [u32; 2],
+        tint: [f32; 4],
+    ) -> Result<Self, crate::SpriteUniformError> {
+        let frame = SpriteUniforms::new(target_px, region, texture_px)?;
+        Ok(Self::from_sprite(frame, tint))
+    }
+
+    /// Build the uniform for a resolved [`crate::TextureRegion`].
+    ///
+    /// # Errors
+    ///
+    /// Returns every [`crate::SpriteUniformError`] that
+    /// [`SpriteUniforms::new`] reports.
+    pub fn from_region(
+        target_px: [f32; 2],
+        region: &crate::TextureRegion,
+        texture_px: [u32; 2],
+        tint: [f32; 4],
+    ) -> Result<Self, crate::SpriteUniformError> {
+        Self::new(target_px, Some(region.rect), texture_px, tint)
+    }
+
+    /// Extend an existing sprite region uniform with a straight RGBA tint.
+    #[must_use]
+    pub const fn from_sprite(frame: SpriteUniforms, tint: [f32; 4]) -> Self {
+        Self {
+            target_px: frame.target_px,
+            region_min: frame.region_min,
+            region_max: frame.region_max,
+            texel_size: frame.texel_size,
+            tint,
+        }
+    }
+
+    /// The sprite region part of this uniform.
+    #[must_use]
+    pub const fn frame(self) -> SpriteUniforms {
+        SpriteUniforms {
+            target_px: self.target_px,
+            region_min: self.region_min,
+            region_max: self.region_max,
+            texel_size: self.texel_size,
+        }
+    }
+
+    /// Atlas UV the fragment stage samples, mirroring [`SpriteUniforms::atlas_uv`].
+    #[must_use]
+    pub fn atlas_uv(self, region_relative: [f32; 2]) -> [f32; 2] {
+        self.frame().atlas_uv(region_relative)
+    }
+
+    /// Whether every uniform field, including the tint, is finite.
+    #[must_use]
+    pub fn is_finite(self) -> bool {
+        self.frame().is_finite() && self.tint.iter().all(|value| value.is_finite())
+    }
+
+    /// Little-endian bytes of the uniform, in field order.
+    #[must_use]
+    pub fn to_le_bytes(self) -> [u8; MESH_UNIFORM_BYTES] {
+        let mut bytes = [0_u8; MESH_UNIFORM_BYTES];
+        let frame = self.frame().to_le_bytes();
+        bytes[..frame.len()].copy_from_slice(&frame);
+        let mut offset = frame.len();
+        for value in self.tint {
+            bytes[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+            offset += 4;
+        }
+        bytes
+    }
+}
 
 /// Bytes of one uploaded indexed-mesh vertex: two `f32` pairs, no padding.
 pub const MESH_VERTEX_BYTES: usize = 16;

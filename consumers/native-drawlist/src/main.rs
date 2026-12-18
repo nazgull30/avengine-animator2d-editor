@@ -50,12 +50,12 @@ fn main() {
     assert_eq!(instance.to_le_bytes().len(), 48);
     assert_eq!(list.batches().len(), 1);
     assert_eq!(blend_state(BlendMode::Normal).is_some(), true);
-    assert_eq!(blend_state(BlendMode::Multiply), None);
-    assert_eq!(capabilities.blends, BlendSupport::NORMAL_ADDITIVE);
+    assert_eq!(blend_state(BlendMode::Multiply).is_some(), true);
+    assert_eq!(capabilities.blends, BlendSupport::ALL);
     assert_eq!(
         capabilities,
         Capabilities {
-            blends: BlendSupport::NORMAL_ADDITIVE,
+            blends: BlendSupport::ALL,
             max_texture_dimension_2d: requested.max_texture_dimension_2d,
         }
     );

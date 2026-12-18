@@ -67,7 +67,11 @@ fn region_uv(uv: vec2f) -> vec2f {
     return clamp(mix(frame.region_min, frame.region_max, uv), low, high);
 }
 
+// The sampled texel and the instance's straight RGBA tint are applied once,
+// then the straight result is premultiplied for the host's fixed-function
+// blend state: every mode composites `rgb * alpha, alpha`.
 @fragment
 fn fs_sprite(in: VertexOut) -> @location(0) vec4f {
-    return textureSample(atlas, atlas_sampler, region_uv(in.uv)) * in.color;
+    let straight = textureSample(atlas, atlas_sampler, region_uv(in.uv)) * in.color;
+    return vec4f(straight.rgb * straight.a, straight.a);
 }

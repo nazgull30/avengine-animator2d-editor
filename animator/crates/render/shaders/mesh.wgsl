@@ -6,9 +6,11 @@
 // samples the clamped atlas region.
 //
 // Group 0 is one uniform per draw: the physical target size, the atlas region
-// that draw samples in normalized texture coordinates, and one texel in the
-// same units. It has the same 32-byte layout as the sprite pass, so a host can
-// reuse one `SpriteUniforms` value and one bind group layout for both shapes.
+// that draw samples in normalized texture coordinates, one texel in the same
+// units, and the draw's straight RGBA tint. It extends the sprite pass's
+// 32-byte `SpriteUniforms` with that tint, and reuses the same group 0
+// binding, so a host can bind one 48-byte mesh uniform through the sprite
+// uniform layout.
 // Group 1 is the shared atlas texture and its clamp-to-edge sampler.
 //
 // Vertex slot 0 is the 16-byte indexed-mesh vertex: `Float32x2` position at
@@ -27,14 +29,17 @@
 // centres keeps every tap inside the region and leaves the interior untouched;
 // a region one texel wide collapses to that texel's centre.
 //
-// Mesh geometry carries no per-draw tint in this pass yet: a mesh item's
-// straight RGBA colour is not uploaded, so this shader only samples the atlas.
+// `MeshFrame` extends the sprite pass's 32-byte region uniform with one
+// straight RGBA `tint`: the sampled texel and the draw tint are applied once,
+// then premultiplied for the host's fixed-function blend state, exactly like
+// the sprite pass.
 
 struct MeshFrame {
     target_px: vec2f,
     region_min: vec2f,
     region_max: vec2f,
     texel_size: vec2f,
+    tint: vec4f,
 };
 
 @group(0) @binding(0) var<uniform> frame: MeshFrame;
@@ -73,5 +78,6 @@ fn region_uv(uv: vec2f) -> vec2f {
 
 @fragment
 fn fs_mesh(in: VertexOut) -> @location(0) vec4f {
-    return textureSample(atlas, atlas_sampler, region_uv(in.uv));
+    let straight = textureSample(atlas, atlas_sampler, region_uv(in.uv)) * frame.tint;
+    return vec4f(straight.rgb * straight.a, straight.a);
 }

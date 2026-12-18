@@ -204,14 +204,20 @@ pub mod host {
     }
 
     impl HostBatches for InterleavedHost<'_> {
-        fn begin_batch(&self, pass: &mut wgpu::RenderPass<'_>, key: &BatchKey, kind: DrawKind) {
+        fn begin_batch(
+            &self,
+            pass: &mut wgpu::RenderPass<'_>,
+            key: &BatchKey,
+            kind: DrawKind,
+            tint: [f32; 4],
+        ) {
             self.draws
                 .lock()
                 .expect("draw log")
                 .push((key.clone(), kind));
             match kind {
-                DrawKind::InstancedQuads => self.sprite.begin_batch(pass, key, kind),
-                DrawKind::Triangles => self.mesh.begin_batch(pass, key, kind),
+                DrawKind::InstancedQuads => self.sprite.begin_batch(pass, key, kind, tint),
+                DrawKind::Triangles => self.mesh.begin_batch(pass, key, kind, tint),
             }
         }
     }

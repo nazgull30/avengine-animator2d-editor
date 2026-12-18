@@ -277,7 +277,13 @@ struct HostPipelines {
 }
 
 impl HostBatches for HostPipelines {
-    fn begin_batch(&self, pass: &mut wgpu::RenderPass<'_>, _key: &BatchKey, kind: DrawKind) {
+    fn begin_batch(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        _key: &BatchKey,
+        kind: DrawKind,
+        _tint: [f32; 4],
+    ) {
         pass.set_pipeline(match kind {
             DrawKind::InstancedQuads => &self.quad,
             DrawKind::Triangles => &self.mesh,
@@ -630,18 +636,24 @@ fn an_empty_frame_performs_no_draw_and_no_clear() {
 }
 
 #[test]
-fn prepare_rejects_frames_outside_the_device_capabilities() {
+fn prepare_accepts_every_declared_blend_mode() {
     let Some((device, queue)) = host_device() else {
         println!("skipped: no wgpu adapter is available on this host");
         return;
     };
     let format = TargetFormat::new(TextureFormat::Rgba8Unorm).expect("encoded target");
-    let multiply = DrawList {
-        items: vec![item(BlendMode::Multiply, quad(), None)],
-        clips: Vec::new(),
-    };
-    match PreparedFrame::prepare(&device, &queue, format, &multiply) {
-        Err(PrepareError::Capability(_)) => {}
-        other => panic!("expected a blend rejection, got {other:?}"),
+    // The adapter declares all four modes, so none is rejected before upload.
+    for mode in [
+        BlendMode::Normal,
+        BlendMode::Additive,
+        BlendMode::Multiply,
+        BlendMode::Screen,
+    ] {
+        let list = DrawList {
+            items: vec![item(mode, quad(), None)],
+            clips: Vec::new(),
+        };
+        PreparedFrame::prepare(&device, &queue, format, &list)
+            .unwrap_or_else(|error| panic!("{mode:?} prepares: {error:?}"));
     }
 }

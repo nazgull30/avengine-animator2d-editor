@@ -130,13 +130,18 @@ pub enum DrawKind {
 ///
 /// `key` carries the texture, atlas region, blend mode and clip every item in
 /// the run shares, so a host can select one pipeline and one region uniform per
-/// draw.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// draw. `tint` is the straight RGBA multiplier a triangle host uploads with
+/// the region uniform; instanced quads carry their own per-instance colour, and
+/// their `tint` is the first item's value.
+#[derive(Clone, Debug, PartialEq)]
 pub struct PlannedDraw {
     /// Texture, blend mode and clip every item in the run shares.
     pub key: BatchKey,
     /// Geometry shape, and therefore the host pipeline shape.
     pub kind: DrawKind,
+    /// Straight RGBA tint. Triangles split a run when it changes; quads keep
+    /// their per-instance colour.
+    pub tint: [f32; 4],
     /// Instance range for [`DrawKind::InstancedQuads`], empty for triangles.
     pub instances: Range<u32>,
     /// Index range for [`DrawKind::Triangles`], empty for quads.
@@ -232,16 +237,24 @@ impl FramePlan {
                     )
                 }
             };
+            let tint = item.straight_rgba();
             match draws.last_mut() {
-                Some(draw) if draw.key == key && draw.kind == kind => match kind {
-                    DrawKind::InstancedQuads => draw.instances.end += 1,
-                    DrawKind::Triangles => {
-                        draw.indices.end = index_range.end;
+                Some(draw)
+                    if draw.key == key
+                        && draw.kind == kind
+                        && (kind == DrawKind::InstancedQuads || draw.tint == tint) =>
+                {
+                    match kind {
+                        DrawKind::InstancedQuads => draw.instances.end += 1,
+                        DrawKind::Triangles => {
+                            draw.indices.end = index_range.end;
+                        }
                     }
-                },
+                }
                 _ => draws.push(PlannedDraw {
                     key,
                     kind,
+                    tint,
                     instances: instance_range,
                     indices: index_range,
                 }),
@@ -375,9 +388,19 @@ impl std::error::Error for DeviceError {}
 /// host sets the pipeline and bind groups that match [`DrawKind`], the
 /// [`BatchKey`] blend mode and the sampled texture. `wgpu` validates the
 /// combination at the draw call, exactly as it would for host-recorded draws.
+///
+/// `tint` is the batch's straight RGBA multiplier. Triangle hosts upload it
+/// with the region uniform ([`crate::MeshUniforms`]); quad hosts can ignore it
+/// because every [`QuadInstance`] already carries its own colour.
 pub trait HostBatches {
     /// Set the pipeline and bind groups for one batch.
-    fn begin_batch(&self, pass: &mut RenderPass<'_>, key: &BatchKey, kind: DrawKind);
+    fn begin_batch(
+        &self,
+        pass: &mut RenderPass<'_>,
+        key: &BatchKey,
+        kind: DrawKind,
+        tint: [f32; 4],
+    );
 }
 
 /// One prepared frame: host-device buffers plus the CPU plan.
@@ -525,7 +548,7 @@ impl PreparedFrame {
                     pass.set_vertex_buffer(0, vertices.slice(..));
                     pass.set_vertex_buffer(1, instances.slice(..));
                     pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
-                    host.begin_batch(pass, &draw.key, draw.kind);
+                    host.begin_batch(pass, &draw.key, draw.kind, draw.tint);
                     pass.draw_indexed(0..UNIT_QUAD_INDICES.len() as u32, 0, draw.instances.clone());
                 }
                 DrawKind::Triangles => {
@@ -535,7 +558,7 @@ impl PreparedFrame {
                     };
                     pass.set_vertex_buffer(0, vertices.slice(..));
                     pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
-                    host.begin_batch(pass, &draw.key, draw.kind);
+                    host.begin_batch(pass, &draw.key, draw.kind, draw.tint);
                     pass.draw_indexed(draw.indices.clone(), 0, 0..1);
                 }
             }

@@ -14,18 +14,19 @@
 //!
 //! Vertex slot 0 is the 16-byte [`avengine_animator_render::MeshVertex`] layout:
 //! `Float32x2` position at offset 0 and `Float32x2` region-relative UV at
-//! offset 8. Group 0 reuses the published 32-byte
-//! [`avengine_animator_render::SpriteUniforms`], so the region clamp is the same
-//! CPU-mirrored math the sprite pass uses.
+//! offset 8. Group 0 is the 48-byte [`avengine_animator_render::MeshUniforms`],
+//! bound through the sprite pass's uniform layout, so the region clamp and the
+//! one-time tint are the same CPU-mirrored math the sprite pass uses.
 
 use std::sync::Mutex;
 
 use avengine_animator_render::{
-    BatchKey, DrawKind, HostBatches, MESH_VERTEX_ATTRIBUTES, MESH_VERTEX_BYTES, MESH_WGSL,
-    SpriteUniforms,
+    BatchKey, DrawKind, HostBatches, MESH_UNIFORM_BYTES, MESH_VERTEX_ATTRIBUTES, MESH_VERTEX_BYTES,
+    MESH_WGSL, MeshUniforms, SpriteUniforms,
 };
+use avengine_animator_schema::BlendMode;
 
-use super::sprite_host::SpritePipeline;
+use super::sprite_host::{SpritePipeline, blend_index};
 
 /// Map the published mesh vertex layout onto `wgpu` vertex attributes.
 fn mesh_attributes() -> [wgpu::VertexAttribute; 2] {
@@ -39,7 +40,8 @@ fn mesh_attributes() -> [wgpu::VertexAttribute; 2] {
     })
 }
 
-/// The triangle pipelines: one that draws both windings, one that culls.
+/// The triangle pipelines: one per blend mode that draws both windings, plus
+/// two Normal culling controls.
 ///
 /// The host owns the culling choice. The draw list flips Y once at
 /// presentation and the vertex stage flips it back into clip space, so a
@@ -47,8 +49,8 @@ fn mesh_attributes() -> [wgpu::VertexAttribute; 2] {
 /// and survives `FrontFace::Ccw` with back-face culling. The negative control
 /// selects `FrontFace::Cw`, which drops the same triangles.
 pub struct MeshPipelines {
-    /// Cull mode none: the pipeline the animator's flipped geometry needs.
-    pub pipeline: wgpu::RenderPipeline,
+    /// One draw-both pipeline per blend mode, indexed by [`blend_index`].
+    pub blend_pipelines: [wgpu::RenderPipeline; 4],
     /// `FrontFace::Cw` with back-face culling, as a negative control.
     pub culling: wgpu::RenderPipeline,
     /// `FrontFace::Ccw` with back-face culling, as a positive control.
@@ -58,7 +60,7 @@ pub struct MeshPipelines {
 }
 
 impl MeshPipelines {
-    /// Build both pipelines for an `Rgba8Unorm` target from [`MESH_WGSL`].
+    /// Build the pipelines for an `Rgba8Unorm` target from [`MESH_WGSL`].
     pub fn new(device: &wgpu::Device) -> Self {
         let sprite = SpritePipeline::new(device);
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -71,7 +73,7 @@ impl MeshPipelines {
             immediate_size: 0,
         });
         let mesh = mesh_attributes();
-        let build = |label: &'static str, primitive: wgpu::PrimitiveState| {
+        let build = |label: &'static str, primitive: wgpu::PrimitiveState, blend: BlendMode| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(label),
                 layout: Some(&layout),
@@ -94,9 +96,7 @@ impl MeshPipelines {
                     compilation_options: wgpu::PipelineCompilationOptions::default(),
                     targets: &[Some(wgpu::ColorTargetState {
                         format: wgpu::TextureFormat::Rgba8Unorm,
-                        blend: avengine_animator_render::blend_state(
-                            avengine_animator_schema::BlendMode::Normal,
-                        ),
+                        blend: avengine_animator_render::blend_state(blend),
                         write_mask: wgpu::ColorWrites::ALL,
                     })],
                 }),
@@ -104,10 +104,19 @@ impl MeshPipelines {
                 cache: None,
             })
         };
-        let pipeline = build(
-            "animator mesh test pipeline",
-            wgpu::PrimitiveState::default(),
-        );
+        let blend_pipelines = std::array::from_fn(|index| {
+            let mode = match index {
+                0 => BlendMode::Normal,
+                1 => BlendMode::Additive,
+                2 => BlendMode::Multiply,
+                _ => BlendMode::Screen,
+            };
+            build(
+                "animator mesh test pipeline",
+                wgpu::PrimitiveState::default(),
+                mode,
+            )
+        });
         let culling = build(
             "animator mesh test culling pipeline",
             wgpu::PrimitiveState {
@@ -115,6 +124,7 @@ impl MeshPipelines {
                 cull_mode: Some(wgpu::Face::Back),
                 ..wgpu::PrimitiveState::default()
             },
+            BlendMode::Normal,
         );
         let ccw_culling = build(
             "animator mesh test ccw culling pipeline",
@@ -123,18 +133,53 @@ impl MeshPipelines {
                 cull_mode: Some(wgpu::Face::Back),
                 ..wgpu::PrimitiveState::default()
             },
+            BlendMode::Normal,
         );
         Self {
-            pipeline,
+            blend_pipelines,
             culling,
             ccw_culling,
             sprite,
         }
     }
 
+    /// The draw-both pipeline for one blend mode.
+    #[must_use]
+    pub fn for_blend(&self, mode: BlendMode) -> &wgpu::RenderPipeline {
+        &self.blend_pipelines[blend_index(mode)]
+    }
+
     /// Upload one draw's 32-byte region uniform and return its bind group.
     pub fn uniform(&self, device: &wgpu::Device, uniforms: SpriteUniforms) -> wgpu::BindGroup {
         self.sprite.uniform(device, uniforms)
+    }
+
+    /// Upload one draw's 48-byte region and tint uniform and return its bind
+    /// group through the shared sprite uniform layout.
+    pub fn mesh_uniform(&self, device: &wgpu::Device, uniforms: MeshUniforms) -> wgpu::BindGroup {
+        let bytes = uniforms.to_le_bytes();
+        debug_assert_eq!(bytes.len(), MESH_UNIFORM_BYTES);
+        // The sprite uniform layout has one 48-byte-compatible uniform entry.
+        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("animator mesh test uniform"),
+            size: bytes.len() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: true,
+        });
+        buffer
+            .slice(..)
+            .get_mapped_range_mut()
+            .expect("mapped uniform")
+            .copy_from_slice(&bytes);
+        buffer.unmap();
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("animator mesh test uniform group"),
+            layout: &self.sprite.uniform_layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: buffer.as_entire_binding(),
+            }],
+        })
     }
 
     /// Bind one atlas view and sampler into the texture group.
@@ -170,17 +215,23 @@ pub struct MeshHost<'a> {
 }
 
 impl HostBatches for MeshHost<'_> {
-    fn begin_batch(&self, pass: &mut wgpu::RenderPass<'_>, key: &BatchKey, kind: DrawKind) {
+    fn begin_batch(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        key: &BatchKey,
+        kind: DrawKind,
+        tint: [f32; 4],
+    ) {
         assert_eq!(kind, DrawKind::Triangles, "mesh host draws triangles");
         self.draws.lock().expect("draw log").push(key.clone());
         let uniforms =
-            SpriteUniforms::new(self.target_px, key.region, self.atlas_px).expect("uniform");
-        let uniform = self.pipelines.uniform(self.device, uniforms);
+            MeshUniforms::new(self.target_px, key.region, self.atlas_px, tint).expect("uniform");
+        let uniform = self.pipelines.mesh_uniform(self.device, uniforms);
         let texture = self.pipelines.texture(self.device, self.view, self.sampler);
         let pipeline = match self.cull {
             Some(true) => &self.pipelines.culling,
             Some(false) => &self.pipelines.ccw_culling,
-            None => &self.pipelines.pipeline,
+            None => self.pipelines.for_blend(key.blend),
         };
         pass.set_pipeline(pipeline);
         pass.set_bind_group(0, &uniform, &[]);
