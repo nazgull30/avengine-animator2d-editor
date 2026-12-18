@@ -26,13 +26,16 @@
 //!
 //! Usage:
 //!   node animator/bench/browser-metrics.mjs [--json] [--frames 180] [--modes swiftshader,gpu]
-//!     [--renderers auto|pixi|webgpu|webgl2] [--fixture <project file>]
+//!     [--renderers auto|webgpu|webgl2] [--fixture <project file>]
 //!
 //! The app measurement reports the stage the editor actually presents, not an
-//! assumed one. By default that is the studio's own choice (PixiJS);
-//! `--renderers webgpu` asks for the Rust WebGPU stage and `--renderers webgl2`
-//! shadows `navigator.gpu` so the Rust WebGL2 fallback presents instead. The
-//! record names the backend that presented, its adapter or surface format when the
+//! assumed one. The studio has one renderer, the Rust stage, so `--renderers
+//! webgpu` asks for its WebGPU package and `--renderers webgl2` shadows
+//! `navigator.gpu` so its WebGL2 fallback presents instead; `auto` adds no query
+//! parameter and measures the studio's own order. A page that presents no Rust
+//! stage reports `backend: null` instead of being named after a renderer that no
+//! longer exists, so a page without the stage cannot pass as a measured backend.
+//! The record names the backend that presented, its adapter or surface format when the
 //! status line prints one and the stage's own paint receipts. GPU execution time stays
 //! explicitly unavailable: the probe creates and mutates no canvas context, and
 //! the Rust stage exposes no timestamp query to read.
@@ -207,7 +210,7 @@ async function stageInfo(page, requested = "auto") {
     const host = document.querySelector('[data-renderer="webgpu"]');
     const canvas =
       host?.querySelector("canvas") ??
-      [...document.querySelectorAll(".stage canvas")].find((candidate) => candidate.getBoundingClientRect().width > 0) ??
+      [...document.querySelectorAll("canvas")].find((candidate) => candidate.getBoundingClientRect().width > 0) ??
       null;
     const status = document.querySelector("[data-renderer-status]");
     return {
@@ -253,15 +256,12 @@ async function openStage(page, previewUrl, renderer = "auto") {
     });
   }
   await page.goto(stageUrl(previewUrl, renderer));
-  // A Rust page can keep the hidden PixiJS canvas mounted beside its own, so the
-  // wait names the visible canvas rather than accepting the first match.
+  // The Rust stage is the only stage, so the wait requires its container's
+  // canvas with a published backend; a stage that never presents fails the probe
+  // instead of being measured as a blank page.
   await page.waitForFunction(() => {
     const host = document.querySelector('[data-renderer="webgpu"]');
-    if (host) {
-      return Boolean(host.querySelector("canvas")) && host.dataset.rendererBackend !== undefined;
-    }
-    const canvas = document.querySelector(".stage canvas");
-    return Boolean(canvas) && canvas.getBoundingClientRect().width > 0;
+    return Boolean(host?.querySelector("canvas")) && host.dataset.rendererBackend !== undefined;
   });
   return request;
 }

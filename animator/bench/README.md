@@ -38,13 +38,15 @@ node animator/bench/browser-metrics.mjs --renderers webgpu,webgl2 --frames 60 --
 node animator/bench/browser-metrics.mjs --renderers webgpu --fixture examples/orbit/animator.ron --frames 20 --modes gpu
 ```
 
-The app half defaults to whatever renderer the studio chooses (PixiJS) and
-reports the backend that actually presented. `--renderers webgpu` asks for the
-Rust WebGPU stage; `--renderers webgl2` asks for the same Rust renderer on a page
-without `navigator.gpu`, so its WebGL2 fallback presents. Either Rust run needs
-the opt-in packages built into `animator/editor/dist` (`webgpu/` and `webgl2/`);
-without them the report says PixiJS presented instead of failing.
-```
+The app half defaults to whatever the studio chooses by itself, which is the
+Rust stage, and reports the backend that actually presented (`webgpu` or
+`webgl2`). `--renderers webgpu` asks for the Rust WebGPU stage; `--renderers
+webgl2` asks for the same Rust renderer on a page without `navigator.gpu`, so its
+WebGL2 fallback presents. Either explicit run needs the matching package built
+into `animator/editor/dist` (`webgpu/` and `webgl2/`). A page that presents no
+Rust stage reports `backend: null` with `backend_source: no-rust-stage`, so a
+failed stage stays visible instead of being named after a renderer this branch
+removed; `--renderers pixi` is rejected as an unknown renderer.
 
 The frame-cost split needs no browser or build output; it runs the committed
 WebAssembly package directly:
@@ -91,7 +93,7 @@ unavailable GPU timing without a browser. No timing is asserted.
 | `edit` | 32 mesh deformation key edits, 32 transform key edits, 32 undo and 32 redo operations, snapshot cost after the edits |
 | `scaling` | the same open measurement at 1, 8 and 32 clips, to price per-clip geometry duplication |
 | `history` | edits at history depths 1, 8, 16, 32 and 64, with exact WebAssembly heap growth per retained history state |
-| `browser-metrics.mjs` app | open to first stage paint, presented `requestAnimationFrame` intervals over three playback runs, rotation edit to store commit and to painted frames, JS heap used and reserved, RSS of the whole Chromium process tree, the backend that presented (`webgpu`, `webgl2` or `pixi`), its adapter and the stage's paint receipts; GPU execution time is reported as unavailable, never as zero |
+| `browser-metrics.mjs` app | open to first stage paint, presented `requestAnimationFrame` intervals over three playback runs, rotation edit to store commit and to painted frames, JS heap used and reserved, RSS of the whole Chromium process tree, the backend that presented (`webgpu` or `webgl2`, or `null` when no Rust stage published one), its adapter and the stage's paint receipts; GPU execution time is reported as unavailable, never as zero |
 | `browser-metrics.mjs` wasm | in-Chromium load time, frame sampling, store edits, snapshot serialization, exact reserved capacity before and after load and edits, capacity and per-state cost at history depths 8 and 64, memory still held after undoing every state |
 | `browser-metrics.mjs --mesh-loads` | one row per representative mesh load: Rust sampling cost from `run.mjs`, presented intervals without tracing, then the same playback under a DevTools trace split into renderer-main and GPU-process task time per frame, the presenting backend and its paint count, and GPU execution time stated as unavailable because the probe asks for no context and no timestamp query |
 | `skinning-match.mjs` | the same two-bone skinning workload on a CPU reference loop and a WebGL2 transform-feedback pass: microseconds per vertex from a two-size fit, fixed submission and readback cost, timer-query availability, and a vertex-by-vertex difference between the GPU buffer and the CPU reference |
@@ -152,7 +154,7 @@ and the `JSON.parse` the caller then performs. The in-process path (what
 `Session.sample` in `animator/editor/src/session/session.ts` calls) is about 3.5x cheaper than the
 MCP tool path, whose extra envelope and argument parsing dominate. At 2.49 ms
 median this rig samples about 400 frames per second on one thread, and the
-browser adds PixiJS drawing on the GPU to that. The split between serialization
+browser adds stage drawing on the GPU to that. The split between serialization
 and skinning is measured in [What one sampled frame contains](#what-one-sampled-frame-contains).
 
 Duplicated geometry and clip count. `Single geometry` is the 12 mesh bindings
@@ -313,13 +315,18 @@ have.
 
 ### Stage backend and GPU timing in the Chromium probe
 
-The app probe no longer assumes the PixiJS stage. It reads the stage the editor
-presents: the Rust container's `data-renderer-backend`, the canvas backing store
+The app probe assumes no stage renderer. It reads the one the editor presents,
+the Rust stage: the container's `data-renderer-backend`, the canvas backing store
 and the status line, whose trailing segment names the adapter (for example
 `WebGL2 stage · ANGLE (Apple, M3)`). No check calls `getContext` and none mutates
 a canvas: asking a presented WebGPU canvas for a WebGL2 context would create a
 second context, and beginning a timer query on the stage's own context would
 mutate its state mid-playback.
+
+The wait for the first paint now names the Rust container's canvas with a
+published backend. A page that never presents one fails the probe rather than
+being measured as a blank canvas, because the PixiJS stage this probe used to
+fall back on no longer exists.
 
 Frame timing is therefore the presented `requestAnimationFrame` cadence, plus
 the stage's own paint counter bracketed around the same window, which separates
@@ -328,15 +335,19 @@ stays an explicit `unavailable` with a reason: the Rust renderer exposes no
 timestamp query, and the probe invents neither a context nor a duration. The
 `renderer` object in the JSON became `stage`, with `backend`,
 `backend_source`, `adapter_or_format` and `gpu_timing`; the timing and memory
-numbers keep their earlier field names and meaning, so a PixiJS run remains
-comparable with the recorded tables above.
+numbers keep their earlier field names and meaning, so the recorded numbers stay
+comparable with the tables above. A record with no published backend keeps
+`backend: null` and `backend_source: no-rust-stage`; it is never filled in with
+a renderer guess.
 
 Both Rust backends are reproducible on the same command: `--renderers webgpu`
 requests the WebGPU package and `--renderers webgl2` shadows `navigator.gpu`
 before navigation, so the studio's own backend order reaches the WebGL2 package.
 The `Renderer` setting is untouched: the probe never changes a stored renderer
-choice, and `--renderers auto` keeps the default run byte-for-byte equivalent to
-the earlier pipeline.
+choice, and `--renderers auto` adds no query parameter, so the default run
+measures the studio's own backend order. The PixiJS renderer name is no longer
+accepted at all, so an older command that still asks for it fails loudly instead
+of reporting a stage that does not exist.
 
 The generated large fixture now presents on both Rust backends. Its mesh
 attachments name three artwork assets no host uploads, which used to trap the
