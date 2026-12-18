@@ -6,6 +6,10 @@
 
 #![allow(dead_code)]
 
+pub mod capture;
+#[cfg(feature = "wgpu")]
+pub mod sprite_host;
+
 use std::future::Future;
 use std::pin::pin;
 use std::sync::{Arc, Condvar, Mutex};
@@ -62,6 +66,12 @@ pub fn block_on<F: Future>(future: F) -> F::Output {
 
 /// Request the one device these tests use; `None` when no adapter exists.
 pub fn host_device() -> Option<(wgpu::Device, wgpu::Queue)> {
+    host_device_info().map(|(device, queue, _)| (device, queue))
+}
+
+/// The one device these tests use plus the adapter it came from, so a test can
+/// record which backend produced its pixels; `None` when no adapter exists.
+pub fn host_device_info() -> Option<(wgpu::Device, wgpu::Queue, wgpu::AdapterInfo)> {
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
     let adapter =
         block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())).ok()?;
@@ -70,13 +80,14 @@ pub fn host_device() -> Option<(wgpu::Device, wgpu::Queue)> {
         "test host adapter: {} ({:?}), driver {}",
         info.name, info.backend, info.driver
     );
-    block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+    let (device, queue) = block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         label: Some("animator sprite test device"),
         required_features: wgpu::Features::empty(),
         required_limits: wgpu::Limits::downlevel_defaults(),
         ..Default::default()
     }))
-    .ok()
+    .ok()?;
+    Some((device, queue, info))
 }
 
 /// A readable `Rgba8Unorm` colour target of a square size.

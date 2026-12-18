@@ -96,9 +96,9 @@ The camera, sprite and pixel checks ran on 2026-12-18 (Asia/Krasnoyarsk) with
 
 | Command | Result |
 | --- | --- |
-| `cargo test --locked -p avengine-animator-render` | 50 passed in 8 suites |
-| `cargo test --offline -p avengine-animator-render --features wgpu` | 68 passed in 8 suites |
-| `cargo test --locked` (workspace) | 1256 passed |
+| `cargo test --locked -p avengine-animator-render` | 53 passed in 11 suites |
+| `cargo test --offline -p avengine-animator-render --features wgpu` | 75 passed in 11 suites |
+| `cargo test --locked` (workspace) | 1259 passed |
 | `cargo build --offline --manifest-path consumers/native-drawlist/Cargo.toml` | builds |
 
 `Frame::from_document_with_camera` and `Frame::from_sample_with_camera` build
@@ -276,6 +276,56 @@ proved no neighbour bleed at 2x scale, exact interior texel centres at 1:1,
 exact one-pixel crops, exact mirrored columns, half-alpha tint over red and
 instance order inside one batch.
 
+### Window-free capture and PNG readback
+
+`tests/capture.rs` renders into an offscreen `Rgba8Unorm` target without a
+window, maps it back and writes a PNG. The capture host owns the instance,
+device, target, `LoadOp::Clear`, pass, copy and submission; the adapter still
+only records draws into the pass the host opened, so the caller-owned pass rule
+is unchanged and no crate API gains a submit call.
+
+The copy path is the part that is easy to get wrong. `wgpu` pads every copied
+row to 256 bytes, so a 37-pixel target reads back 256-byte rows with 108
+trailing bytes that must be dropped before decoding. `tight_rows` strips that
+padding and keeps row zero as the top of the image, the order a PNG stores, so
+a decode never needs a flip. Straight-alpha RGBA8 bytes pass through unblended
+when the background is cleared, which preserves a transparent clear as
+`[0, 0, 0, 0]` and a partially transparent edge as its exact alpha.
+
+Reproducible command (from the repository root):
+
+```sh
+export CARGO_TARGET_DIR="$PWD/runs/target" CARGO_BUILD_JOBS=2 CARGO_INCREMENTAL=0
+export CARGO_PROFILE_TEST_DEBUG=0
+cargo test --offline --manifest-path animator/Cargo.toml \
+  -p avengine-animator-render --features wgpu --test capture -- --nocapture
+```
+
+The run prints the adapter and writes ignored evidence to
+`runs/native-capture/`. On this machine (`Apple M1 (Metal)`) it wrote
+`fixture-37x21.png`, `alpha-edges-37x21.png` and `owl-body-496x392.png`, and
+the checks were:
+
+- a 37x21 target with a 2x2 fixture whose corners are red, green, blue and
+  white: the decoded PNG keeps red top-left, green top-right, blue
+  bottom-left and white bottom-right, every pixel is opaque and the red
+  channel falls along the top row, so padding, row order and column order are
+  all measured;
+- a transparent clear with an opaque quad and a half-alpha white tint: the
+  background decodes to `[0, 0, 0, 0]`, the opaque edge to `[255, 0, 0, 255]`
+  and the partial edge to `[128, 128, 128, 128]`, so alpha survives both the
+  blend and the PNG;
+- two identical captures: mapped bytes and encoded PNG bytes match exactly, and
+  a following empty frame clears the target instead of keeping the old pixels;
+- the shipped `examples/owl/parts/body.png` drawn 1:1 through the shipped
+  sprite shader: the decoded PNG is 496x392, the transparent border stays
+  alpha 0, and opaque source texels probed in all four quadrants match the
+  capture within one channel step, which pins orientation against real art
+  instead of a synthetic pattern.
+
+The CPU half of the suite (row padding for widths 1 to 129, PNG round trip and
+the Owl decoder) runs without a GPU and without Chromium.
+
 ## Checks
 
 ```sh
@@ -283,6 +333,8 @@ export CARGO_TARGET_DIR="$PWD/runs/target" CARGO_BUILD_JOBS=2 CARGO_INCREMENTAL=
 cargo test  --locked --manifest-path animator/Cargo.toml -p avengine-animator-render
 cargo test  --locked --manifest-path animator/Cargo.toml -p avengine-animator-render --test camera
 cargo test  --locked --manifest-path animator/Cargo.toml -p avengine-animator-render --test sprite
+cargo test  --locked --manifest-path animator/Cargo.toml -p avengine-animator-render --test capture
+cargo test  --offline --manifest-path animator/Cargo.toml -p avengine-animator-render --features wgpu --test capture
 cargo test  --offline --manifest-path animator/Cargo.toml -p avengine-animator-render --features wgpu
 cargo test  --offline --manifest-path animator/Cargo.toml -p avengine-animator-render --features wgpu --test sprite
 cargo test  --offline --manifest-path animator/Cargo.toml -p avengine-animator-render --features wgpu --test texture_atlas
@@ -293,6 +345,9 @@ The last command is the standalone external consumer in
 [`consumers/native-drawlist`](../../../consumers/native-drawlist). It lives
 outside the animator workspace, enables the `wgpu` feature and runs without a
 device.
+
+The capture commands write ignored PNG evidence to `runs/native-capture/`; leave
+that directory untracked with the rest of `runs/`.
 
 `tests/reference_poses.rs` takes the reference path: it loads the five
 `reference/` and `examples/orbit` documents natively, samples every pose and
@@ -351,8 +406,15 @@ tests print a skip reason; the CPU planning tests always run.
 - The sprite shader draws instanced quads only; triangle batches need the
   host's mesh pipeline. The `wgpu` sprite test filters meshes out of its Orbit
   pass and covers the mesh UV orientation on the CPU instead.
-- No window-free capture path exists yet: the sprite receipt is numeric
-  readback inside the test host, and no PNG or image is produced.
+- Window-free capture lives in the test host, not in this crate: no crate API
+  creates a target, copies it or writes a PNG, and `png` is a test-only
+  dependency. A host that wants the same path reuses `SpriteHost` and the
+  row-padding helper, or implements the copy itself.
+- Capture covers the sprite pipeline only, so a mesh-only frame writes an
+  empty target; Owl is captured through its `body` texture quad rather than
+  its full mesh rig.
+- The Owl capture needs the Git LFS assets: without `git lfs pull` the test
+  fails on a missing file instead of skipping.
 - Orbit ships no texture bytes or image attachments, so its GPU receipt uses a
   synthetic white atlas for the rect slots; texture pixels were measured on the
   synthetic atlas and the Owl frame geometry against the camera.
