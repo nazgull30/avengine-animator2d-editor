@@ -504,11 +504,11 @@ cargo test --locked -p avengine-render backends
 
 1. **Now.** This change is documentation only. Revert this commit and nothing
    else moves: no crate, no document field, no sample byte and no host repository
-   is touched, and the editor keeps drawing through Pixi.
-2. **When an adapter lands.** Keep the Pixi preview as the default and enable the
-   native draw list behind a flag per host. A frame that the adapter cannot draw
-   under the declared capability set (an unimplemented blend mode, a texture
-   above the device limit) must fall back to the Pixi path for that frame and
+   is touched, and the editor keeps drawing through the Rust browser stage.
+2. **When an adapter lands.** Keep the Rust browser stage as the default and enable
+   the native draw list behind a flag per host. A frame that the adapter cannot
+   draw under the declared capability set (an unimplemented blend mode, a texture
+   above the device limit) must fall back to the browser stage for that frame and
    report it, not degrade silently.
 3. **Data.** No migration is needed in either direction: the contract adds no
    document or sample field, `clip_mask` and `slot_clips` stay optional and

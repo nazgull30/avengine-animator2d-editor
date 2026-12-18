@@ -4,8 +4,9 @@
 # This is the same reproducible build as the JSON adapter: it reuses
 # ../wasm/build.sh for the remap flags, the build slot and wasm-bindgen, and
 # only selects the GPU package and its `wgpu` feature. The output directory is
-# not committed: it is the studio's default browser renderer when a build has it,
-# and a checkout without it still starts on PixiJS, so it is built on demand.
+# not committed: it is the studio's only browser renderer, and a release packer
+# refuses a bundle without it, so it is built on demand and always rebuilt before
+# a release.
 #
 #   CARGO_TARGET_DIR="$PWD/runs/animator/target" \
 #   AVENGINE_BUILD_SLOTS="$PWD/runs/build-slots" \

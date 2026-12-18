@@ -147,7 +147,7 @@ export function gpuPackagePlugin({ served, artifact, source }: GpuPackageSpec) {
       const pkg = await load();
       if (!pkg) {
         this.warn(
-          `no GPU package at ${source}; the studio ships PixiJS only and the renderer choice reports it as unavailable`,
+          `no GPU package at ${source}; the studio has no renderer to present and reports the localized package sentence`,
         );
         return;
       }

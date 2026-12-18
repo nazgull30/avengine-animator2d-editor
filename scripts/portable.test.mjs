@@ -11,6 +11,7 @@
 // loopback server, so it only runs when PORTABLE_LAUNCHER_SMOKE=1 is set.
 
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { cp, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { spawn } from "node:child_process";
 import os from "node:os";
@@ -37,6 +38,51 @@ const TMP_ROOT = process.env.TMPDIR || os.tmpdir();
 
 /** Example packs that ship upstream terms, as the notices link to them. */
 const LICENSED_PACKS = ["mix-and-match", "owl", "raptor", "spineboy", "stretchyman", "tank", "vine"];
+
+/** Glue, module and package marker every lazy GPU package carries. */
+const GPU_JS = "export default async () => {};\n";
+const GPU_WASM = Buffer.from([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]);
+const GPU_MARKER = '{ "type": "module" }\n';
+
+function sha256Bytes(data) {
+  return createHash("sha256").update(data).digest("hex");
+}
+
+/** The manifest a production build emits beside one served package. */
+function gpuManifest(jsData = GPU_JS, wasmData = GPU_WASM) {
+  const files = [
+    { name: "avengine_animator_wasm_render.js", bytes: Buffer.byteLength(jsData), sha256: sha256Bytes(jsData) },
+    { name: "avengine_animator_wasm_render_bg.wasm", bytes: wasmData.length, sha256: sha256Bytes(wasmData) },
+    { name: "package.json", bytes: Buffer.byteLength(GPU_MARKER), sha256: sha256Bytes(GPU_MARKER) },
+  ];
+  return `${JSON.stringify(
+    { format: 1, entry: "avengine_animator_wasm_render.js", wasm: "avengine_animator_wasm_render_bg.wasm", files },
+    null,
+    2,
+  )}\n`;
+}
+
+/**
+ * One prebuilt crate package and the bundle copy a production build emits from
+ * it. Both sides carry the same bytes because the fixture stands for a checkout
+ * that built the renderer before packing.
+ */
+async function writeGpuPackage(root, served, sourceRel) {
+  const write = async (relativePath, data) => {
+    const absPath = path.join(root, relativePath);
+    await mkdir(path.dirname(absPath), { recursive: true });
+    await writeFile(absPath, data);
+  };
+  for (const [name, data] of [
+    ["avengine_animator_wasm_render.js", GPU_JS],
+    ["avengine_animator_wasm_render_bg.wasm", GPU_WASM],
+    ["package.json", GPU_MARKER],
+  ]) {
+    await write(`${sourceRel}/${name}`, data);
+    await write(`animator/editor/dist/${served}/${name}`, data);
+  }
+  await write(`animator/editor/dist/${served}/manifest.json`, gpuManifest());
+}
 
 async function tempDir(prefix) {
   return mkdtemp(path.join(TMP_ROOT, prefix));
@@ -82,6 +128,11 @@ async function makeFixture(prefix = "portable-fixture-") {
     path.join(REPO_ROOT, "animator/crates/wasm/pkg/avengine_animator_wasm_bg.wasm"),
     path.join(root, "animator/editor/dist/assets/avengine_animator_wasm_bg-fixture.wasm"),
   );
+  // The portable folder serves the browser bundle, so both lazy renderer
+  // packages are part of every built folder and their emitted bytes must match
+  // the prebuilt directories this fixture checkout carries.
+  await writeGpuPackage(root, "webgpu", "animator/crates/wasm-render/pkg");
+  await writeGpuPackage(root, "webgl2", "animator/crates/wasm-render/pkg-webgl");
   await mkdir(path.join(root, "animator/mcp/tests"), { recursive: true });
   await writeFile(path.join(root, "animator/mcp/tests/protocol.test.mjs"), "export const devOnly = true;\n");
   await writeFile(path.join(root, "animator/mcp/tests/fixture.json"), "{}\n");
@@ -167,6 +218,14 @@ test("collects only the allowlisted runtime set", async () => {
       "animator/crates/wasm/pkg/package.json",
       "animator/editor/dist/index.html",
       "animator/editor/dist/assets/index-abc123.js",
+      "animator/editor/dist/webgpu/manifest.json",
+      "animator/editor/dist/webgpu/avengine_animator_wasm_render.js",
+      "animator/editor/dist/webgpu/avengine_animator_wasm_render_bg.wasm",
+      "animator/editor/dist/webgpu/package.json",
+      "animator/editor/dist/webgl2/manifest.json",
+      "animator/editor/dist/webgl2/avengine_animator_wasm_render.js",
+      "animator/editor/dist/webgl2/avengine_animator_wasm_render_bg.wasm",
+      "animator/editor/dist/webgl2/package.json",
     ]) {
       assert.ok(paths.includes(required), `missing ${required}`);
     }
@@ -248,6 +307,54 @@ test("refuses a bundle whose WebAssembly asset is missing, duplicated or stale",
     await assert.rejects(() => collectPortable({ root }), /the editor build is stale: .*sha256/);
   } finally {
     await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("refuses a renderer package that is missing, stale or foreign to this checkout", async () => {
+  const cases = [
+    {
+      what: "the bundle has no fallback package",
+      breakIt: (root) => rm(path.join(root, "animator/editor/dist/webgl2"), { recursive: true, force: true }),
+      message: /portable editor build has no webgl2\/manifest\.json: .*build-webgl\.sh/,
+    },
+    {
+      what: "the checkout never built the WebGPU host",
+      breakIt: (root) => rm(path.join(root, "animator/crates/wasm-render/pkg"), { recursive: true, force: true }),
+      message: /carries webgpu\/ but animator\/crates\/wasm-render\/pkg is absent/,
+    },
+    {
+      what: "the module changed after its manifest was written",
+      breakIt: (root) =>
+        writeFile(
+          path.join(root, "animator/editor/dist/webgpu/avengine_animator_wasm_render_bg.wasm"),
+          Buffer.from([0x00, 0x61, 0x73, 0x6d, 0x02]),
+        ),
+      message: /changed after its manifest was written/,
+    },
+    {
+      what: "the bundle carries a renderer this checkout did not build",
+      breakIt: async (root) => {
+        const stale = "export default 1;\n";
+        await writeFile(path.join(root, "animator/editor/dist/webgpu/avengine_animator_wasm_render.js"), stale);
+        await writeFile(path.join(root, "animator/editor/dist/webgpu/manifest.json"), gpuManifest(stale));
+      },
+      message: /webgpu\/avengine_animator_wasm_render\.js is not the package animator\/crates\/wasm-render\/pkg built/,
+    },
+    {
+      what: "the package directory carries a file the studio never fetches",
+      breakIt: (root) =>
+        writeFile(path.join(root, "animator/editor/dist/webgl2/notes.md"), "extra\n"),
+      message: /refusing to ship .*webgl2\/notes\.md: webgl2\/ ships only its manifest/,
+    },
+  ];
+  for (const { what, breakIt, message } of cases) {
+    const root = await makeFixture();
+    try {
+      await breakIt(root);
+      await assert.rejects(() => collectPortable({ root }), message, what);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
   }
 });
 

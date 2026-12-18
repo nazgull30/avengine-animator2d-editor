@@ -11,6 +11,8 @@
 //   index.html                 the relative-URL Pages entry point
 //   .nojekyll                  keeps GitHub Pages from filtering asset folders
 //   assets/**                  the built JavaScript, CSS, images and WebAssembly
+//   webgpu/**                  the WebGPU renderer: manifest, glue and module
+//   webgl2/**                  its WebGL2 fallback, built from the same crate
 //   help/**                    the in-app Help figures
 //   THIRD_PARTY_NOTICES.md     copied verbatim from the checkout
 //   examples/<pack>/license.txt  exact upstream terms of every licensed pack
@@ -21,6 +23,12 @@
 // fixtures, no docs tree, no `.map`, no `.env`, no `runs/` and no `.git`.
 // Licensed example art is already embedded in the built bundle, so its upstream
 // `license.txt` ships beside the manifest, byte for byte.
+// The studio presents with the Rust renderer only, so both lazy GPU packages are
+// required, not optional: each must be complete, match the manifest emitted beside
+// it, and equal the package this checkout built (`crates/wasm-render/pkg` and
+// `pkg-webgl`). A build that never refreshed one, or refreshed it after packing, is
+// refused with the command that fixes it instead of shipping a stage that cannot
+// start or a module older than the source it was packed with.
 
 import { readdir, readFile, lstat, realpath } from "node:fs/promises";
 import path from "node:path";
@@ -34,6 +42,11 @@ import {
   validateShippedBytes,
   verifyArchive,
 } from "./portable-layout.mjs";
+import {
+  GPU_PACKAGE_FILE_NAMES,
+  GPU_PACKAGES,
+  assertGpuPackages,
+} from "./gpu-packages.mjs";
 
 /** Format version of WEB-MANIFEST.json. */
 export const WEB_FORMAT = 1;
@@ -162,20 +175,22 @@ async function lstatOrNull(absPath) {
 
 /**
  * The built bundle may only contain root files, the emitted asset and Help trees,
- * and the optional lazy GPU renderer packages.
+ * and the two required lazy GPU renderer packages.
  *
  * `webgpu/` holds the WebGPU host and `webgl2/` the fallback built from the
  * same crate. The studio presents with them by default and fetches only the one
  * it can run, and the ZIP must carry both beside the bundle: a nested Pages path
- * resolves them relatively, and a build without them reports that no stage can
- * start instead of serving a second renderer.
+ * resolves them relatively, and a build without either of them fails the packer
+ * because a published stage that cannot start is not a release.
  */
 function assertBundlePath(relativePath) {
   if (ROOT_FILES.has(relativePath)) return;
   if (relativePath.startsWith("assets/") || relativePath.startsWith("help/")) return;
-  for (const [prefix, files] of GPU_PACKAGES) {
+  for (const { served } of GPU_PACKAGES) {
+    const prefix = `${served}/`;
     if (!relativePath.startsWith(prefix)) continue;
-    if (!files.has(relativePath)) {
+    const name = relativePath.slice(prefix.length);
+    if (!GPU_PACKAGE_FILE_NAMES.includes(name)) {
       throw webError(
         `refusing to ship ${relativePath}: ${prefix} ships only its manifest, glue, wasm module and package marker`,
       );
@@ -184,28 +199,6 @@ function assertBundlePath(relativePath) {
   }
   throw webError(`refusing to ship ${relativePath}: it is outside the static web allowlist`);
 }
-
-/** Top-level directory the lazy WebGPU host ships in. */
-const WEBGPU_DIR_PREFIX = "webgpu/";
-
-/** Top-level directory the lazy WebGL2 fallback ships in. */
-const WEBGL2_DIR_PREFIX = "webgl2/";
-
-/** The exact files `prefix` may contain; no typings, maps or extra files. */
-function gpuPackageFiles(prefix) {
-  return new Set([
-    `${prefix}manifest.json`,
-    `${prefix}avengine_animator_wasm_render.js`,
-    `${prefix}avengine_animator_wasm_render_bg.wasm`,
-    `${prefix}package.json`,
-  ]);
-}
-
-/** Both lazy packages, keyed by the directory they are served from. */
-const GPU_PACKAGES = [
-  [WEBGPU_DIR_PREFIX, gpuPackageFiles(WEBGPU_DIR_PREFIX)],
-  [WEBGL2_DIR_PREFIX, gpuPackageFiles(WEBGL2_DIR_PREFIX)],
-];
 
 /**
  * The entry point must work under a nested path. A root-absolute asset URL
@@ -367,6 +360,13 @@ export async function collectStaticWeb({ root }) {
   const version = await webVersion(resolvedRoot);
   const files = await readBundleTree(context);
   for (const file of files) assertBundlePath(file.path);
+  await assertGpuPackages({
+    root: context.root,
+    files,
+    label: "static web bundle",
+    rebuild: "npm run build:pages",
+    error: webError,
+  });
 
   files.push(await readFileGuarded(context, "THIRD_PARTY_NOTICES.md", "licenses of every distributed component"));
   files.push(...(await collectPackLicenses(context)));
