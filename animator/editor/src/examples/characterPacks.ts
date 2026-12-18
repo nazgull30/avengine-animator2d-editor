@@ -51,6 +51,13 @@ export type BundledRigTable = Readonly<Record<string, RigSources>>;
  */
 const LICENSE_PATH = "license.txt";
 
+/**
+ * How many part files one binding reads at a time. A rig of a hundred parts
+ * would otherwise serialize a round trip per part; a small bound keeps the
+ * burst from starving the rest of the page on a slow connection.
+ */
+const PARALLEL_PART_READS = 8;
+
 /** A rig or skin id: a plain directory-level identifier, never a path. */
 const CHARACTER_ID = /^[A-Za-z_][A-Za-z0-9_.-]*$/;
 
@@ -318,6 +325,16 @@ export type ImageSink = {
   load(id: AssetId, file: File): Promise<boolean>;
 };
 
+/**
+ * How much of one binding is done. `completed` counts declared parts whose
+ * bytes have arrived, in the order they arrive rather than document order, so
+ * it never regresses and reaches `total` before decoding starts.
+ */
+export type PackBindingProgress = {
+  readonly completed: number;
+  readonly total: number;
+};
+
 export type PackBindingRequest = {
   /** Character the caller believes this document belongs to. */
   readonly character?: string;
@@ -327,6 +344,13 @@ export type PackBindingRequest = {
   /** Require every id the document asks for to be declared and present. */
   readonly strict?: boolean;
   readonly signal?: AbortSignal;
+  /**
+   * Called once per declared part as its bytes arrive, in arrival order. A
+   * rig with several parts finishes them out of document order, so callers
+   * count completions instead of assuming the next index is the one that
+   * landed.
+   */
+  readonly onProgress?: (progress: PackBindingProgress) => void;
 };
 
 export type PackBinding = {
@@ -376,7 +400,40 @@ export async function bindPackCharacter(
   const textures = validateTextureMap(document.textures ?? {}, limits);
   const bound: AssetId[] = [];
   const unbound: AssetId[] = [];
-  for (const id of documentImageIds(document)) {
+  const ids = documentImageIds(document);
+  // Bytes first, with bounded concurrency: a rig with tens of parts would
+  // otherwise spend one round trip per part in document order, and on a real
+  // host that waterfall, not decoding, dominates the open. Publishing stays in
+  // document order below, so the bound/unbound lists and the one failure the
+  // shell reports are exactly what a sequential bind produced.
+  const declared = ids
+    .map((id) => ({ id, path: textures[id] }))
+    .filter((part): part is { id: AssetId; path: string } => part.path !== undefined);
+  const fetched = new Map<AssetId, { file?: File; error?: unknown }>();
+  let completed = 0;
+  let next = 0;
+  const readParts = async () => {
+    while (next < declared.length) {
+      if (request.signal?.aborted) return;
+      const { id, path } = declared[next++];
+      let result: { file?: File; error?: unknown };
+      try {
+        result = { file: await pack.partFile(declaredCharacter, path) };
+      } catch (error) {
+        result = { error };
+      }
+      fetched.set(id, result);
+      completed += 1;
+      request.onProgress?.({ completed, total: declared.length });
+    }
+  };
+  await Promise.all(
+    Array.from(
+      { length: Math.min(PARALLEL_PART_READS, declared.length) },
+      readParts,
+    ),
+  );
+  for (const id of ids) {
     if (request.signal?.aborted) throw request.signal.reason;
     const path = textures[id];
     if (path === undefined) {
@@ -393,16 +450,14 @@ export async function bindPackCharacter(
     // line the shell shows still identifies the missing art instead of a bare
     // reader error. Nothing was published for this id, so the registry keeps
     // exactly the ids bound before it.
-    let file: File | undefined;
-    try {
-      file = await pack.partFile(declaredCharacter, path);
-    } catch (error) {
+    const read = fetched.get(id);
+    if (!read || read.error !== undefined)
       throw new CharacterPackError(
         "texture_missing",
         `${pack.id}/${declaredCharacter}: cannot read "${id}" from "${path}"`,
-        { cause: error },
+        { cause: read?.error },
       );
-    }
+    const file = read.file;
     if (!file) {
       if (strict)
         throw new CharacterPackError(

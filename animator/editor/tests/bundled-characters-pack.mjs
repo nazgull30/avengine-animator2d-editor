@@ -276,6 +276,86 @@ test("a part whose own read fails names the asset id and publishes nothing for i
   );
 });
 
+/** A rig with `count` declared parts, all present in its synthetic table. */
+function widePack(count, read) {
+  const paths = {};
+  const textures = {};
+  const assets = [];
+  for (let index = 0; index < count; index++) {
+    const asset = `part${index}`;
+    paths[`parts/${asset}.webp`] = asset;
+    textures[asset] = `parts/${asset}.webp`;
+    assets.push(asset);
+  }
+  const pack = packs.createBundledPack(
+    table(["orbit"], { orbit: paths }),
+    { read },
+  );
+  return { pack, document: documentOf(["orbit"], textures, assets), assets };
+}
+
+test("part reads run with bounded concurrency, not one round trip each", async () => {
+  let inFlight = 0;
+  let peak = 0;
+  const { pack, document, assets } = widePack(20, async () => {
+    inFlight += 1;
+    peak = Math.max(peak, inFlight);
+    await new Promise((done) => setTimeout(done, 5));
+    inFlight -= 1;
+    return new Blob([WEBP]);
+  });
+  const images = sink();
+  const result = await packs.bindPackCharacter(images, pack, { document });
+  assert.deepEqual(result.bound, assets);
+  assert.deepEqual(result.unbound, []);
+  assert.ok(peak > 1, `reads were serialized (peak ${peak})`);
+  assert.ok(peak <= 8, `too many reads at once (peak ${peak})`);
+  // Publishing still follows the document's own first-use order.
+  assert.deepEqual(images.loaded.map(([id]) => id), assets);
+});
+
+test("progress counts every completed part as it lands, out of order", async () => {
+  // Earlier parts answer last, so arrival order is the reverse of the document.
+  const { pack, document, assets } = widePack(12, async (url) => {
+    const index = Number(url.match(/part(\d+)/)[1]);
+    await new Promise((done) => setTimeout(done, (12 - index) * 2));
+    return new Blob([WEBP]);
+  });
+  const progress = [];
+  await packs.bindPackCharacter(sink(), pack, {
+    document,
+    onProgress: (event) => progress.push(event),
+  });
+  assert.equal(progress.length, assets.length);
+  assert.deepEqual(
+    progress.map((event) => event.completed),
+    assets.map((_, index) => index + 1),
+  );
+  assert.ok(
+    progress.every((event) => event.total === assets.length),
+    "every event reports the whole job",
+  );
+});
+
+test("a failed read leaves the pack retryable instead of cached as broken", async () => {
+  let attempts = 0;
+  const pack = packs.createBundledPack(
+    table(["orbit"], { orbit: { "parts/body.webp": "body" } }),
+    {
+      read: async () => {
+        attempts += 1;
+        if (attempts === 1) throw new TypeError("Failed to fetch");
+        return new Blob([WEBP]);
+      },
+    },
+  );
+  const request = { document: documentOf(["orbit"], ORBIT, ["body"]) };
+  await assert.rejects(packs.bindPackCharacter(sink(), pack, request), /cannot read/);
+  const retried = await packs.bindPackCharacter(sink(), pack, request);
+  assert.deepEqual(retried.bound, ["body"]);
+  assert.equal(attempts, 2);
+});
+
 test("absolute, traversal, encoded and malformed part paths are rejected", () => {
   for (const value of [
     "/etc/passwd.png",
