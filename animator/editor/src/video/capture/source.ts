@@ -108,31 +108,35 @@ function validate(options: CaptureVideoOptions): void {
   }
 }
 
-/** Fit one reel segment by probing its own artwork through the session. */
+/**
+ * Fit the whole reel by probing the artwork of every clip it contains.
+ *
+ * Each segment is sampled evenly, so a reel that spans several clips fits the
+ * union of their artwork instead of only the first clip's. One probe camera
+ * measures them together, so the exported frames never jump in scale or
+ * origin between clips.
+ */
 async function fitCamera(
   session: Awaited<ReturnType<typeof openCapture>>,
   options: CaptureVideoOptions,
 ): Promise<CaptureCamera> {
   const { size, reel, skin } = options;
-  if (reel.segments.length !== 1) {
-    throw new VideoExportError(
-      "invalid_input",
-      "a multi-clip capture needs an explicit camera",
-    );
-  }
-  const segment = reel.segments[0];
-  const step = Math.max(1, Math.ceil(segment.frames / MAX_FIT_SAMPLES));
-  const times_s: number[] = [];
-  for (let slot = 0; slot < segment.frames; slot += step) {
-    times_s.push(Math.min(slot / reel.fps, segment.duration_s));
+  const frames: { clip: string; time_s: number }[] = [];
+  for (const segment of reel.segments) {
+    const step = Math.max(1, Math.ceil(segment.frames / MAX_FIT_SAMPLES));
+    for (let slot = 0; slot < segment.frames; slot += step) {
+      frames.push({
+        clip: segment.clip,
+        time_s: Math.min(slot / reel.fps, segment.duration_s),
+      });
+    }
   }
   return fitCaptureCamera(session, {
     width: size,
     height: size,
-    clip: segment.clip,
     skin,
     pose: options.pose ?? null,
-    times_s,
+    frames,
   });
 }
 

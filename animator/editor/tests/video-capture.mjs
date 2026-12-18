@@ -147,6 +147,19 @@ const harness = `<!doctype html>
         default_skin: "fabric",
       };
       const reel = planReel(documentModel, "breeze", FPS, REPEATS);
+      const multiModel = {
+        clips: [
+          { id: "breeze", duration_s: 2 },
+          { id: "gust", duration_s: 1 },
+        ],
+        skins: [{ id: "fabric" }],
+        default_skin: "fabric",
+      };
+      // The dialog presets fix their own fps, so the exported reel is planned at
+      // the compact preset's 24 fps: 48 frames of breeze, then 24 of gust.
+      const MULTI_FPS = 24;
+      const multiReel = planReel(multiModel, null, MULTI_FPS, 1);
+      const MULTI_SIZE = 360;
 
       function base64(bytes) {
         let text = "";
@@ -197,7 +210,7 @@ const harness = `<!doctype html>
         return { source: { ron, assets }, requests };
       }
 
-      async function imageDecode(blob, picks) {
+      async function imageDecode(blob, picks, size = SIZE) {
         if (typeof ImageDecoder !== "function") return { supported: false };
         let decoder;
         try {
@@ -210,12 +223,12 @@ const harness = `<!doctype html>
             if (index >= count) continue;
             const { image } = await decoder.decode({ frameIndex: index });
             const canvas = document.createElement("canvas");
-            canvas.width = SIZE;
-            canvas.height = SIZE;
+            canvas.width = size;
+            canvas.height = size;
             const context = canvas.getContext("2d");
-            context.clearRect(0, 0, SIZE, SIZE);
-            context.drawImage(image, 0, 0);
-            const data = context.getImageData(0, 0, SIZE, SIZE).data;
+            context.clearRect(0, 0, size, size);
+            context.drawImage(image, 0, 0, size, size);
+            const data = context.getImageData(0, 0, size, size).data;
             image.close();
             frames.push({ index, pixels: data, checksum: checksum(data) });
           }
@@ -472,6 +485,180 @@ const harness = `<!doctype html>
         };
       }
 
+      /**
+       * Every clip of the document in one reel through the shared selector.
+       *
+       * No explicit camera is named, so the source fits the artwork of every
+       * clip. The boundary frames are decoded to prove the clip order, the
+       * per-clip frame counts and the animation inside each clip.
+       */
+      async function multiSelect(project, signal, progress) {
+        return exportSelectedVideo({
+          session: {
+            revision: 1,
+            snapshot: () => ({ document: multiModel, revision: 1 }),
+            exportRon: () => ({ document: project.source.ron, revision: 1, format: "ron" }),
+          },
+          images: project.source.assets,
+          options: {
+            clip: null,
+            skin: "fabric",
+            format: "gif",
+            preset: "compact",
+            background: BACKGROUND,
+            repeats: 1,
+          },
+          signal,
+          progress,
+        });
+      }
+
+      /**
+       * Decode the whole multi-clip reel through the video element.
+       *
+       * The container carries every clip's frames in document order, so
+       * seeking to the first and last frame of each clip proves the order,
+       * the per-clip timing and that both clips were actually drawn.
+       */
+      async function multiSeeks(project) {
+        const controller = new AbortController();
+        const frames = await openCaptureVideoFrames(
+          { ron: project.source.ron, assets: project.source.assets },
+          {
+            size: SIZE,
+            reel: multiReel,
+            skin: "fabric",
+            background: BACKGROUND,
+            signal: controller.signal,
+          },
+        );
+        let bytes;
+        try {
+          const blob = await encodeVideo({
+            format: "webm",
+            size: SIZE,
+            fps: MULTI_FPS,
+            frameCount: multiReel.frameCount,
+            transparent: false,
+            signal: controller.signal,
+            progress: () => {},
+            draw: frames.draw,
+          });
+          bytes = new Uint8Array(await blob.arrayBuffer());
+        } finally {
+          frames.close();
+        }
+        const url = URL.createObjectURL(new Blob([bytes], { type: "video/webm" }));
+        const video = document.createElement("video");
+        video.muted = true;
+        video.playsInline = true;
+        video.src = url;
+        try {
+          await new Promise((resolve, reject) => {
+            const timer = setTimeout(() => reject(Error("metadata timeout")), 10000);
+            video.onloadedmetadata = () => { clearTimeout(timer); resolve(); };
+            video.onerror = () => { clearTimeout(timer); reject(Error("video error")); };
+          });
+          const boundary = multiReel.segments[0].frames;
+          const last = multiReel.frameCount - 1;
+          const times = [
+            0.02,
+            boundary / MULTI_FPS - 0.02,
+            boundary / MULTI_FPS + 0.02,
+            last / MULTI_FPS + 0.02,
+          ];
+          const grabs = [];
+          for (const time of times) {
+            await new Promise((resolve, reject) => {
+              const timer = setTimeout(() => reject(Error("seek timeout")), 10000);
+              video.onseeked = () => { clearTimeout(timer); resolve(); };
+              video.currentTime = Math.min(time, Math.max(0, video.duration - 0.01));
+            });
+            const canvas = document.createElement("canvas");
+            canvas.width = SIZE;
+            canvas.height = SIZE;
+            const context = canvas.getContext("2d");
+            context.drawImage(video, 0, 0, SIZE, SIZE);
+            const data = context.getImageData(0, 0, SIZE, SIZE).data;
+            grabs.push({ time_s: time, checksum: checksum(data), stats: pixelStats(data), pixels: data });
+          }
+          return {
+            supported: true,
+            duration_s: video.duration,
+            width: video.videoWidth,
+            height: video.videoHeight,
+            frames: grabs.map(({ pixels, ...rest }) => rest),
+            motion: {
+              breeze: pixelStats(grabs[0].pixels, grabs[1].pixels).differing,
+              boundary: pixelStats(grabs[1].pixels, grabs[2].pixels).differing,
+              gust: pixelStats(grabs[2].pixels, grabs[3].pixels).differing,
+            },
+          };
+        } catch (error) {
+          return { supported: false, reason: String(error && error.message ? error.message : error) };
+        } finally {
+          video.removeAttribute("src");
+          video.load();
+          URL.revokeObjectURL(url);
+        }
+      }
+
+
+      async function multiClip() {
+        const project = await loadProject();
+        const first = await multiSelect(project, new AbortController().signal, () => {});
+        const second = await multiSelect(project, new AbortController().signal, () => {});
+        const firstBytes = new Uint8Array(await first.arrayBuffer());
+        const secondBytes = new Uint8Array(await second.arrayBuffer());
+        const decoded = await multiSeeks(project);
+        const controller = new AbortController();
+        const frames = await openCaptureVideoFrames(
+          { ron: project.source.ron, assets: project.source.assets },
+          {
+            size: SIZE,
+            reel: multiReel,
+            skin: "fabric",
+            background: BACKGROUND,
+            signal: controller.signal,
+          },
+        );
+        let abortError = null;
+        try {
+          await encodeVideo({
+            format: "gif",
+            size: SIZE,
+            fps: FPS,
+            frameCount: multiReel.frameCount,
+            transparent: false,
+            signal: controller.signal,
+            progress: (fraction) => {
+              if (fraction >= 0.3) controller.abort();
+            },
+            draw: frames.draw,
+          });
+        } catch (error) {
+          abortError = { name: error && error.name, message: String(error && error.message) };
+        } finally {
+          window.__multiCaptured = frames.captured;
+          frames.close();
+        }
+        return {
+          mime: first.type,
+          length: firstBytes.length,
+          size: MULTI_SIZE,
+          fps: MULTI_FPS,
+          frameCount: multiReel.frameCount,
+          segmentFrames: multiReel.segments.map((segment) => segment.frames),
+          equalBytes:
+            firstBytes.length === secondBytes.length &&
+            firstBytes.every((value, at) => value === secondBytes[at]),
+          base64: base64(firstBytes),
+          decoded,
+          abortError,
+          captured: window.__multiCaptured,
+        };
+      }
+
       async function main() {
         const started = performance.now();
         const { source, requests } = await loadProject();
@@ -514,6 +701,7 @@ const harness = `<!doctype html>
         const repeatDecoded = await imageDecode(first, [0]);
         const secondDecoded = await imageDecode(second, [0]);
         const selectedExport = await selected();
+        const multiExport = await multiClip();
 
         return {
           size: SIZE,
@@ -532,6 +720,7 @@ const harness = `<!doctype html>
             second: secondDecoded.frames && secondDecoded.frames[0] ? secondDecoded.frames[0] : null,
           },
           selected: selectedExport,
+          multi: multiExport,
           timings_ms: { total: Math.round(performance.now() - started) },
         };
       }
@@ -720,6 +909,31 @@ try {
     check(result.selected.first && result.selected.first.stats.opaque > 0, "selected export decodes to opaque artwork");
     check(result.selected.abortError && result.selected.abortError.name === "AbortError", `selected cancellation raised ${result.selected.abortError && result.selected.abortError.name}`);
 
+    const multi = result.multi;
+    check(multi.frameCount === 72, `the multi-clip reel has 72 output frames, got ${multi.frameCount}`);
+    check(
+      multi.segmentFrames.length === 2 && multi.segmentFrames[0] === 48 && multi.segmentFrames[1] === 24,
+      `per-clip frames are ${multi.segmentFrames.join("+")}`,
+    );
+    check(multi.length > 100, `multi-clip export has ${multi.length} bytes`);
+    const multiMetrics = containerMetrics("gif", Buffer.from(multi.base64, "base64"));
+    check(multiMetrics.width === multi.size && multiMetrics.height === multi.size, `multi: ${multiMetrics.width}x${multiMetrics.height}`);
+    check(multiMetrics.frames === multi.frameCount, `multi: ${multiMetrics.frames} frames, expected ${multi.frameCount}`);
+    const multiDelays = multiMetrics.delays.reduce((sum, value) => sum + value, 0);
+    check(Math.abs(multiDelays - (multi.frameCount * 1000) / multi.fps) <= 10, `multi: delays sum to ${multiDelays} ms`);
+    check(multi.equalBytes === true, "two multi-clip exports are byte identical");
+    if (multi.decoded.supported) {
+      check(Math.abs(multi.decoded.duration_s - multi.frameCount / multi.fps) <= 0.05, `multi: decoded duration ${multi.decoded.duration_s}`);
+      check(multi.decoded.width === result.size && multi.decoded.height === result.size, `multi: decoded ${multi.decoded.width}x${multi.decoded.height}`);
+      check(multi.decoded.motion.breeze > 0, `the breeze clip animates by ${multi.decoded.motion.breeze} pixels`);
+      check(multi.decoded.motion.gust > 0, `the gust clip animates by ${multi.decoded.motion.gust} pixels`);
+      check(multi.decoded.motion.boundary > 0, `the clip boundary switches artwork by ${multi.decoded.motion.boundary} pixels`);
+    } else {
+      check(false, `multi: the browser must decode the multi-clip WebM (${multi.decoded.reason ?? "unsupported"})`);
+    }
+    check(multi.abortError && multi.abortError.name === "AbortError", `multi cancellation raised ${multi.abortError && multi.abortError.name}`);
+    check(multi.captured > 0 && multi.captured < multi.frameCount, `multi cancellation stopped after ${multi.captured} of ${multi.frameCount} frames`);
+
     if (failures.length > 0) {
       for (const message of failures) console.log(`FAIL ${message}`);
       process.exitCode = 1;
@@ -727,7 +941,8 @@ try {
       passes(
         "independent video capture",
         `${result.results.length} files, ${result.frameCount} frames, ` +
-          `GIF/WebP/WebM/MP4 cadence, motion, alpha, cancellation, two exports and two selected exports`,
+          `GIF/WebP/WebM/MP4 cadence, motion, alpha, cancellation, two exports, ` +
+          `two selected exports and a fitted two-clip reel in document order`,
       );
       passes("timings", `whole harness ${result.timings_ms.total} ms`);
     }

@@ -24,6 +24,7 @@ the frame the request named.
 | [`png.ts`](png.ts) | Bare base64 PNG from one frame or sheet, in an `OffscreenCanvas` |
 | [`preview.ts`](preview.ts) | PNG worker entry point and the fitted, stateful preview handler |
 | [`bridge.ts`](bridge.ts) | MCP adapters: `onPreview` capture, screenshot handler and envelope |
+| [`export.ts`](export.ts) | Editor PNG archive and sprite sheet actions on the capture path, with the stage fallback |
 
 ## Interface for PNG workers
 
@@ -103,6 +104,33 @@ That is the only shared entry change it needs on this side.
   artwork alone. Artwork painted in exactly the clear colour is treated as
   background too — a limit of the shared pass, not of this module.
 
+## Editor exports
+
+The Export Video dialog's **PNG sequence** and **Sprite sheet** actions use this
+path when the studio presents with the WebGPU renderer:
+
+```ts
+const zip = await exportCapturePngZip(session, images, videoOptions, signal, progress);
+const sheet = await exportCaptureSheet(session, images, sheetOptions, signal, progress);
+```
+
+`exportCapturePngZip` and `exportCaptureSheet` read the settings the dialog
+already validated, build the reel with the shared `planReel`, capture every
+output frame through one session and package the result with the shared PNG
+naming (`video/codec/names.ts`) and the shared sheet grid and compositor. Entry
+names, index padding, cell size, gutter, outer padding, column selection and the
+fill behind padding and unused cells therefore match the PixiJS adapters
+exactly. A reel that spans several clips names a clip per frame, so the session
+re-installs its plan only when the clip changes.
+
+`captureSelected()` resolves the renderer the same way startup does (explicit
+`?renderer=` query, then the remembered choice, PixiJS otherwise). A capture
+that cannot run reports `captureUnavailable()` and the dialog falls back to the
+stage adapter, which is the same recovery the stage offers; a request the
+document cannot honour stays an error. An active editor Preview pose (mix
+layers, angle preset, mirroring) keeps the stage adapter, because a capture plan
+carries none of those editor-only inputs.
+
 ## MCP bridge
 
 `bridge.ts` exposes the two adapters and the two long-lived handlers the editor
@@ -137,6 +165,7 @@ consumes.
 node --test tests/capture-request.mjs      # request, alpha, sheet, envelopes; no browser
 node tests/capture-frame.mjs               # real offscreen pixels, seek and document state
 node tests/capture-handlers.mjs            # fitted camera, immediate seek, edit freshness
+node tests/capture-export.mjs              # editor PNG archive and sheet, with a stub renderer
 ```
 
 `tests/capture-frame.mjs` needs the built GPU package
@@ -196,13 +225,14 @@ canvas:      0 elements in the handler page, 1.7 s for the whole harness
 
 - Not wired into the editor preview or screenshot tools yet; both handlers exist
   and are tested, the switch waits for the viewport wiring.
+- Only the dialog's PNG sequence and sprite sheet actions use this path. The
+  video formats still render through the stage adapter, so a change to the shared
+  reel settings in `video/exportVideo.ts` must be mirrored in `export.ts` until
+  the video worker switches too.
 - No bones, motion path, balance markers or other diagnostic overlays.
 - A fit probes the capture itself, so artwork larger than the probe target costs
   a few extra frames before the accepted camera. Bounds are not read from the
   document, so a pose that never appears in the requested times is not fitted.
-- Transparent output is clear-colour keying, not an alpha clear in the pass.
-- One device and one colour target per session at a time; concurrent captures
-  need one session each.
 - Transparent output is clear-colour keying, not an alpha clear in the pass.
 - One device and one colour target per session at a time; concurrent captures
   need one session each.

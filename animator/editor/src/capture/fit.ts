@@ -12,7 +12,11 @@
 
 import { paddingFor, type BoundsRect } from "../video/render/fit";
 import type { CaptureSession } from "./frame";
-import { CAPTURE_CLEAR_RGBA8, type CaptureCamera } from "./request";
+import {
+  CAPTURE_CLEAR_RGBA8,
+  type CaptureCamera,
+  type CaptureReelFrame,
+} from "./request";
 
 /** Pixels covered by artwork in one top-down RGBA8 readback. */
 export type ArtworkBounds = BoundsRect;
@@ -113,15 +117,26 @@ export function fitArtworkCamera(
   };
 }
 
-/** What a fit measures: target size, resolved plan and the requested playheads. */
+/** What a fit measures: target size, resolved plan and the requested frames. */
 export type FitRequest = {
   readonly width: number;
   readonly height: number;
-  readonly clip: string | null;
   readonly skin: string;
   readonly pose: string | null;
-  readonly times_s: readonly number[];
+  /** Playheads on one clip, when every measured frame uses the same clip. */
+  readonly clip?: string | null;
+  readonly times_s?: readonly number[];
+  /** Per-frame clips, for a reel that spans several clips. */
+  readonly frames?: readonly CaptureReelFrame[];
 };
+
+/** Every frame a fit measures, from timestamps on one clip or a frame list. */
+function fitFrames(request: FitRequest): CaptureReelFrame[] {
+  if (request.frames && request.frames.length > 0) return [...request.frames];
+  const clip = request.clip ?? null;
+  const times = request.times_s && request.times_s.length > 0 ? request.times_s : [0];
+  return times.map((time_s) => ({ clip, time_s }));
+}
 
 /**
  * Measure artwork through one session and return a camera that fits it.
@@ -135,7 +150,7 @@ export async function fitCaptureCamera(
   session: CaptureSession,
   request: FitRequest,
 ): Promise<CaptureCamera> {
-  const times = request.times_s.length > 0 ? request.times_s : [0];
+  const times = fitFrames(request);
   let probeScale = 1;
   for (;;) {
     const camera: CaptureCamera = {
@@ -144,14 +159,14 @@ export async function fitCaptureCamera(
     };
     let union: ArtworkBounds | null = null;
     let clipped = false;
-    for (const time_s of times) {
+    for (const reelFrame of times) {
       const frame = await session.frame({
         width: request.width,
         height: request.height,
-        clip: request.clip,
+        clip: reelFrame.clip,
         skin: request.skin,
         pose: request.pose,
-        time_s,
+        time_s: reelFrame.time_s,
         camera,
         alpha: 1,
       });

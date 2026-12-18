@@ -41,9 +41,9 @@ function aborted(error: unknown, signal: AbortSignal): boolean {
  * Export one requested video through the best available renderer.
  *
  * The PixiJS adapter stays the fallback and the only route for a matching
- * preview pose, an all-clips reel and PNG sequences. Any capture failure before
- * or during encoding is retried on that adapter, so a request the browser could
- * still produce never fails because of the optional renderer.
+ * preview pose and PNG sequences. Any capture failure before or during
+ * encoding is retried on that adapter, so a request the browser could still
+ * produce never fails because of the optional renderer.
  */
 export async function exportSelectedVideo(
   request: SelectedVideoExport,
@@ -55,7 +55,6 @@ export async function exportSelectedVideo(
       : undefined;
   const captureReady =
     options.format !== "png" &&
-    options.clip !== null &&
     preview === undefined &&
     webgpuSupported();
 

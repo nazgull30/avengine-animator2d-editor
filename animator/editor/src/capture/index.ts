@@ -3,7 +3,9 @@
 //
 // PNG workers use [`capturePreviewPng`]; video workers open one
 // [`openCapture`] session and seek it; the MCP bridge adapters in `bridge.ts`
-// speak the existing `onPreview` and screenshot envelopes.
+// speak the existing `onPreview` and screenshot envelopes; the editor's PNG
+// archive and sprite sheet actions use [`exportCapturePngZip`] and
+// [`exportCaptureSheet`] when the studio presents with WebGPU.
 
 export {
   CAPTURE_CLEAR_RGBA8,
@@ -13,8 +15,11 @@ export {
   MIN_CAPTURE_SIDE,
   capturePlan,
   normalizeCaptureRequest,
+  reelFrames,
   samePlan,
   type CaptureCamera,
+  type CaptureReelFrame,
+  type CaptureReelFramesInput,
   type CaptureRequest,
   type CaptureRequestInput,
 } from "./request";
@@ -29,8 +34,36 @@ export {
   type CaptureSession,
   type CaptureSource,
 } from "./frame";
-export { composeSheet, sheetLayout, type SheetFrame, type SheetLayout } from "./sheet";
-export { encodePngBase64, type RawImage } from "./png";
+export {
+  MAX_SEQUENCE_FRAMES,
+  capturePngSequence,
+  decodePngBase64,
+  encodePngBase64,
+  planPngSequence,
+  sequenceFrameNames,
+  sequenceStem,
+  type CapturedPngSequence,
+  type PngSequenceEntry,
+  type PngSequencePlan,
+  type PngSequenceRequest,
+  type RawImage,
+} from "./png";
+export {
+  MAX_PADDING,
+  MAX_SHEET_CELLS,
+  MAX_SHEET_SIDE,
+  captureSpriteSheet,
+  composeSheet,
+  composeSheetImage,
+  planCaptureSheet,
+  sheetBackground,
+  sheetLayout,
+  type CaptureSheet,
+  type CaptureSheetPlan,
+  type CaptureSheetRequest,
+  type SheetFrame,
+  type SheetLayout,
+} from "./sheet";
 export {
   capturePreviewPng,
   previewLayout,
@@ -45,3 +78,10 @@ export {
   captureBridgePreview,
   centeredCamera,
 } from "./bridge";
+export {
+  captureSelected,
+  captureUnavailable,
+  exportCapturePngZip,
+  exportCaptureSheet,
+  type CaptureExportOptions,
+} from "./export";

@@ -63,6 +63,8 @@ const compiled = await compileModules(editor, scratch, [
   "src/capture/alpha.ts",
   "src/capture/sheet.ts",
   "src/capture/png.ts",
+  "src/video/codec/names.ts",
+  "src/video/codec/errors.ts",
   "src/capture/frame.ts",
   "src/capture/fit.ts",
   "src/capture/handler.ts",
