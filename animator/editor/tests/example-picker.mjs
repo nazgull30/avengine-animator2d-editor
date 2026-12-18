@@ -11,7 +11,10 @@
 // Every shipped pack is opened from the menu: its label, licence marker, skin,
 // first clip and clip list are checked, the fitted camera must frame the whole
 // rig, and the raptor's jump is sampled across its arc because the reviewed rig
-// was re-authored upright.
+// was re-authored upright. Vine is the exception among the rest captures: it
+// opens on its seed frame of the growth clip, so its seed is checked for a
+// visible, unclipped subject and its grown shape is framed once the clip has
+// settled.
 
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
@@ -100,6 +103,27 @@ function assertFramed(subject, what) {
   assert.ok(
     right < subject.width - 2 && bottom < subject.height - 2,
     `${what}: the rig is clipped by the stage edge (${subject.bounds})`,
+  );
+}
+
+/**
+ * A growth pack opens on its seed frame: `Grow` keys the path `spacing` from
+ * 0.0074 to 90.7, so the chain is deliberately collapsed and the rest capture
+ * paints a small subject. What must still hold is that the seed is drawn
+ * inside the stage, is smaller than the settled clip the growth block checks,
+ * and is not an empty stage.
+ */
+function assertSeed(subject, what) {
+  const [left, right, top, bottom] = subject.bounds;
+  assert.ok(subject.count > 0, `${what}: nothing visible`);
+  assert.ok(left > 1 && top > 1, `${what}: the seed touches the stage edge (${subject.bounds})`);
+  assert.ok(
+    right < subject.width - 2 && bottom < subject.height - 2,
+    `${what}: the seed is clipped by the stage edge (${subject.bounds})`
+  );
+  assert.ok(
+    subject.count < subject.area * 0.01,
+    `${what}: ${subject.count} of ${subject.area} stage pixels is not a seed`
   );
 }
 const [dir, dist = "dist", mode = "packs", looseFile = fixtures] = process.argv.slice(2);
@@ -290,7 +314,7 @@ try {
         licensed: true,
       },
       { id: "tank", label: "Tank", skin: "tank", first: "drive", opens: "drive", art: true, licensed: true },
-      { id: "vine", label: "Vine", skin: "vine", first: "grow", opens: "grow", art: true, licensed: true },
+      { id: "vine", label: "Vine", skin: "vine", first: "grow", opens: "grow", art: true, licensed: true, seed: true },
     ];
     let expectedConfirmations = 0;
     for (const [index, pack] of shipped.entries()) {
@@ -313,7 +337,8 @@ try {
       // The fitted camera frames the whole rest pose: an opened pack that is
       // turned, offset or scaled wrongly lands at or past the stage edge.
       const rest = await stageSubject(page, canvas, `${dir}/${pack.id}-rest.png`);
-      assertFramed(rest, `${pack.label} rest pose`);
+      if (pack.seed) assertSeed(rest, `${pack.label} seed frame`);
+      else assertFramed(rest, `${pack.label} rest pose`);
       for (const value of clips) {
         await clip.selectOption(value);
         assert.equal(await clip.inputValue(), value);
@@ -347,6 +372,57 @@ try {
             `Raptor jump frame ${frame}: the rider left the stage (${jumping.bounds})`,
           );
           if (frame === 0 || frame === end) assertFramed(jumping, `Raptor jump frame ${frame}`);
+        }
+        await clip.selectOption(pack.opens);
+        await settle();
+      }
+      if (pack.id === "vine") {
+        // `Grow` extends the stem along its path, from a collapsed seed to the
+        // settled shape. The open camera frames the rest geometry and the chain
+        // bones along the whole path, so the grown tip reaches the top row of
+        // the stage late in the clip while the rest of the stem stays inside.
+        // Both halves are asserted: under the open camera the grown stem must
+        // fill the stage without leaving it on the sides or the ground, and the
+        // editor's own **Fit** must frame it completely, then frame every
+        // sample of the looped sway clip.
+        await clip.selectOption("grow");
+        await settle();
+        const end = Number(await ruler.getAttribute("aria-valuemax"));
+        assert(end > 24, `the grow clip spans ${end} frames`);
+        await seek(end);
+        const grown = await stageSubject(page, canvas, `${dir}/vine-grow-${end}.png`);
+        const [left, right, , bottom] = grown.bounds;
+        assert.ok(
+          grown.count > grown.area * 0.01,
+          `Vine grown shape: ${grown.count} visible pixels of ${grown.area}`
+        );
+        assert.ok(
+          grown.count > rest.count * 20,
+          `Vine grew from ${rest.count} to ${grown.count} pixels`
+        );
+        assert.ok(
+          left > 1 && right < grown.width - 2 && bottom < grown.height - 2,
+          `Vine grown shape left the stage (${grown.bounds})`
+        );
+        const fit = button("Fit");
+        await fit.click();
+        await settle();
+        assertFramed(
+          await stageSubject(page, canvas, `${dir}/vine-grow-${end}-fit.png`),
+          "Vine grown shape after Fit"
+        );
+        await clip.selectOption("sway");
+        await settle();
+        const swayEnd = Number(await ruler.getAttribute("aria-valuemax"));
+        assert(swayEnd > 24, `the sway clip spans ${swayEnd} frames`);
+        for (const frame of [0, Math.round(swayEnd / 2), swayEnd]) {
+          await seek(frame);
+          await fit.click();
+          await settle();
+          assertFramed(
+            await stageSubject(page, canvas, `${dir}/vine-sway-${frame}.png`),
+            `Vine sway frame ${frame}`
+          );
         }
         await clip.selectOption(pack.opens);
         await settle();
