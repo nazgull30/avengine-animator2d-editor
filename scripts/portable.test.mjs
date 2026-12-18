@@ -35,6 +35,9 @@ import { main as packMain, parseArgs } from "./pack-editor.mjs";
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const TMP_ROOT = process.env.TMPDIR || os.tmpdir();
 
+/** Example packs that ship upstream terms, as the notices link to them. */
+const LICENSED_PACKS = ["mix-and-match", "owl", "raptor", "spineboy", "stretchyman", "tank", "vine"];
+
 async function tempDir(prefix) {
   return mkdtemp(path.join(TMP_ROOT, prefix));
 }
@@ -58,6 +61,17 @@ async function makeFixture(prefix = "portable-fixture-") {
     await cp(path.join(REPO_ROOT, "animator/crates/wasm/pkg", name), path.join(root, "animator/crates/wasm/pkg", name));
   }
   await cp(path.join(REPO_ROOT, "THIRD_PARTY_NOTICES.md"), path.join(root, "THIRD_PARTY_NOTICES.md"));
+  for (const pack of LICENSED_PACKS) {
+    await mkdir(path.join(root, "examples", pack), { recursive: true });
+    await cp(
+      path.join(REPO_ROOT, "examples", pack, "license.txt"),
+      path.join(root, "examples", pack, "license.txt"),
+    );
+  }
+  // One unlicensed pack with a project file proves nothing else under examples travels.
+  await mkdir(path.join(root, "examples/orbit/textures"), { recursive: true });
+  await writeFile(path.join(root, "examples/orbit/animator.ron"), "(fixture)\n");
+  await writeFile(path.join(root, "examples/orbit/textures/fixture.png"), Buffer.from([0x89, 0x50, 0x4e, 0x47]));
   await cp(path.join(REPO_ROOT, "package.json"), path.join(root, "package.json"));
   await writeFile(path.join(root, "animator/editor/dist/index.html"), "<!doctype html><title>animator</title>");
   await writeFile(path.join(root, "animator/editor/dist/assets/index-abc123.js"), "console.log('bundle');\n");
@@ -476,6 +490,38 @@ test("pack CLI argument handling", () => {
   assert.equal(parsed.output, "/abs/out.zip");
   assert.equal(parsed.root, "/tmp/root");
   assert.equal(parsed.force, true);
+});
+
+test("ships every licensed pack's exact terms and no other example file", async () => {
+  const root = await makeFixture();
+  try {
+    const expected = LICENSED_PACKS.map((pack) => `examples/${pack}/license.txt`);
+    const { files } = await collectPortable({ root });
+    const examplePaths = files.filter((file) => file.path.startsWith("examples/")).map((file) => file.path);
+    assert.deepEqual(examplePaths, expected, "the portable set does not carry exactly one license.txt per licensed pack");
+    for (const file of files.filter((entry) => entry.path.startsWith("examples/"))) {
+      assert.deepEqual(file.data, await readFile(path.join(REPO_ROOT, file.path)), `${file.path} was rewritten`);
+    }
+
+    const { buffer, manifest } = await buildPortableArchive({ root });
+    const entries = readZip(buffer).filter((entry) => entry.name.includes("/examples/"));
+    assert.deepEqual(
+      entries.map((entry) => entry.name),
+      expected.map((relative) => `${PORTABLE_FOLDER}/${relative}`),
+      "the archive is missing a licensed pack's terms",
+    );
+    for (const entry of entries) {
+      const relative = entry.name.slice(PORTABLE_FOLDER.length + 1);
+      assert.deepEqual(entry.data, await readFile(path.join(REPO_ROOT, relative)), `${entry.name} was rewritten`);
+    }
+    assert.deepEqual(
+      manifest.files.filter((file) => file.path.startsWith("examples/")).map((file) => file.path),
+      expected,
+      "the manifest omits a licensed pack's terms",
+    );
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
 });
 
 test(
