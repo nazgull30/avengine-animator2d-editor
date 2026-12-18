@@ -171,6 +171,14 @@ export type BrowserMcpBridgeOptions = {
    */
   onPreview?: (request: BridgePreviewRequest) => Promise<string>;
   /**
+   * Optional clean screenshot producer for `animator_screenshot`, used when the
+   * caller selected the Rust renderer. It returns the same envelope the canvas
+   * tool returns, or null to keep the canvas stage route.
+   */
+  onScreenshot?: (
+    session: AnimatorSession,
+  ) => Promise<BridgeToolResult | null>;
+  /**
    * Optional bridge-only video exporter for `animator_export_video`. Omitting it
    * makes that tool fail without touching the document or the encoder stack.
    */
@@ -521,6 +529,7 @@ type ToolEnvironment = {
   onChange?: (event: BridgeChangeEvent) => void;
   guardOpen?: (request: BridgeOpenRequest) => boolean | Promise<boolean>;
   onPreview?: (request: BridgePreviewRequest) => Promise<string>;
+  onScreenshot?: BrowserMcpBridgeOptions["onScreenshot"];
   video: VideoJobTable | null;
 };
 
@@ -1766,6 +1775,7 @@ export class BrowserMcpBridgeClient {
       onChange: options.onChange,
       guardOpen: options.guardOpen,
       onPreview: options.onPreview,
+      onScreenshot: options.onScreenshot,
       onView: options.onView,
       getSelectedClip: options.getSelectedClip,
       video: options.onVideoExport
@@ -1981,9 +1991,14 @@ export class BrowserMcpBridgeClient {
     } else if (name === "animator_screenshot") {
       try {
         const session = this.env.getSession();
-        result = session
-          ? toolScreenshot(session, args)
-          : successText(failure(0, "not_loaded", "no active animator session"));
+        // A clean capture renders no stage overlay, so it answers only when no
+        // overlay is in scope; otherwise the canvas route stays authoritative.
+        const clean = session ? await this.env.onScreenshot?.(session) : null;
+        result =
+          clean ??
+          (session
+            ? toolScreenshot(session, args)
+            : successText(failure(0, "not_loaded", "no active animator session")));
       } catch (error) {
         result = successText(failureFromError(error, 0));
       }
