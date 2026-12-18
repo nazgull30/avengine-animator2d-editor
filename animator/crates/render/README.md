@@ -75,6 +75,25 @@ ratio in one place:
 
 The module uses `f64` and pulls no `wgpu` type, with or without the feature.
 
+### Camera verification
+
+The camera checks ran on 2026-12-18 (Asia/Krasnoyarsk) with
+`CARGO_TARGET_DIR=$PWD/runs/target`, `CARGO_BUILD_JOBS=2`,
+`CARGO_INCREMENTAL=0` and `CARGO_PROFILE_TEST_DEBUG=0`:
+
+| Command | Result |
+| --- | --- |
+| `cargo test --locked -p avengine-animator-render` | 39 passed in 8 suites |
+| `cargo test --offline -p avengine-animator-render --features wgpu` | 50 passed in 8 suites |
+| `cargo test --locked` (workspace) | 1245 passed in 142 suites |
+| `cargo build --offline --manifest-path consumers/native-drawlist/Cargo.toml` | builds |
+
+The camera is not yet wired into `Frame::from_document`: a host still passes
+its `Presentation` to the builder and uses the camera for input, overlays and
+custom draw lists until that integration has its own test. Mirroring cannot be
+expressed through `Presentation`, so a mirrored frame needs the
+`world_to_viewport` matrix. No pixel or GPU result is claimed for the camera.
+
 ### Rejected frames
 
 `BuildError` stops the build instead of publishing geometry a host cannot draw
