@@ -38,6 +38,8 @@ import {
   STANDALONE_ONLY_TOOL_NAMES,
   STANDALONE_TOOL_NAMES,
   TARGET_TOOL_NAMES,
+  RIG_TOOL_NAMES,
+  MESH_TOOL_NAMES,
 } from '../protocol.mjs';
 import { composeTargets, tools as advertisedTools } from '../server.mjs';
 import { TARGET_TOOL_DEFINITIONS } from '../targets.mjs';
@@ -381,6 +383,8 @@ test('tools.json carries the additive definitions after the legacy nine', () => 
     'animator_assets',
     'animator_atlas',
     'animator_psd',
+    ...RIG_TOOL_NAMES,
+    ...MESH_TOOL_NAMES,
   ]);
   assert.deepEqual([...LEGACY_TOOL_NAMES], [...STANDALONE_TOOL_NAMES]);
   // The checkpoint tool sits between the additive targets and the asset
@@ -489,6 +493,8 @@ test('the real stdio process advertises and runs the additive tools', async () =
       'animator_assets',
       'animator_atlas',
       'animator_psd',
+      ...RIG_TOOL_NAMES,
+      ...MESH_TOOL_NAMES,
     ],
   );
 

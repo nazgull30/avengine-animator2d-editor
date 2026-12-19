@@ -21,6 +21,8 @@
 // at `max_depth`, and `change_count` keeps counting what was seen. `truncated`
 // reports that a bound was hit.
 
+import type { AnimDocument } from "./types";
+
 /** Diff bounds applied when a caller does not override them. */
 export const PREVIEW_LIMITS = Object.freeze({
   max_changes: 32,
@@ -1222,6 +1224,114 @@ export function previewCommand(request: PreviewRequest): PreviewEnvelope {
       clips: summary.clips,
       changes: diff.changes,
     };
+  } finally {
+    shadow.free();
+  }
+}
+
+/**
+ * Read the document a first command produces without writing the session.
+ *
+ * `plan` sees exactly the document the batch would commit, because the
+ * command runs on a store loaded from the live snapshot; its answer completes
+ * the transaction. A refusal from the store or from `plan` writes nothing, so a
+ * conversion that cannot be weighted never leaves half of itself behind.
+ */
+export type StagedPlan =
+  | { ok: true; commands: unknown[] }
+  | {
+      ok: false;
+      error: { code: string; message: string; [key: string]: unknown };
+    };
+
+export type StagedRequest = {
+  /** Creates one throwaway store; only a staged plan ever uses it. */
+  create: () => PreviewBackend;
+  /** The live store. It is read, never written. */
+  live: PreviewBackend;
+  base_revision: number;
+  command: unknown;
+  plan: (document: AnimDocument) => unknown[] | { error: string };
+};
+
+export function planStagedCommands(request: StagedRequest): StagedPlan {
+  const revision = request.live.revision();
+  if (request.base_revision !== revision) {
+    return {
+      ok: false,
+      error: {
+        code: "stale_revision",
+        message: `base_revision ${request.base_revision} does not match current revision ${revision}`,
+        expected: request.base_revision,
+        actual: revision,
+      },
+    };
+  }
+  const liveSnapshot = parseEnvelope(request.live.snapshot_json());
+  if (liveSnapshot === null || liveSnapshot.ok !== true)
+    return {
+      ok: false,
+      error: {
+        code: "invalid_document",
+        message: "the live document could not be copied for staging",
+      },
+    };
+  let shadow: PreviewBackend;
+  try {
+    shadow = request.create();
+  } catch {
+    return {
+      ok: false,
+      error: {
+        code: "invalid_document",
+        message: "the live document could not be copied for staging",
+      },
+    };
+  }
+  try {
+    const loaded = parseEnvelope(shadow.load_json(JSON.stringify(liveSnapshot.document)));
+    if (loaded === null || loaded.ok !== true)
+      return {
+        ok: false,
+        error: {
+          code: "invalid_document",
+          message: "the live document could not be copied for staging",
+        },
+      };
+    const shadowRevision = Math.trunc(shadow.revision());
+    const applied = parseEnvelope(
+      shadow.apply_command_json(
+        JSON.stringify({ base_revision: shadowRevision, command: request.command }),
+      ),
+    );
+    if (applied === null)
+      return {
+        ok: false,
+        error: { code: "parse_error", message: "the proposed command was refused" },
+      };
+    if (applied.ok !== true)
+      return {
+        ok: false,
+        error: isPlainObject(applied.error)
+          ? (applied.error as { code: string; message: string })
+          : { code: "parse_error", message: "the proposed command was refused" },
+      };
+    const staged = parseEnvelope(shadow.snapshot_json());
+    if (staged === null || staged.ok !== true)
+      return {
+        ok: false,
+        error: {
+          code: "invalid_document",
+          message: "the staged document could not be read",
+        },
+      };
+    const planned = request.plan(staged.document as AnimDocument);
+    if (!Array.isArray(planned))
+      return {
+        ok: false,
+        error: { code: "plan_refused", message: planned.error },
+      };
+    return { ok: true, commands: [request.command, ...planned] };
   } finally {
     shadow.free();
   }

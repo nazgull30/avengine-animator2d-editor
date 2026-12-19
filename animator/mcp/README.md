@@ -100,13 +100,13 @@ lockfile, must be pure JavaScript with no native addon, and is shipped from
 
 ## Tools
 
-`tools/list` advertises all twenty-four definitions, every one
+`tools/list` advertises all twenty-five definitions, every one
 of them served by the standalone store: the nine original document tools,
 `animator_select` and `animator_patch`, `animator_checkpoint`,
 `animator_reach`, `animator_variants`, `animator_native_preview`,
 `animator_motion_library`, `animator_motion`, `animator_storyboard`,
 `animator_compare`, `animator_project`, `animator_assets`,
-`animator_atlas`, `animator_psd` and `animator_rig`.
+`animator_atlas`, `animator_psd`, `animator_rig` and `animator_mesh`.
 The nine
 original tools keep their names, arguments, results and error codes; the
 additions need no protocol revision change and no mode switch. The one additive
@@ -2712,6 +2712,81 @@ WebAssembly package is rebuilt through
 [`../crates/wasm/build.sh`](../crates/wasm/build.sh), which is the only step
 needed to serve new document variants from the standalone MCP process, since
 the adapter already forwards whole command JSON to the document store.
+
+
+## Mesh weight workflow
+
+`animator_mesh` is the concise authoring surface over the same six weight
+commands. It addresses one selected part by `slot` and `attachment`, requires
+`base_revision` on every call, and resolves every vertex index and bone id
+from the private document instead of asking the caller to enumerate a mesh.
+Each workflow is at most one command batch, so it commits one revision and one
+undo step; a refusal writes nothing and leaves the history untouched.
+
+| `operation` | extra fields | result |
+| --- | --- | --- |
+| `rigid` | `bone` | one weight of 1 on `bone` for every mesh vertex; a persistently locked cell keeps its stored share, so `bone` receives only the budget the locks leave over and a vertex already filled by them keeps its state; a locked cell on `bone` that stores a different value is refused atomically; an image attachment is already rigid on its slot bone and is returned unchanged with `changed: false` |
+| `contour` | `alpha`, optional `chain` | converts an image part to a textured contour mesh; with `chain` it also spreads automatic weights over the new vertices in the same revision |
+| `paint` | `vertices`, `bone_influences` | replaces those vertices with hand-authored rows; a conflicting persistent lock is refused atomically |
+| `correct` | optional `mode` (`smooth` or `prune`, default `smooth`), `vertices`, `iterations`, `strength`, `prune_threshold`, `threshold` | smooths or prunes the selection and normalizes it in the same batch |
+| `normalize` | optional `vertices` | normalizes the selection with persistent locks pinned |
+| `locks` | `locks` (default `[]`) | replaces the persistent `{ bone, vertices }` set; an empty list unlocks the mesh |
+
+A mesh with no bone influences is the rigid baseline: it follows its slot
+bone, exactly like an image sprite. `rigid` on an image therefore writes
+nothing and keeps the sprite, while `contour` without `chain` converts the
+image but leaves the new mesh unweighted. Only `contour` with `chain` (or a
+later `rigid`, `paint` or `correct`) commits weights.
+
+`rigid` on a mesh is lock-aware and matches the editor panel's rigid bind
+exactly. Per vertex it sums the stored weight of every persistently locked
+cell whose bone is not `bone`, gives `bone` the remaining budget
+`max(0, 1 - locked_sum)` and writes `0` to every other unlocked cell. Locked
+cells keep their exact stored bits, so a vertex whose locked shares already
+reach 1 sends `bone` a `0` instead of an impossible sum, and a partially
+locked vertex is renormalized around the lock rather than refused. A locked
+cell on `bone` itself is authoritative too: it is accepted only when the
+document already stores that budget there, and any other value refuses the
+whole batch with `invalid_argument` before the store writes, because the
+alternative is silently rewriting a lock. The batch sends one row for every
+current influence in document order plus `bone` when the mesh does not name
+it yet, so a successful bind is exactly the state the editor computes and
+still one revision and one undo step.
+
+The contour conversion produces its vertex count only after the store traces
+the mask, so a chain-weighted `contour` first runs that one command on a
+scratch store loaded from the live snapshot. The recorded count then builds
+the conversion and the automatic weights as one batch for the live store; the
+live document, revision and history are only read until that single commit.
+`alpha` is the same row-major `{ width, height, threshold?, grid_step?,
+coverage }` mask `animator_apply` advertises, required when the selected part
+is an image and refused on an existing mesh. `chain` is bounded to 32 bones.
+
+Persistent locks are the store's: `paint` refuses a conflicting cell with
+`invalid_argument`, and `correct` and `normalize` keep every locked cell
+bit-exact. `vertices` is optional on `correct` and `normalize` and defaults to
+every vertex; `paint` requires at least one. A `linked_mesh` is refused with
+`invalid_argument` naming its concrete source, because geometry and weights
+live on the source. An unknown part is `unknown_id` and a stale revision is
+`stale_revision` with `expected` and `actual`.
+
+A successful reply is bounded and does not repeat the weight payload:
+`{ ok, revision, operation, changed, slot, attachment, kind, vertex_count,
+triangle_count, bones, locked_cells }`. `bones` lists the influence rows in
+document order, and `locked_cells` counts the persistent locked cells.
+
+```json
+{"operation": "contour", "base_revision": 2, "slot": "body_slot", "attachment": "probe.body", "alpha": {"width": 4, "height": 4, "threshold": 0.5, "coverage": [0, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 1, 0]}, "chain": ["torso", "chest"]}
+-> {"ok": true, "revision": 3, "operation": "contour", "changed": true, "slot": "body_slot", "attachment": "probe.body", "kind": "mesh", "vertex_count": 21, "triangle_count": 24, "bones": ["torso", "chest"], "locked_cells": 0}
+```
+
+[`tests/standalone-mesh-workflow.mjs`](tests/standalone-mesh-workflow.mjs)
+drives the tool over the real stdio server on auto-rig output: the image
+sprite stays rigid, one contour call converts and weights, one undo restores
+the sprite, a contour without a chain followed by `rigid` still gives one
+rigid row, a bind over locked shares keeps them and refuses a locked target
+without a write, locks survive and protect a paint, a correction stays
+normalized, and stale or malformed requests write nothing.
 
 
 ## Bounded clip pages and the authorized layer scope

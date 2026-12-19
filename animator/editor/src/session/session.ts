@@ -57,9 +57,11 @@ import {
   type InitInput,
 } from "./runtime";
 import {
+  planStagedCommands,
   previewCommand,
   previewVariants,
   type PreviewEnvelope,
+  type StagedPlan,
   type VariantPreviewEnvelope,
   type VariantRequest,
 } from "./preview";
@@ -872,6 +874,30 @@ export class AnimatorSession {
   /** Apply several commands as one atomic revision; failures roll back all. */
   batch(baseRevision: number, commands: Command[]): number {
     return this.apply(baseRevision, { type: "batch", commands });
+  }
+
+  /**
+   * Plan a conversion and its weighting as one atomic revision.
+   *
+   * `first` runs on a throwaway store loaded from this session's snapshot, so
+   * `plan` reads exactly the document the batch would commit while this
+   * session's document, revision and both history stacks stay untouched. The
+   * caller applies the returned commands with `batch`, which is one history
+   * step; a refusal from the store or from `plan` writes nothing at all.
+   */
+  stagePlan(
+    baseRevision: number,
+    first: Command,
+    plan: (document: AnimDocument) => Command[] | { error: string },
+  ): StagedPlan {
+    const staged = planStagedCommands({
+      create: createBackendAnimator,
+      live: this.alive(),
+      base_revision: baseRevision,
+      command: first,
+      plan,
+    });
+    return staged;
   }
 
   /**
