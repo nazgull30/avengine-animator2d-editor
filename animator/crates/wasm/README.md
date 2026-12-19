@@ -144,7 +144,8 @@ Every call below returns a JSON string; `JSON.parse` it. On success:
 | `evaluation_order_json()` | `{ ok: true, revision, order }` with the dependency-ordered `driver_prepass` and the document-ordered `constraint_stack`; read-only, `code: "sample_error"` for a duplicate driver writer or cycle |
 | `rotation_limits_json(request)` | `{ ok: true, revision, node, clip?, time_s?, rotation_rad?, limits }` for one node's authored `rotation_limit` entries; read-only, `invalid_argument` when only one of `clip`/`time_s` is supplied |
 | `symmetry_json(request)` | `{ ok: true, revision, pairs, total_pairs, truncated, target?, resolution? }` for explicit symmetric pairs and optional deterministic counterpart resolution; read-only |
-| `rig_summary_json(request)` | `{ ok: true, revision, roles, total_roles, symmetric_pairs, total_symmetric_pairs, chains, total_chains, unknown, total_unknown, truncated }` for the bounded deterministic rig summary; read-only |
+| `rig_summary_json(request)` | `{ ok: true, revision, roles, total_roles, symmetric_pairs, total_symmetric_pairs, chains, total_chains, secondary_chains, total_secondary_chains, contact_chains, total_contact_chains, role_hints, total_role_hints, ambiguous_role_hints, total_ambiguous_role_hints, unknown, total_unknown, truncated }` for the bounded deterministic rig summary; read-only |
+| `contact_windows_json(request)` | `{ ok: true, revision, clip, duration_s, sample_count, max_slide_units, windows, total_windows, unsupported, total_unsupported, truncated }` for bounded explicit `foot_lock` and inferred stationary contact-point windows in clip seconds; read-only, `unknown_id` for an unknown clip and `invalid_argument` for out-of-range `sample_count`, `max_slide_units` or `limit` |
 | `contact_points_json(request)` | `{ ok: true, revision, clip?, time_s?, points }` resolving every authored contact and support point to document-space `world` positions; read-only, `invalid_argument` when only one of `clip`/`time_s` is supplied |
 | `balance_json(request)` | `{ ok: true, revision, clip?, pose?, skin, time_s, report }` evaluating the shared runtime balance report on that sampled pose; read-only, `balance_error` carries the runtime error `kind` and message |
 | `apply_command_json(request)` | `{ ok: true, revision }` |
@@ -201,9 +202,27 @@ Every call below returns a JSON string; `JSON.parse` it. On success:
   each list bounded by `limit` with its complete total and one shared
   `truncated` flag: `roles` as `{ role, target }` assignments sorted by role
   label then `ObjectRef`, `symmetric_pairs` in document order, maximal
-  root-to-leaf `chains` in depth-first skeleton sibling order and `unknown`
-  skeleton nodes without an annotation role in skeleton array order. It never
-  mutates the document, revision or history.
+  root-to-leaf `chains` in depth-first skeleton sibling order, the
+  `secondary_chains` whose nodes carry no authored contact or support point,
+  one `contact_chains` entry per authored point with its structural
+  root-to-node chain, `role_hints` as `{ node, role, side, rank, basis, confidence }` for
+  skeleton nodes without an annotation role, `ambiguous_role_hints` as
+  `{ node, candidates, basis }` for a node whose id or name fits two roles, and
+  `unknown` skeleton nodes without an annotation role in skeleton array order.
+  A hint never replaces an authored annotation role, and an ambiguous node is
+  reported instead of being resolved by table order. It never mutates the
+  document, revision or history.
+- `contact_windows_json` takes `{ clip, sample_count?, max_slide_units?,
+  limit? }` and reports bounded temporal contact windows in clip seconds.
+  `explicit` windows mirror authored `foot_lock` intervals inside the clip and
+  carry the authored contact point ids on that node; `inferred` windows are
+  maximal runs of at least two uniform samples where an authored contact or
+  support point stays within `max_slide_units` of its run anchor, resolved
+  through the same `sample_skeleton` and `contact_points_in` path as
+  `contact_points`. An entry without evidence lands in `unsupported` with
+  `reason` `out_of_clip_range` or `no_evidence`, so no interval is fabricated,
+  and each list keeps its complete total under one shared `truncated` flag.
+  Read-only.
 - `contact_points_json` takes `{ clip?, time_s? }` and returns every point in
   `document.contact_points` order as `{ id, node, kind, local, world }`.
   `world` is `node.world * local` from the shared authored sampler (before the
