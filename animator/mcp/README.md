@@ -443,6 +443,36 @@ Stable error codes match the document store: `stale_revision`,
   accept `thresholds.min_area_ratio` and `thresholds.min_area_units2` and
   reject `contact_windows` and `joint_limits`, which are motion-only.
 
+  `target: "pose"` runs the shared runtime `diagnose_pose_defects` over a
+  serialized `PoseDiagnosticRequest` through the WebAssembly adapter's
+  `pose_diagnostics_json`, so the MCP surface derives no geometry of its own.
+  `mode: "summary"` returns complete per-kind counts (`gap_count`,
+  `detached_part_count`, `clipping_count`, `inverted_triangle_count`,
+  `unstable_weights_count`), `finding_count`, `findings_truncated` and the
+  runtime `healthy` verdict; `mode: "full"` returns the complete bounded
+  runtime report; `mode: "issues"` returns one bounded page of its ordered
+  findings. Each page entry names a stable `detail` index
+  (`report.findings[N]`), the finding's stable `id` and sample `time_s`, its
+  `kind`, `slot`/`attachment`, and the affected `vertices`, `islands`,
+  `triangles` or `triangle` index with the measured `value`, crossed
+  `threshold` and `unit` — exactly the addresses an existing `animator_mesh`
+  `paint`/`correct` or `animator_apply` weight command needs, so a reviewer
+  corrects one reported location instead of re-deriving it. `limit` is 1 to
+  64 (default 16) and the page is a prefix of the runtime's fixed
+  time/kind/geometry order. Pose diagnostics accept the five
+  `PoseDiagnosticThresholds` members (`max_gap_units`,
+  `max_detachment_growth_units`, `min_overlap_area_units2`,
+  `max_stretch_ratio`, `max_weight_gradient`) and reject `contact_windows`,
+  `joint_limits` and `report`. Runtime failures use
+  `error.code = "pose_error"` with the runtime `kind` and fields
+  (`unknown_clip`, `unknown_skin`, `unknown_pose`, `invalid_duration`,
+  `invalid_sample_count`, `invalid_threshold`, `binding`, `sampling`). The
+  reported times are ordinary clip times, so `animator_storyboard { times_s }`
+  or `animator_native_preview` plans the existing contact sheet for the bend,
+  twist and extreme clips instead of a second sheet format; reads never mutate
+  the document, revision, weight locks or undo history.
+
+
   [`tests/fixtures/mesh-defects/`](tests/fixtures/mesh-defects/) is the weighted
   regression fixture for these two diagnostics and for the shape of mesh
   workflow output. One RON document isolates a bend, a twist, an extreme pose,
@@ -451,6 +481,13 @@ Stable error codes match the document store: `stale_revision`,
   ids. Its [README](tests/fixtures/mesh-defects/README.md) records the measured
   baselines and the gaps the existing checks cannot report;
   `tests/standalone-mesh-defects.mjs` runs them over the committed package.
+  `tests/standalone-pose-diagnostics.mjs` drives the pose target over the real
+  stdio server on the same fixture: the stable ids and sample times for the
+  gap, detached, clipped, folded and unstable-weight cases, the healthy
+  controls, bounded pages and complete counts, relaxed thresholds, explicit
+  refusals that write nothing, persistent locks that keep a hard split through
+  a correction, two undos that return the baseline report, and finding times
+  that plan the existing contact sheet for the bend, twist and extreme clips.
 
   `mode: "report"` aggregates every check into one ordered, bounded report
   instead of a summary or the raw report. The sampling members are unchanged, so
