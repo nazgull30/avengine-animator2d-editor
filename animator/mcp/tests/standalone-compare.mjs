@@ -147,7 +147,7 @@ function stubOwner({ timelines = [], revision = 7 } = {}) {
           isError: false,
         };
       }
-      if (name === "animator_native_preview" || name === "animator_preview") {
+      if (name === "animator_native_preview") {
         const color = name === "animator_native_preview" ? [10, 20, 30] : [40, 50, 60];
         const width = args.columns * args.cell_width;
         const height = Math.ceil(args.times_s.length / args.columns) * args.cell_height;

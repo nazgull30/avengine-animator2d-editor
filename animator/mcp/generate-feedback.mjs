@@ -1,8 +1,7 @@
 // Structured feedback for `animator_generate` walk cycles.
 //
 // This module is the single rule shared by the two MCP surfaces: the Node
-// standalone tool layer (`standalone.mjs`) and the browser bridge
-// (`editor/src/bridge/client.ts`). It reads only plain JSON values, so a
+// standalone tool layer (`standalone.mjs`). It reads only plain JSON values, so a
 // document snapshot, a generated clip and the tool request are all it needs.
 // Nothing here mutates an input, resolves a pose or re-implements the sampler.
 //

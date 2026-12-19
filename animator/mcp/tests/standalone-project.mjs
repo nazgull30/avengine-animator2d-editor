@@ -21,9 +21,9 @@
 //   7. an external edit is refused, and `context` reports `changed_on_disk`;
 //   8. a failed write leaves the previous file intact and no temporary file
 //      behind;
-//   9. strict scoped editing refuses a save, and bridge mode composes nothing;
+//   9. strict scoped editing refuses a save, and composition stays standalone;
 //  10. the real stdio server advertises the tool in standalone mode only and
-//      answers a `context` call without any browser or bridge peer.
+//      answers a `context` call without any browser or launcher peer.
 //
 // Run with: node --test animator/mcp/tests/standalone-project.mjs
 
@@ -447,7 +447,7 @@ describe("animator_project", () => {
     assert.equal(await fileOf(join(root, "nested/strict.ron")), null);
   });
 
-  test("bridge mode composes nothing and never advertises the tool", async () => {
+  test("composition stays standalone and never advertises a retired tool", async () => {
     const store = await createStandalone();
     stores.push(store);
     const names = advertised.map((tool) => tool.name);

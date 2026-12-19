@@ -53,7 +53,7 @@ async function stateOf(tools) {
 /// Drive newline-delimited JSON-RPC requests through the real framing loop.
 async function runProtocol(tools, lines) {
   const output = [];
-  const session = createSession({ tools: TOOLS, call: (name, args) => tools.call(name, args), bridge: false });
+  const session = createSession({ tools: TOOLS, call: (name, args) => tools.call(name, args) });
   async function* input() {
     for (const line of lines) yield Buffer.from(`${line}\n`, "utf8");
   }

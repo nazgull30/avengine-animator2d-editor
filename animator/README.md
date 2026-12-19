@@ -71,19 +71,16 @@ npm run animator -- --port 4310      # fixed loopback port
 ```
 
 The launcher prints the URL (`http://127.0.0.1:<port>/`, ephemeral port by
-default), the matching agent command and stops on Ctrl+C or a fatal error,
-closing the HTTP server and the MCP bridge child process. It serves the built
-`animator/editor/dist` tree only and injects
+default) and stops on Ctrl+C or a fatal error, closing the HTTP server. It only
+serves the built `animator/editor/dist` tree and injects
 `<meta name="avengine-animator-launcher" content="1">` into `index.html` in
 memory, so a statically hosted or hand-served build keeps working unchanged and
 simply looks like a manual session.
 
 Options: `--port <n>` (`0`, the default, picks an ephemeral loopback port),
-`--dist <dir>`, `--mcp-bin <path>`, `--no-open`, `--no-build`, `-h`/`--help`.
-Environment: `AVENGINE_ANIMATOR_DIST_DIR`, `AVENGINE_ANIMATOR_MCP_BIN`,
-`AVENGINE_ANIMATOR_BROWSER` and `AVENGINE_ANIMATOR_NO_OPEN=1`. `--mcp-bin` and
-`AVENGINE_ANIMATOR_MCP_BIN` replace the bundled Node bridge with an external
-custom bridge binary.
+`--dist <dir>`, `--no-open`, `--no-build`, `-h`/`--help`. Environment:
+`AVENGINE_ANIMATOR_DIST_DIR`, `AVENGINE_ANIMATOR_BROWSER` and
+`AVENGINE_ANIMATOR_NO_OPEN=1`.
 
 Build behaviour. The launcher plans Node steps only and skips any artifact
 newer than its sources, so a second start rebuilds nothing: `npm ci` in
@@ -97,58 +94,25 @@ and the two ways to restore it — unpack a release ZIP over the repository root
 or rebuild it once with `bash animator/crates/wasm/build.sh
 animator/crates/wasm/pkg` in a checkout that has the Rust sources.
 
-Agent access. With the launcher running, a shell in the same checkout calls the
-animator MCP tools over a private local socket scoped to that checkout:
+Agent access. The agent server is the standalone stdio process, not a child
+of the launcher:
 
 ```sh
-npm run animator:call -- animator_inspect '{}'
-npm run animator:call -- animator_inspect '{"mode":"snapshot"}'
-# animator_open takes {"content": "<complete RON or JSON document>"}
-jq -Rs '{content: .}' < rig.ron >open.json
-npm run animator:call -- animator_open "$(cat open.json)"
-npm run animator:call -- animator_open - <open.json
+node animator/mcp/server.mjs        # or npm run mcp
 ```
 
-Tool arguments are always a JSON object, so a raw document file is not a valid
-argument; wrap it as `content` (or pass the JSON arguments on stdin with `-`).
-Exit codes are `0` for success, `1` for a tool-level failure and `2` for a usage
-or transport error, including `no animator bridge session is running` before a
-launcher tab has connected.
+It speaks JSON-RPC 2.0 over stdin/stdout, owns its own document and needs no
+browser. With `AVENGINE_ANIMATOR_MCP_PROJECT_ROOT` set to an absolute folder it
+also opens and saves project files, binds their textures and keeps a file-backed
+motion library; `AVENGINE_ANIMATOR_NATIVE_PREVIEW` and
+`AVENGINE_ANIMATOR_NATIVE_PREVIEW_ROOT` enable native preview PNGs. See the
+[MCP guide](mcp/README.md) and the
+[standalone handoff](../docs/bridge-retirement-audit.md).
 
-Video export. `animator_export_video` produces an encoded clip and is the only
-tool that cannot answer with text, so the CLI downloads it to a file instead:
-
-```sh
-# the Idle loop from orbit-motions.json, twice, as a small GIF
-npm run animator:call -- animator_export_video '{
-  "clip": "idle", "skin": "orbit", "format": "gif", "preset": "compact",
-  "background": "#101418", "repeats": 2, "maxBytes": 300000
-}' --out out/idle.gif
-```
-
-Every option is explicit (`clip` and `skin` accept `null` for all clips and the
-default skin; `format` is `mp4`, `webm`, `gif` or `webp`; `preset` is `compact`,
-`standard` or `high`; `background` is `#RRGGBB`, or `transparent` for `webm`,
-`gif` and `webp`; `repeats` is an integer 1..10; `maxBytes` is an optional cap up to 64
-MiB). `--out` is required and an existing file is refused unless you add
-`--force`. The bytes never reach stdout: the command polls the browser-side job,
-checks every reply's export id, offset, chunk length and mime, writes the chunks
-to one temporary file, then reads that file back and verifies its stat size and
-sha256 against the advertised values. It prints one receipt
-`{ok, path, bytes, sha256, mime, format, preset}`, appears by an atomic
-same-directory link (or a rename under `--force`), and leaves an older output
-untouched when the transfer or the checksum fails; the temp file is removed only
-when this run created it. Chunks stay at 384 KiB raw, well under the unchanged
-1 MiB IPC frame and the 8 MiB bridge frame. Exit code `1` means the export
-itself failed (encoder, protocol, checksum or timeout); `2` means usage, a
-missing or existing destination, or a transport problem. The
-`animator/launcher/export.test.mjs` suite covers the protocol against a fake
-launcher and needs no browser or Cargo binary. It also exports a transparent
-`webp` through the CLI: the receipt must report `image/webp` and the written
-bytes must match the advertised sha256, while a WebP reply that advertises a
-video mime is refused without creating the file.
-
-MP4 export is H.264 only, and the file is written so common players accept it:
+Video export. Encoded video stays an in-tab editor action: no MCP tool encodes
+or writes video. The browser exports MP4 (H.264 through WebCodecs), WebM (VP9,
+with VP8 alpha for transparency), GIF and animated WebP from the Video panel and
+writes the file through the normal browser download. MP4 export is H.264 only, and the file is written so common players accept it:
 the writer rebuilds the `avcC` sample description from the stream's own SPS/PPS
 and length-prefixes every sample, so an encoder that returns Annex-B start codes
 or no decoder description at all still produces an `avc1` track that AVFoundation,
@@ -161,28 +125,16 @@ in `tests/video-mp4.mjs` selects a full Chromium for the native check). Use
 transparency is needed; AV1-in-MP4 is deliberately not offered because most
 desktop players cannot decode it.
 
-The browser tab owns automatic MCP connection through an exclusive
-`navigator.locks` `"avengine-animator-mcp"` request, so one tab owns
-auto-connect and a second tab stays manual. Session creation is a same-origin
-`POST /__animator/session` with credentials omitted and an
-`X-Animator-Session: 1` header, returning `{port, secret}` for a fresh stdio
-bridge process; the server enforces the exact `Host` and `Origin` plus that
-header, sends no CORS headers and no caching, and the secret never appears in a
-URL, storage or a log. A retry replaces the previous bridge and pending calls
-fail without replay; **Disconnect** in the editor stops retries until you
-connect again.
+The editor has no MCP connection panel and no browser transport: the document
+it edits is local to the tab, and an agent works on a project folder through the
+stdio server instead.
 
 Limits: loopback only (`127.0.0.1`), no remote or container access, no HTTPS,
 no multi-user session, and the launcher serves the production build rather than
 a dev server with hot reload. Use `npm run dev` in `animator/editor` for HMR.
-`npm run animator:test` runs the launcher's lightweight mocked tests (start,
-argument, planning and build ordering) and `npm run test:animator-launcher`
-runs the server suite, which starts the bundled Node MCP bridge by default; set
-`AVENGINE_ANIMATOR_MCP_BIN` to run it against an external custom bridge binary,
-or the four bridge-session checks are skipped. Neither suite builds anything,
-opens a browser or starts a real session; `node tests/managed.mjs` in
-`animator/editor` is the Chromium proof of the launcher path. The MCP server
-suites live in `animator/mcp/tests` and are listed in the
+`npm run test:launcher` runs the launcher's mocked build-plan and static-server
+suites; neither builds anything, opens a browser or starts a real session. The
+MCP server suites live in `animator/mcp/tests` and are listed in the
 [MCP guide](mcp/README.md#tests).
 
 ## First run
@@ -233,16 +185,16 @@ suites live in `animator/mcp/tests` and are listed in the
   `avengine-animator-wasm-render`. Opt-in browser WebGPU host over the draw list
   and its `wgpu` adapter, built as a separate package so a browser without
   WebGPU loads no GPU code.
-- [`mcp/`](mcp/README.md) — Node stdio MCP server (`server.mjs`) with a
-  standalone WebAssembly store and an optional loopback browser bridge, plus its
-  test suites and the twenty `tools/list` definitions.
+- [`mcp/`](mcp/README.md) — Node stdio MCP server (`server.mjs`) over a
+  standalone WebAssembly store, plus its test suites and the twenty-one
+  `tools/list` definitions.
 - [`crates/cli/`](crates/cli/README.md) — `avengine-animator-cli`. Standalone
   batch binary for validation, inspection, sampling, RON/JSON conversion and
   atomic command batches.
 - [`editor/`](editor/README.md) — desktop shell. It loads, validates and samples
   local projects through the WASM package, authors transforms, slots, skins and
   clips through revisioned commands, downloads RON/JSON, binds local images and
-  can connect to the local MCP bridge.
+  and stays independent of the standalone MCP server.
 
 ## Encoding and compatibility rules
 

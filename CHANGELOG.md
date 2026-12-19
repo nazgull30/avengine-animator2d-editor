@@ -5,6 +5,26 @@ project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) for
 the editor, the portable folder and the Rust workspace, which share one version
 number.
 
+## Unreleased
+
+### Changed
+
+- The editor bridge is retired. The editor no longer renders an MCP connection
+  panel or hosts a browser-side transport, the launcher no longer starts a
+  bridge child or exposes a session endpoint and private IPC socket, and the
+  `animator:call`/`export` CLI is gone. Agent access is the standalone stdio
+  server, which also serves the project, asset and motion-library tools over
+  host-configured roots.
+- Five bridge-only tools are removed: `animator_preview`,
+  `animator_export_video`, `animator_view`, `animator_library` and
+  `animator_screenshot`. Their standalone replacements and the remaining
+  limitations are recorded in `docs/bridge-retirement-audit.md`: native
+  preview covers document frames, project files cover assets, the file-backed
+  motion library covers snapshots, and live view, overlays, stage capture and
+  in-tab video export stay editor features.
+- `animator_assets` keeps one standalone project-file schema; ZIP transfer,
+  ghost references and chunked transfers answer `unsupported_operation`.
+
 ## [1.0.1] - 2026-12-19
 
 Third versioned release. Five defects in the studio workflow are corrected, and

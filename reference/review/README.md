@@ -110,15 +110,12 @@ comparison and names the changed nodes and the first time each one changed, so a
 proposal edit is read instead of searched for between frames. Two actions are
 available depending on what is under review:
 
-```sh
-# Two clips of one document at shared seconds, or at normalized phase when the
-# lengths differ.
-node animator/launcher/call.mjs animator_compare \
-  '{"project": "owl", "sides": [{"label": "before", "clip": "walk"}, {"label": "after", "clip": "walk_fixed"}]}'
+```json
+{"name": "animator_compare", "arguments": {"project": "owl", "sides": [{"label": "before", "clip": "walk"}, {"label": "after", "clip": "walk_fixed"}]}}
+```
 
-# Deterministic motion variants previewed without mutating the document.
-node animator/launcher/call.mjs animator_variants \
-  '{"request": {"clip": "wave", "skin": "orbit", "seed": 5, "count": 2, "key_interval_s": 0.5}}'
+```json
+{"name": "animator_variants", "arguments": {"request": {"clip": "wave", "skin": "orbit", "seed": 5, "count": 2, "key_interval_s": 0.5}}}
 ```
 
 The comparison is honest about propagation: a new key between existing keys
