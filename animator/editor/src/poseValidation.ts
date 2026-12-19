@@ -125,8 +125,12 @@ export const POSE_COPY = {
     ru: "заблокировано",
   },
   lockedHint: {
-    en: "This part is on a locked layer, so the time moves but the tools stay closed. Unlock the layer to correct it.",
-    ru: "Часть лежит на заблокированном слое: время меняется, но инструменты не открываются. Разблокируйте слой.",
+    en: "The layer is locked, so the time moves but the mesh weight tools stay closed.",
+    ru: "Слой заблокирован: время меняется, но инструменты весов закрыты.",
+  },
+  lockedNote: {
+    en: "Layer “{layer}” is locked: the time moves to this sample, the mesh weight tools stay closed. Unlock the layer to correct this part.",
+    ru: "Слой «{layer}» заблокирован: время переходит на этот сэмпл, инструменты весов закрыты. Разблокируйте слой, чтобы исправить эту часть.",
   },
   noFindings: {
     en: "No findings in these samples.",
@@ -155,6 +159,17 @@ export type PoseCopyKey = keyof typeof POSE_COPY;
 /** One localized sentence from the dialog's copy table. */
 export function poseText(key: PoseCopyKey, language: PoseLanguage) {
   return POSE_COPY[key][language];
+}
+
+/**
+ * The locked-layer explanation with the layer it names filled in.
+ *
+ * English and Russian both keep the layer id verbatim, because the id is what
+ * the layer list shows, and both name the part, the time change and the unlock
+ * step in the same order, so neither locale reads as a fragment.
+ */
+export function poseLockedNote(layer: string, language: PoseLanguage) {
+  return poseText("lockedNote", language).replace("{layer}", layer || "—");
 }
 
 const number = (value: unknown) => String(Number(Number(value).toPrecision(4)));

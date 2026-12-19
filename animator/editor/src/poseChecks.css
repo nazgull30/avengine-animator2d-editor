@@ -154,12 +154,16 @@
 }
 .poseSample { color: #9da6b6; font-weight: 500; margin-bottom: 3px; }
 .poseFindings ul { margin: 0; padding: 0; list-style: none; display: grid; gap: 3px; }
+.poseNote { overflow-wrap: anywhere; }
 .poseFinding {
   display: grid;
-  grid-template-columns: minmax(120px, 1.1fr) minmax(120px, 1.4fr) 92px auto;
+  /* The trailing badge keeps its own words, so the two text columns give way
+     and wrap instead of pushing the badge past the row's right edge. */
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.6fr) minmax(64px, 84px) max-content;
   align-items: center;
   gap: 8px;
   width: 100%;
+  min-width: 0;
   padding: 4px 8px;
   background: #181b22;
   border: 1px solid transparent;
@@ -168,15 +172,28 @@
   font-size: 12px;
 }
 .poseFinding:hover { border-color: var(--mint); }
-.poseKind { display: grid; }
+.poseKind { display: grid; min-width: 0; overflow-wrap: anywhere; }
 .poseKind small { font-size: 10px; }
+.poseWhere { min-width: 0; overflow-wrap: anywhere; }
 .poseWhen { font-size: 11px; }
-.poseValue { text-align: right; }
+.poseValue { min-width: 0; text-align: right; }
 .poseValue small { display: block; font-size: 10px; }
+/* The badge is a pill in the row's own grid, not the shared `em` divider the
+   transport uses, so it keeps a readable width and never paints past the row. */
 .poseLock {
+  justify-self: end;
+  width: auto;
+  height: auto;
+  margin: 0;
+  padding: 1px 6px;
+  background: none;
+  border: 1px solid #6d4231;
+  border-radius: 999px;
   color: #ffb18e;
   font-size: 10px;
   font-style: normal;
+  line-height: 14px;
   text-transform: uppercase;
   letter-spacing: .5px;
+  white-space: nowrap;
 }

@@ -36,6 +36,7 @@ import {
   poseRepresentativeTimes,
   poseRequest,
   poseText,
+  poseLockedNote,
   readPoseSampleCount,
   readPoseThresholds,
   type PoseLanguage,
@@ -85,7 +86,7 @@ export function PoseChecks(props: PoseChecksProps) {
   const language = useLanguage();
   const [report, show] = useState<PoseDiagnosticReport>();
   const [error, fail] = useState("");
-  const [note, setNote] = useState("");
+  const [note, setNote] = useState<{ text: string; layer: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [sheet, setSheet] = useState("");
   const [sheetError, setSheetError] = useState("");
@@ -94,7 +95,7 @@ export function PoseChecks(props: PoseChecksProps) {
 
   function analyze() {
     fail("");
-    setNote("");
+    setNote(null);
     setBusy(true);
     try {
       const data = new FormData(form.current!);
@@ -156,10 +157,13 @@ export function PoseChecks(props: PoseChecksProps) {
     const lock = posePartLock(doc, part.slot);
     if (lock.locked) {
       props.seek(finding.time_s);
-      setNote(`${text("lockedHint")} (${lock.layer})`);
+      setNote({
+        text: poseLockedNote(lock.layer, language),
+        layer: lock.layer,
+      });
       return;
     }
-    setNote("");
+    setNote(null);
     props.openPart(part, finding.time_s);
     // The stage, not the dialog, is where the correction happens, so the dialog
     // steps out of the way once the part is handed over.
@@ -208,7 +212,7 @@ export function PoseChecks(props: PoseChecksProps) {
               noValidate
               onChange={() => {
                 show(undefined);
-                setNote("");
+                setNote(null);
                 fail("");
               }}
               onSubmit={(event) => {
@@ -260,8 +264,13 @@ export function PoseChecks(props: PoseChecksProps) {
             <div className="poseResults">
               {error && <p role="alert">{error}</p>}
               {note && (
-                <p className="poseNote" role="status">
-                  {note}
+                <p
+                  className="poseNote"
+                  role="status"
+                  data-pose-note="locked"
+                  data-pose-note-layer={note.layer}
+                >
+                  {note.text}
                 </p>
               )}
               {!report && !error && <p role="status">{text("empty")}</p>}
@@ -388,7 +397,12 @@ export function PoseChecks(props: PoseChecksProps) {
                                       </small>
                                     </span>
                                     {lock.locked && (
-                                      <em className="poseLock">{text("locked")}</em>
+                                      <span
+                                        className="poseLock"
+                                        data-pose-lock={lock.layer}
+                                      >
+                                        {text("locked")}
+                                      </span>
                                     )}
                                   </button>
                                 </li>
