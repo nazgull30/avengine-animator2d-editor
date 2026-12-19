@@ -7,6 +7,7 @@ import type { ImageAssets } from "./imageAssets";
 import { ProjectMenu } from "./projectUi/ProjectMenu";
 import { ProjectLoading, type LoadingState } from "./projectUi/Loading";
 import { AtlasDialog } from "./projectUi/AtlasDialog";
+import { AtlasViewer } from "./projectUi/AtlasViewer";
 import {
   directoryPicker,
   downloadBlob,
@@ -156,6 +157,7 @@ export function ProjectFiles({
   }
   const [folder, setFolder] = useState(project.folder);
   const [atlasOpen, showAtlas] = useState(false);
+  const [viewerOpen, showViewer] = useState(false);
   const folderInput = useRef<HTMLInputElement>(null);
   const zipInput = useRef<HTMLInputElement>(null);
   const stamp = () => ({
@@ -500,6 +502,7 @@ export function ProjectFiles({
           saveFolder={(as) => void save(false, as)}
           exportZip={() => void save(true)}
           packAtlas={() => showAtlas(true)}
+          inspectAtlas={() => showViewer(true)}
         />
         <input
           hidden
@@ -575,6 +578,15 @@ export function ProjectFiles({
           textures={session.snapshot().document.textures ?? {}}
           filename={filename}
           close={() => showAtlas(false)}
+        />
+      )}
+      {viewerOpen && (
+        <AtlasViewer
+          images={registry}
+          textures={session.snapshot().document.textures ?? {}}
+          document={session.snapshot().document}
+          filename={filename}
+          close={() => showViewer(false)}
         />
       )}
       <Recovery

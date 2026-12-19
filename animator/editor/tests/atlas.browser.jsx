@@ -90,6 +90,9 @@ window.fixture = {
         packAtlas={() => {
           window.fixture.packed += 1;
         }}
+        inspectAtlas={() => {
+          window.fixture.inspected += 1;
+        }}
       />,
     );
   },

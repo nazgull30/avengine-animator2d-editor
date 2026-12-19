@@ -1,0 +1,250 @@
+/* Texture atlas viewer. A modal that reads the project instead of writing it,
+   so the layout is wide: page and zoom on top, the sheet in the middle, the
+   region list and its details on the right. */
+.atlasViewer {
+  width: min(1240px, 96vw);
+  height: min(760px, 92vh);
+  padding: 0;
+  overflow: hidden;
+  display: flex;
+  flex-flow: column;
+  background: var(--panel);
+  color: inherit;
+  border: 1px solid #444955;
+  border-radius: 10px;
+  box-shadow: 0 18px 56px #0007;
+  font-size: 13px;
+}
+.atlasViewer::backdrop {
+  background: #10121899;
+}
+.atlasViewerHeader {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--line);
+}
+.atlasViewerHeader h2 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: #eef4fa;
+}
+.atlasViewerHeader svg {
+  color: var(--mint);
+}
+.atlasViewerFile {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted);
+  font-size: 12px;
+}
+.atlasViewerHeader button {
+  padding: 4px;
+  color: var(--muted);
+}
+.atlasViewerHeader button:hover {
+  color: #eef4fa;
+}
+.atlasViewerToolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--line);
+}
+.atlasViewerToolbar > select {
+  max-width: 320px;
+  padding: 5px 8px;
+  border: 1px solid #404957;
+  border-radius: 6px;
+  background: #1d222c;
+  color: inherit;
+}
+.atlasViewerToolbar button {
+  gap: 4px;
+  padding: 5px 9px;
+  border: 1px solid #404957;
+  border-radius: 6px;
+  color: #c7d0dc;
+  font-size: 12px;
+}
+.atlasViewerToolbar button:hover {
+  background: #303946;
+  color: #eef4fa;
+}
+.atlasViewerToolbar button[aria-pressed="true"] {
+  border-color: var(--mint);
+  background: #73e5c422;
+  color: var(--mint);
+}
+.atlasViewerToolbar button:focus-visible,
+.atlasViewerToolbar select:focus-visible,
+.atlasViewerSearch input:focus-visible {
+  outline: 2px solid var(--mint);
+  outline-offset: 1px;
+}
+.atlasViewerSearch {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1;
+  min-width: 180px;
+  padding: 0 8px;
+  border: 1px solid #404957;
+  border-radius: 6px;
+  background: #1d222c;
+  color: var(--muted);
+}
+.atlasViewerSearch input {
+  flex: 1;
+  min-width: 0;
+  padding: 6px 0;
+  border: 0;
+  background: none;
+  color: inherit;
+}
+.atlasViewerZoom {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  font-size: 12px;
+}
+.atlasViewerBody {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+}
+.atlasViewerStage {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  background: #14171d;
+  border-right: 1px solid var(--line);
+}
+.atlasViewerStage canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  cursor: grab;
+  touch-action: none;
+}
+.atlasViewerStage canvas:focus-visible {
+  outline: 2px solid var(--mint);
+  outline-offset: -2px;
+}
+.atlasViewerError,
+.atlasViewerStage .atlasViewerNote {
+  position: absolute;
+  left: 12px;
+  right: 12px;
+  bottom: 12px;
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: #1d222c;
+  border: 1px solid #404957;
+}
+.atlasViewerError {
+  border-color: #7a3b34;
+  color: #ffb4a8;
+}
+.atlasViewerSide {
+  width: 320px;
+  flex: none;
+  display: flex;
+  flex-flow: column;
+  min-height: 0;
+  background: #1b1f27;
+}
+.atlasViewerCount {
+  margin: 0;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.atlasViewerList {
+  flex: 1;
+  min-height: 80px;
+  margin: 0;
+  padding: 6px;
+  overflow: auto;
+  list-style: none;
+}
+.atlasViewerList button {
+  display: flex;
+  flex-flow: column;
+  align-items: flex-start;
+  gap: 1px;
+  width: 100%;
+  padding: 5px 7px;
+  border-radius: 5px;
+  text-align: left;
+}
+.atlasViewerList button[aria-selected="true"] {
+  background: #ffd16622;
+  color: #ffd166;
+}
+.atlasViewerName {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.atlasViewerMeta {
+  color: var(--muted);
+  font-size: 11px;
+}
+.atlasViewerDetails {
+  flex: none;
+  max-height: 46%;
+  overflow: auto;
+  margin: 0;
+  padding: 8px 12px 12px;
+  border-top: 1px solid var(--line);
+  display: grid;
+  grid-template-columns: 108px 1fr;
+  gap: 3px 8px;
+  font-size: 12px;
+}
+.atlasViewerDetails dt {
+  color: var(--muted);
+}
+.atlasViewerDetails dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.atlasViewerSide > .atlasViewerNote {
+  margin: 0;
+  padding: 10px 12px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.atlasViewerEmpty {
+  margin: auto;
+  padding: 24px;
+  max-width: 460px;
+  text-align: center;
+  color: var(--muted);
+  line-height: 1.55;
+}
+.atlasViewerEmpty strong {
+  color: #eef4fa;
+  font-size: 14px;
+}
+.atlasViewerStatus {
+  padding: 6px 12px;
+  border-top: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
