@@ -51,12 +51,12 @@ The meaning of each tool, its arguments, its envelopes and its error codes are i
 `animator_apply`, `animator_generate`, `animator_undo` and `animator_redo` carry `base_revision` and return the new revision. `animator_open` is the exception: it takes `content` only (RON or JSON text, format detected from the content) and replaces the store at revision `0` with fresh undo history.
 
 1. Read the current revision with `animator_inspect` in its default summary mode. Use `mode: "snapshot"` only when you genuinely need the document body; a summary keeps the context small and still gives clip, node and skin ids. To read one clip's keys, use `mode: "clip_keys"` with `clip` and optional `node`, `channels`, `cursor` and `limit`: it returns one bounded page of `{node, channel, time_s, value, interpolation, locked}` entries plus per-channel `key_count`/`first_time_s`/`last_time_s`, so you never need the snapshot to see three keys.
-2. Send one atomic request. Prefer `commands` for related edits so they commit as a single revision and one undo step; use `command` for a lone change. Add `preview: true` to see the proposed diff first: it returns `{ ok, revision, next_revision, change_count, truncated, changed_node_ids, clips, changes }` with JSON Pointer paths and bounded before/after text, and writes nothing — no revision, document, UI or history change. Read `clips` for the changed channels and affected time ranges and `detail` for the positions in `changes` that produced each summary line; treat `truncated: true` as "the scan stopped", not "nothing else changed", and a `detail: "coarse"` entry as a subtree compared as one value. Preview works in both a standalone session and a live bridge session.
+2. Send one atomic request. Prefer `commands` for related edits so they commit as a single revision and one undo step; use `command` for a lone change. Add `preview: true` to see the proposed diff first: it returns `{ ok, revision, next_revision, change_count, truncated, changed_node_ids, clips, changes }` with JSON Pointer paths and bounded before/after text, and writes nothing — no revision, document, UI or history change. Read `clips` for the changed channels and affected time ranges and `detail` for the positions in `changes` that produced each summary line; treat `truncated: true` as "the scan stopped", not "nothing else changed", and a `detail: "coarse"` entry as a subtree compared as one value.
 3. Read the returned `revision` and use it as the next `base_revision`.
 
 A worked round trip from rig inspection through preview, commit and rollback runs on the repository's Orbit fixture in [Inspecting, previewing, committing and rolling back](../../../animator/mcp/README.md#inspecting-previewing-committing-and-rolling-back).
 
-Because `animator_open` resets the revision and history, use it to load a document into a private session or when the request explicitly replaces the project. In a live session it discards the user's open project and its history — the editor asks them to confirm, so never send one to "reopen" or "refresh" a live project.
+Because `animator_open` resets the revision and history, use it to load a document into a private session or when the request explicitly replaces the project. To work on a file instead, use `animator_project` `open`, which records the path so a later `save` can replace it.
 
 A `stale_revision` error carries `expected` and `actual` and leaves the store untouched. Re-read the revision, re-check that your intended edit still applies to the changed document, and resend with the current value. Never retry the same `base_revision` in a loop, and never "fix" staleness with `replace_document` of a whole snapshot — that discards work the user or another client committed in between.
 
@@ -64,7 +64,7 @@ A `stale_revision` error carries `expected` and `actual` and leaves the store un
 
 ## Edit by target
 
-`animator_select` reads addressed targets — nodes, clips, slots, layers and clip-scoped events — by stable id with a bounded page and document totals, and `animator_patch` applies one atomic list of `create`, `update`, `delete` and `duplicate` operations. Both modes offer them, both compose the document tools, and neither echoes the document back.
+`animator_select` reads addressed targets — nodes, clips, slots, layers, clip-scoped events, masks and annotations — by stable id with a bounded page and document totals, and `animator_patch` applies one atomic list of `create`, `update`, `delete` and `duplicate` operations. Both modes offer them, both compose the document tools, and neither echoes the document back.
 
 A patch needs `base_revision`; a mismatch is `revision_conflict` with `expected` and `actual` and writes nothing. A refused operation returns error codes only and leaves the document and revision as they were, so a failed patch needs no compensation. Ids are stable: there is no rename, and `duplicate` is how a second clip appears. Operation keys, flat field sets, defaults, refusal rules and the full error list are in [the targeted editing guide](../../../animator/mcp/tests/targets.md). Use it instead of hand-writing a `replace_document` for ordinary structural edits.
 To construct skeleton branches from explicit coordinates, pass one `build_skeleton` operation with rest-space `anchors` (`id`, `x`, `y`) and `links` (`parent`, `child`); it compiles to existing node creates, supports branching, rejects invalid links, cycles and duplicate ids atomically, and needs no image recognition. The full shape and placement rules are in the [targeted editing guide](../../../animator/mcp/tests/targets.md#skeleton-construction-from-anchors-and-links).
@@ -99,7 +99,7 @@ echo '{"base_revision":0,"command":{"type":"batch","commands":[
 
 - Touch only the clips, nodes, constraints or keys the request names. A whole-document replacement is a last resort for an empty or explicitly replaced project.
 - `animator_undo` and `animator_redo` move the user's shared history. Call them only when the user asks for that, or to revert your own immediately preceding edit after they reject the result.
-- In a live session, remember the browser tab shares revision and history with you: a large batch can invalidate a half-finished selection or inspector draft. Keep batches narrow.
+- Keep batches narrow: one small batch is easier to re-read after a refusal and undoes as one step.
 - Report what you changed, by clip and node id, so the user can judge it in the editor.
 
 ## Project assets, motion library and previews
@@ -203,7 +203,7 @@ Diagnostics go to stderr, so stdout stays parseable.
 
 ## Limits
 
-Every result is bounded so one request cannot flood the channel: `animator_native_preview` cells are capped at 512 px per side and 6 MiB of base64, while asset files and a single image have their own byte and pixel ceilings. `animator_inspect` in summary mode and truncated `animator_select` pages keep context small. When a call reports a bound, narrow the request rather than retrying larger; the exact figures are in the [MCP guide](../../../animator/mcp/README.md).
+Every result is bounded so one request cannot flood the channel: `animator_native_preview` keeps cells at or below 512 px per side over at most 12 cells, its sidecar reply is bounded, `animator_storyboard` and `animator_compare` image budgets cannot exceed 4,718,592 bytes, and asset files have their own byte and pixel ceilings. `animator_inspect` in summary mode and truncated `animator_select` pages keep context small. When a call reports a bound, narrow the request rather than retrying larger; the exact figures are in the [MCP guide](../../../animator/mcp/README.md).
 
 ## Keep the session private
 

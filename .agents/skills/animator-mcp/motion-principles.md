@@ -286,11 +286,13 @@ stay out of this page rather than appear as plausible JSON:
 - **preset generators for arcs and squash/stretch** — the MCP guide records them
   as runtime requests with no generator kind yet; only `breathing`, `walk_cycle`,
   `anticipation` and `follow_through` are generator kinds;
-- **retargeting** — no standalone entry point exists; the only route is the
-  file-backed motion library transfer;
-- **file and asset APIs** — `animator_assets`, `animator_library`,
-  `animator_native_preview` needs a configured sidecar, and stage screenshots and video export need the
-  editor tab, which this page deliberately does not depend on.
+- **retargeting** — `animator_motion_library` `apply` retargets onto the open
+  rig through its joint-map suggestion, but this page has no worked transfer
+  example;
+- **file and asset APIs** — `animator_assets`, `animator_project` and
+  `animator_motion_library` need a configured root, `animator_native_preview`
+  needs a configured sidecar, and stage screenshots and video export stay in
+  the editor tab, which this page deliberately does not depend on.
 
 Add a verified example for any of these only after a check proves it.
 
