@@ -59,7 +59,7 @@ a directory copy:
 | `README.md` | generated short English instructions for the folder |
 | `THIRD_PARTY_NOTICES.md` | copied verbatim from the checkout |
 | `examples/<pack>/license.txt` | the exact upstream terms of every licensed example pack, byte for byte |
-| `PORTABLE-MANIFEST.json` | generated path, size and SHA-256 of every other file; also the marker that makes the folder a launcher install root |
+| `PORTABLE-MANIFEST.json` | generated path, size and SHA-256 of every shipped file |
 | `animator/launcher/*.mjs` | `start`, `server`, `build` |
 | `animator/mcp/*` | stdio server, protocol, tools list, standalone store and file-backed tools |
 | `animator/mcp/node_modules/<dep>` | only dependencies `animator/mcp/package.json` declares |
@@ -184,3 +184,22 @@ output. It covers a complete folder, a missing fallback package, an unbuilt
 prebuilt package, a module changed after its manifest, a foreign glue and an
 extra file beside a package. The optional smoke test starts and stops a loopback
 launcher.
+
+The extracted-package end-to-end suite has the same two modes. Its default run
+packs a fixture and reports a missing build output or helper as a diagnostic, so
+it works in a bare checkout. Release verification packs this real checkout
+instead and fails on a missing editor bundle, renderer package, native preview
+helper or a stand-in in the archive. It also checks that the extracted ZIP is
+platform neutral and that the documented `PATH` helper install renders without a
+dev checkout beside the folder:
+
+```sh
+CARGO_TARGET_DIR="$PWD/runs/animator/target" CARGO_BUILD_JOBS=2 CARGO_PROFILE_TEST_DEBUG=0 \
+  cargo build --offline --manifest-path consumers/native-preview/Cargo.toml
+ANIMATOR_RELEASE_VERIFY=1 node --test animator/mcp/tests/standalone-portable-end-to-end.mjs
+```
+
+The native preview helper never ships in the ZIP: point
+`AVENGINE_ANIMATOR_NATIVE_PREVIEW` at an absolute binary or install
+`avengine-animator-native-preview` on `PATH`. Without either, the packaged MCP
+server answers `native_preview_unavailable` with the paths it searched.

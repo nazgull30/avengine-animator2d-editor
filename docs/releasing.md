@@ -210,6 +210,21 @@ Seven are licensed art, so confirm each of those entries still shows the
 noncommercial notice and that its shipped `examples/<pack>/license.txt` is
 byte-identical to the checkout's file, CRLF included.
 
+Run the extracted-package release gate from the same checkout once both
+renderer packages, the editor bundle and the native helper are built. It packs
+this checkout, extracts the archive below a path with spaces, and fails on a
+missing or stand-in artifact instead of reporting a diagnostic:
+
+```sh
+ANIMATOR_RELEASE_VERIFY=1 node --test animator/mcp/tests/standalone-portable-end-to-end.mjs
+```
+
+The native helper is a host dependency and never enters the ZIP. The suite
+proves the documented install (absolute override or
+`avengine-animator-native-preview` on `PATH`) renders from the extracted folder,
+and that without it the server answers `native_preview_unavailable` naming the
+paths it searched.
+
 Static web folder, mounted below a nested path rather than at the HTTP root.
 The check runs an isolated Chromium, records every request, verifies the
 scripts, stylesheet, WebAssembly module and example images all return 200 under
