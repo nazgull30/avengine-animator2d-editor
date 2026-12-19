@@ -158,9 +158,12 @@ export const RIG_TOOL_NAMES = Object.freeze(['animator_rig']);
  *
  * `animator_mesh` resolves one selected part and its node ids from the private
  * document, then commits a rigid bind, a contour conversion with chain
- * weights, hand corrections, normalization or persistent locks. A workflow is
- * one revision and one undo step, and an image sprite that only follows its
- * slot bone is never converted. It has no browser counterpart.
+ * weights, hand corrections, normalization or persistent locks. A rigid bind
+ * keeps every persistently locked cell as it was stored: the target bone gets
+ * only the budget those cells leave over, and a locked target cell that holds a
+ * different value refuses the batch. A workflow is one revision and one undo
+ * step, and an image sprite that only follows its slot bone is never converted.
+ * It has no browser counterpart.
  */
 export const MESH_TOOL_NAMES = Object.freeze(['animator_mesh']);
 

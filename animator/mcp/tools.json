@@ -8083,7 +8083,7 @@
   },
   {
     "name": "animator_mesh",
-    "description": "Author one selected part's skinning as a concise workflow: rigid binds a whole mesh to one bone, contour converts an image part to a textured contour mesh and optionally spreads a bone chain over it, paint replaces selected vertex weights, correct smooths or prunes and normalizes, normalize returns a selection to unit sums, and locks replaces the persistent lock set. Every workflow is one atomic revision and one undo step, persistent locks stay pinned, and a rigid image sprite is never converted.",
+    "description": "Author one selected part's skinning as a concise workflow: rigid binds a whole mesh to one bone while locked cells keep their stored shares and a locked target is refused, contour converts an image part to a textured contour mesh and optionally spreads a bone chain over it, paint replaces selected vertex weights, correct smooths or prunes and normalizes, normalize returns a selection to unit sums, and locks replaces the persistent lock set. Every workflow is one atomic revision and one undo step, persistent locks stay pinned, and a rigid image sprite is never converted.",
     "inputSchema": {
       "type": "object",
       "additionalProperties": false,
@@ -8091,7 +8091,7 @@
         "operation": {
           "type": "string",
           "enum": ["rigid", "contour", "paint", "correct", "normalize", "locks"],
-          "description": "rigid binds a mesh to one bone or leaves an image sprite unchanged; contour converts an image and optionally weights a chain; paint replaces selected vertex weights; correct smooths or prunes and normalizes; normalize normalizes selected vertices; locks replaces persistent locks."
+          "description": "rigid binds a mesh to one bone, giving it only the budget persistent locks leave over and refusing a locked target, or leaves an image sprite unchanged; contour converts an image and optionally weights a chain; paint replaces selected vertex weights; correct smooths or prunes and normalizes; normalize normalizes selected vertices; locks replaces persistent locks."
         },
         "base_revision": { "type": "integer", "minimum": 0 },
         "slot": { "type": "string", "minLength": 1 },
