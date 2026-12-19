@@ -101,6 +101,39 @@ fn rig_summary_reports_roles_pairs_chains_and_unknown_deterministically() {
         ]
     );
 
+    // Every unannotated node gets one hint from its id, and an authored
+    // annotation never reappears as a hint.
+    assert_eq!(summary["total_role_hints"], 10);
+    assert_eq!(
+        summary["role_hints"],
+        json!([
+            hint("root", "root", None, 0, "id", 0.9),
+            hint("pelvis", "torso", None, 0, "id", 0.9),
+            hint("head", "head", None, 0, "id", 0.9),
+            hint("forearm.L", "forearm", Some("left"), 0, "id", 0.9),
+            hint("upper_arm.R", "upperarm", Some("right"), 0, "id", 1.0),
+            hint("forearm.R", "forearm", Some("right"), 0, "id", 0.9),
+            hint("thigh.L", "thigh", Some("left"), 0, "id", 0.9),
+            hint("shin.L", "shin", Some("left"), 0, "id", 0.9),
+            hint("thigh.R", "thigh", Some("right"), 0, "id", 0.9),
+            hint("shin.R", "shin", Some("right"), 0, "id", 0.9),
+        ])
+    );
+    assert_eq!(summary["ambiguous_role_hints"], json!([]));
+    assert_eq!(summary["total_ambiguous_role_hints"], 0);
+    assert_eq!(summary["contact_chains"], json!([]));
+    assert_eq!(summary["total_contact_chains"], 0);
+    // Without an authored contact point no chain is load-bearing, so every
+    // chain is secondary motion.
+    assert_eq!(summary["total_secondary_chains"], 5);
+    assert_eq!(
+        summary["secondary_chains"]
+            .as_array()
+            .expect("secondary")
+            .len(),
+        5
+    );
+
     // Reads never change the revision or snapshot.
     let before = animator.snapshot_json();
     let again = parse(&animator.rig_summary_json("{}"));
@@ -144,6 +177,117 @@ fn rig_summary_bounds_each_list_and_reports_complete_totals() {
     assert_eq!(exact["truncated"], false);
     assert_eq!(exact["roles"].as_array().expect("roles").len(), 4);
     assert_eq!(exact["unknown"].as_array().expect("unknown").len(), 9);
+    // Hints, secondary chains and contact chains obey the same shared limit.
+    assert_eq!(bounded["role_hints"].as_array().expect("hints").len(), 2);
+    assert_eq!(bounded["total_role_hints"], 9);
+    assert_eq!(
+        bounded["secondary_chains"]
+            .as_array()
+            .expect("secondary")
+            .len(),
+        2
+    );
+    assert_eq!(bounded["total_secondary_chains"], 5);
+    assert_eq!(bounded["total_contact_chains"], 0);
+    assert_eq!(bounded["total_ambiguous_role_hints"], 0);
+}
+
+fn hint(
+    node_id: &str,
+    role: &str,
+    side: Option<&str>,
+    rank: u8,
+    basis: &str,
+    confidence: f64,
+) -> Value {
+    json!({
+        "node": node(node_id),
+        "role": role,
+        "side": side,
+        "rank": rank,
+        "basis": basis,
+        "confidence": confidence,
+    })
+}
+
+#[test]
+fn rig_summary_reports_contact_chains_secondary_chains_and_ambiguous_hints() {
+    let mut animator = loaded();
+    let orbit: Value = serde_json::from_str(ORBIT_JSON).expect("orbit fixture");
+    let mut custom = orbit;
+    // One appended leaf whose name fits two different roles and whose id fits
+    // none, so the name decides and the pair stays reported instead of chosen.
+    let mut extra = custom["skeleton"]["nodes"][3].clone();
+    extra["id"] = json!("sigil");
+    extra["name"] = json!("Head Wing");
+    extra["parent"] = json!("chest");
+    custom["skeleton"]["nodes"]
+        .as_array_mut()
+        .expect("nodes")
+        .push(extra);
+    custom["annotations"] = json!([]);
+    custom["symmetric_pairs"] = json!([]);
+    custom["contact_points"] = json!([
+        { "id": "heel", "node": "shin.L", "kind": "support", "local": { "x": 0.0, "y": 0.0 } },
+        { "id": "palm", "node": "forearm.L", "kind": "contact", "local": { "x": 0.0, "y": 0.0 } }
+    ]);
+    assert_eq!(parse(&animator.load_json(&custom.to_string()))["ok"], true);
+
+    let summary = parse(&animator.rig_summary_json("{}"));
+    assert_eq!(summary["truncated"], false);
+    // Each point reports the unique structural root-to-node chain of its point.
+    assert_eq!(summary["total_contact_chains"], 2);
+    assert_eq!(
+        summary["contact_chains"],
+        json!([
+            {
+                "point": { "kind": "point", "point": "heel" },
+                "node": node("shin.L"),
+                "kind": "support",
+                "chain": ["root", "pelvis", "thigh.L", "shin.L"],
+                "depth": 3,
+            },
+            {
+                "point": { "kind": "point", "point": "palm" },
+                "node": node("forearm.L"),
+                "kind": "contact",
+                "chain": ["root", "pelvis", "chest", "upper_arm.L", "forearm.L"],
+                "depth": 4,
+            }
+        ])
+    );
+    // Both points make their chains load-bearing; the other four chains carry
+    // no authored contact and are secondary motion.
+    assert_eq!(summary["total_chains"], 6);
+    assert_eq!(summary["total_secondary_chains"], 4);
+    assert_eq!(
+        summary["secondary_chains"],
+        json!([
+            ["root", "pelvis", "chest", "head"],
+            ["root", "pelvis", "chest", "upper_arm.R", "forearm.R"],
+            ["root", "pelvis", "chest", "sigil"],
+            ["root", "pelvis", "thigh.R", "shin.R"]
+        ])
+    );
+    assert_eq!(
+        summary["ambiguous_role_hints"],
+        json!([{
+            "node": node("sigil"),
+            "candidates": ["head", "wing"],
+            "basis": "name",
+        }])
+    );
+    assert_eq!(summary["total_ambiguous_role_hints"], 1);
+    // The ambiguous node is reported once, never also as a chosen hint.
+    assert_eq!(summary["total_role_hints"], 12);
+    assert_eq!(summary["role_hints"].as_array().expect("hints").len(), 12);
+    assert!(
+        summary["role_hints"]
+            .as_array()
+            .expect("hints")
+            .iter()
+            .all(|entry| entry["node"] != node("sigil"))
+    );
 }
 
 #[test]

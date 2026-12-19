@@ -696,6 +696,8 @@ export async function createStandalone() {
     let target;
     let suffixes;
     let candidates;
+    let sampleCount;
+    let maxSlideUnits;
     let limit;
     try {
       const object = requireObject(args, "InspectArgs");
@@ -708,6 +710,7 @@ export async function createStandalone() {
           "symmetry",
           "contact_points",
           "rig",
+          "contact_windows",
         ]);
       }
       // Every mode owns one closed argument set: fields from another mode are
@@ -721,7 +724,9 @@ export async function createStandalone() {
               ? ["mode", "clip", "time_s"]
               : mode === "rig"
                 ? ["mode", "limit"]
-                : ["mode"];
+                : mode === "contact_windows"
+                  ? ["mode", "clip", "sample_count", "max_slide_units", "limit"]
+                  : ["mode"];
       rejectUnknownFields(object, fields);
       if (mode === "limits") {
         node = expectString(requireField(object, "node"));
@@ -747,6 +752,20 @@ export async function createStandalone() {
       }
       if (mode === "rig" && Object.hasOwn(object, "limit")) {
         limit = expectU32(object.limit);
+      }
+      if (mode === "contact_windows") {
+        clip = expectOptionalId(requireField(object, "clip"));
+        if (clip === null) {
+          throw new ArgumentError("clip must be a non-empty identifier");
+        }
+        clipProvided = true;
+        if (Object.hasOwn(object, "sample_count")) {
+          sampleCount = expectU32(object.sample_count);
+        }
+        if (Object.hasOwn(object, "max_slide_units")) {
+          maxSlideUnits = expectF64(object.max_slide_units);
+        }
+        if (Object.hasOwn(object, "limit")) limit = expectU32(object.limit);
       }
     } catch (error) {
       if (!(error instanceof ArgumentError)) throw error;
@@ -784,6 +803,16 @@ export async function createStandalone() {
       const request = {};
       if (limit !== undefined) request.limit = limit;
       const envelope = parseTree(animator.rig_summary_json(JSON.stringify(request)));
+      return toolText(emitTree(envelope), booleanValue(field(envelope, "ok")) !== true);
+    }
+    if (mode === "contact_windows") {
+      // Authored foot_lock intervals stay explicit; stationary contact points
+      // become inferred windows and entries without evidence stay unsupported.
+      const request = { clip };
+      if (sampleCount !== undefined) request.sample_count = sampleCount;
+      if (maxSlideUnits !== undefined) request.max_slide_units = maxSlideUnits;
+      if (limit !== undefined) request.limit = limit;
+      const envelope = parseTree(animator.contact_windows_json(JSON.stringify(request)));
       return toolText(emitTree(envelope), booleanValue(field(envelope, "ok")) !== true);
     }
     if (mode === "symmetry") {
