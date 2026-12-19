@@ -707,6 +707,18 @@ struct WalkCycleJsonRequest {
     phases: WalkCyclePhases,
     easing: CubicEasing,
     #[serde(default)]
+    stride_units: Option<f64>,
+    #[serde(default)]
+    speed_units_per_s: Option<f64>,
+    #[serde(default)]
+    support_fraction: Option<f64>,
+    #[serde(default)]
+    lift_units: Option<f64>,
+    #[serde(default)]
+    weight_shift_units: Option<f64>,
+    #[serde(default)]
+    arm_counter_swing: Option<bool>,
+    #[serde(default)]
     base_revision: Option<f64>,
 }
 
@@ -2632,6 +2644,12 @@ impl AnimatorWasm {
             torso_bob_units: request.torso_bob_units,
             phases: request.phases,
             easing: request.easing,
+            stride_units: request.stride_units,
+            speed_units_per_s: request.speed_units_per_s,
+            support_fraction: request.support_fraction,
+            lift_units: request.lift_units,
+            weight_shift_units: request.weight_shift_units,
+            arm_counter_swing: request.arm_counter_swing,
         };
         match generate_walk_cycle_clip(store.document(), &runtime_request) {
             Ok(clip) => serde_json::to_string(&ProceduralSuccess {

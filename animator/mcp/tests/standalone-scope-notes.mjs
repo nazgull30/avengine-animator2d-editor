@@ -485,6 +485,15 @@ describe("strict scoped editing over the standalone store", () => {
       { operation: "restore", name: "base", base_revision: revision },
       "unscoped_write",
     );
+    // The parametric motion tool writes through a replaced document, and the
+    // gate is name-based, so its write is refused like every other one; its
+    // read-only operations are refused with it rather than proving them here.
+    await strictRefusal(
+      "animator_motion",
+      { operation: "apply", base_revision: revision, template: "gesture_nod" },
+      "unscoped_write",
+    );
+    await strictRefusal("animator_motion", { operation: "catalogue" }, "unscoped_write");
     await strictRefusal(
       "animator_patch",
       {

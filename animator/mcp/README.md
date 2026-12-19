@@ -33,11 +33,16 @@ bridge mode resolves the same scope from the editor selection instead.
 `AVENGINE_ANIMATOR_MCP_SCOPED_EDITING=1` (or `true`) is the host's explicit
 opt-in to strict scoped editing: every write that cannot be proven inside that
 clip and mask is then refused before the store is touched.
-`AVENGINE_ANIMATOR_NATIVE_PREVIEW` names the absolute prebuilt native preview
-sidecar and `AVENGINE_ANIMATOR_NATIVE_PREVIEW_ROOT` the absolute allowed project
-root; when both are set, standalone `animator_native_preview` renders the
-current private document without a browser. `AVENGINE_ANIMATOR_NATIVE_PREVIEW_TIMEOUT_MS`
-optionally bounds one render between 1 and 120000 ms (default 20000), and
+`AVENGINE_ANIMATOR_NATIVE_PREVIEW` optionally names the absolute prebuilt native
+preview sidecar and `AVENGINE_ANIMATOR_NATIVE_PREVIEW_ROOT` the absolute allowed
+project root; with that root, standalone `animator_native_preview` renders the
+current private document without a browser. When the binary variable is unset,
+discovery looks only at this install's own build outputs
+(`runs/target/{debug,release}`, `target/{debug,release}` and the consumer's
+`target`) and then `PATH`, never at a tool argument or the current directory.
+Defining it, even as an empty string, is an explicit host decision that skips
+discovery. `AVENGINE_ANIMATOR_NATIVE_PREVIEW_TIMEOUT_MS` optionally bounds one
+render between 1 and 120000 ms (default 20000), and
 `AVENGINE_ANIMATOR_NATIVE_PREVIEW_BACKEND` selects `metal` (default),
 `primary`, `vulkan`, `dx12` or `gl` in the sidecar's host environment. Only the
 host sets these; no tool argument chooses the executable or the root.
@@ -55,6 +60,8 @@ host sets these; no tool argument chooses the executable or the root.
 | `reach.mjs` | Closed argument, document and sample helpers for the additive `animator_reach` tool |
 | `preview.mjs` | Bounded document diff for `animator_apply { preview: true }` and the two-proposal sample comparison |
 | `native-preview.mjs` | Standalone-only `animator_native_preview`: strict arguments, allowed-root containment and the prebuilt Rust sidecar |
+| `parametric-motion.mjs` | Rig role resolution, the eight parametric templates, the 26 pose presets and the payload builders behind the standalone-only `animator_motion` |
+| `native-preview-discovery.mjs` | Sidecar discovery, the explicit override and the `{"capabilities": true}` probe: `resolveSidecar`, `describeNativePreview` and the diagnostics CLI |
 | `storyboard.mjs` | `animator_storyboard`: pure frame-map planning, image budget and the revision-bound handle over either preview owner |
 | `comparison.mjs` | `animator_compare`: synchronized two-row planning, header/footer labelling and the bounded sheet over either preview owner |
 | `storyboard-detail.mjs` | `animator_storyboard` details: a crop, neighbouring poses or an onion skin copied out of one stored sheet capture without rendering again |
@@ -62,7 +69,7 @@ host sets these; no tool argument chooses the executable or the root.
 | `frame-selection.mjs` | Representative frame selection for `animator_storyboard`: category mapping over summary peaks, motion-report findings and contact windows, an even-context reservation and a bounded cell budget |
 | `bridge.mjs` | Loopback WebSocket client transport; `createBridge()` |
 | `bridge-protocol.mjs`, `bridge-validators.mjs` | Bridge wire types, framing, auth and argument/result validation |
-| `tools.json` | The single copy of the twenty-three `tools/list` definitions, mode-only tools last |
+| `tools.json` | The single copy of the canonical `tools/list` definitions, mode-only tools last |
 | `tests/` | Node test suites, including the optional external-oracle parity check |
 
 Both owner factories resolve to `{ call(name, args), close() }`, where
@@ -79,18 +86,20 @@ must be pure JavaScript with no native addon, and is shipped from
 
 ## Tools
 
-`tools/list` advertises all twenty-three definitions. Standalone mode filters
-the six bridge-only names and advertises the seventeen tools it can actually
-serve, including `animator_native_preview`; bridge mode filters that native
-name and advertises the other twenty-two, including `animator_preview`,
+`tools/list` advertises every definition in `tools.json`. Standalone mode
+filters the six bridge-only names and advertises the tools it can actually
+serve, including `animator_native_preview` and `animator_motion`; bridge mode
+filters those two standalone-only names and advertises the remaining ones,
+including `animator_preview`,
 `animator_export_video`, `animator_view`, `animator_assets`, `animator_library`
 and `animator_screenshot`. The nine standalone tools keep their names, arguments,
 results and error codes; the additive names, `animator_checkpoint`,
 `animator_reach`, `animator_variants`, `animator_native_preview`,
-`animator_storyboard` and `animator_compare` are the only additions, with no
-protocol revision change. `animator_native_preview` is a standalone-only name
-because a connected editor already serves `animator_preview` from its live
-stage. The one additive argument is
+`animator_motion`, `animator_storyboard` and `animator_compare` are the only
+additions, with no protocol revision change. `animator_native_preview` is a
+standalone-only name because a connected editor already serves
+`animator_preview` from its live stage, and `animator_motion` is standalone-only
+because the parametric layer needs the private document store. The one additive argument is
 because a connected editor already serves `animator_preview` from its live
 stage. The one additive argument is
 `animator_apply`'s optional `preview` switch, together with the `variants` and
@@ -250,6 +259,48 @@ Stable error codes match the document store: `stale_revision`,
   the flawed motion-quality fixture, one `correct_contact_drift` apply with a
   delta was 2071 B against 87 B without it, and each internal summary read was
   938 B.
+  A bounded repair is the same tool with `motion_repair`: one candidate list in
+  `command` or `commands`, applied one step at a time and judged only from the
+  existing aggregated report. The request takes the same measurement members
+  as `motion_delta` plus `report` (forwarded to `animator_analyze`, so declared
+  `exceptions` are sent on every read), `max_steps` (1..16, default the
+  candidate count), `max_rejections` (1..8, default 1), `checkpoint` (1..64
+  characters, saved before the first edit), `restore` (`on_error` by default,
+  `always` or `never`) and `protected_nodes` (at most 64 ids). It needs at least
+  one motion threshold or contact window: a repair without measured criteria
+  cannot judge a step, so it is refused instead of reporting a clean zero.
+  Each step is committed against the revision of the previous measurement and
+  re-measured; a step is kept only when unaccepted error findings fall, or fall
+  nowhere while unaccepted warnings fall with no regression. A rise in
+  unaccepted errors, a fall in measured check coverage or a newly truncated
+  finding list is a regression, and a step that leaves every count unchanged
+  stops the repair. A rejected step is undone in the same call, so a harmful
+  correction never stays committed, and the verdict uses no composite score:
+  errors decide first and warnings only break an error tie. Findings accepted by
+  a declared exception stay in `intentional_finding_count` and out of both
+  counts, so an accepted stylization is neither a defect nor a reward. The loop
+  stops on `exhausted`, `budget` (`max_steps` or `max_rejections`), `regression`,
+  `no_improvement`, `locked`, `stale_revision` or `error`. A clip covered by a
+  bone, track, key or time-range lock, or naming a node in `protected_nodes`, is
+  refused with `locked` and its blocker list before any write, because a
+  whole-track correction cannot prove a protected pose stays untouched. A
+  `base_revision` that is no longer current is refused before the first step,
+  never after a partial run. When `restore` covers the stop and a `checkpoint`
+  was saved, the snapshot is put back as one `replace_document` revision and
+  `restored` is reported with any `restore_error`. The reply carries `stop` and
+  `detail`, `accepted`, `rejected`, one `steps` entry per attempted step with
+  `verdict`, `reason`, both `before`/`after` counts, the correction `metrics` and
+  `undone`, the unvisited `pending` steps, one `clips` row with both evidence
+  sets and `report_bytes` (`before`, `after`), the summed `report_bytes`, and a
+  bounded `unresolved` list of the findings the attempt left with a
+  `report.findings[N]` detail each. Measured on the flawed motion-quality
+  fixture, the accepted drift step turned 1 unaccepted error into 0 with two new
+  warnings and reported 1544 B before and 1833 B after bridged evidence in a
+  1903 B reply, the same request without `motion_repair` was 87 B, and the
+  rejected loop correction was undone inside the reply at revision 2. A
+  `motion_repair` call is mutually exclusive with `motion_delta`, `preview`,
+  `sample` and `variants`, and under strict scoped editing it is refused like
+  any other direct write.
 - `animator_undo { base_revision }` / `animator_redo { base_revision }` —
   bounded history operations that increment the revision monotonically. The
   store keeps the last 64 undo states, so a long editing run can age out the
@@ -532,6 +583,78 @@ Stable error codes match the document store: `stale_revision`,
   with default `""` in both requests, and `bindings.torso` is an optional
   nullable node id. Every other listed request field is required.
 
+### Gait authoring on a walk cycle
+
+`walk_cycle` has two paths. Without a composition control it keys limb
+rotations and one torso bob and never plants a foot. With any of
+`stride_units`, `speed_units_per_s`, `support_fraction`, `lift_units`,
+`weight_shift_units` or `arm_counter_swing` present it composes a planted gait
+as a single editable clip: each bound leg must resolve to the two-link chain
+the document already holds (thigh, shin, ankle), the generator solves that chain
+analytically, bakes the solution into ordinary rotation keys and adds the hip
+weight transfer, arm counter-swing and optional torso bob in the same clip. No
+IK target node, document constraint or caller-authored assist key is needed, and
+none is created; the reply's `feedback` stays empty because there is no IK chain
+for the sampler to override.
+
+Controls, all measured in rig units:
+
+| field | meaning |
+| --- | --- |
+| `stride_units` | forward travel per cycle; the planted stance foot slides back by `stride_units * support_fraction` |
+| `speed_units_per_s` | derived stride `speed * duration_s`, taking precedence over `stride_units` |
+| `support_fraction` | fraction of the cycle each foot stays planted, `0.5..=0.95`, default `0.6` |
+| `lift_units` | swing apex above the ankle rest height, default one eighth of the bound leg length |
+| `weight_shift_units` | lateral hip sway towards the planted foot |
+| `arm_counter_swing` | `true` swings each arm against its same-side leg, `false` with it |
+
+The locomotion frame advances at `speed_units_per_s`, so a planted foot keeps
+`world_x + speed * time` constant while its root-space x slides backwards. The
+clip seam sits half a stance after the left heel strike, so `t = 0` and
+`t = duration_s` agree in both position and velocity.
+
+`tests/standalone-walk-sheets.mjs` renders one labelled sheet per proportion
+through the native preview sidecar and asserts the framing, the shared camera
+and contact-derived phases: every cell keeps both feet visible with a positive
+margin, the planted foot keeps one pixel row across the cycle, and a second
+layout reproduces the same cells pixel for pixel. It samples 200 times per
+cycle, so `t = 0.8 s` is reported as double support instead of the old
+mid-swing label, and it states that the straight hip-mounted arms hang below
+the torso at `t = 0.5 s` because each elbow keeps its rest angle while the
+wrists sit among the legs. It saves the sheets and a text report under
+`runs/walk-gait-native/`.
+
+`tests/standalone-walk-cycle-gait.mjs` drives the real request on three
+proportion variants of one biped, with the same relative style on each:
+`leg_swing_rad` 0.4, `arm_swing_rad` 0.3, `stride_units` one third of leg
+length, `support_fraction` 0.6, `lift_units` 0.21 of leg length and
+`weight_shift_units` 0.05 of leg length. The numbers below are from that run:
+
+| proportion | leg length | stride | stance drift | seam position | seam velocity step | peak speed | lift | hip sway |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| standard | 2.40 | 0.800 | 6.6e-6 | 0 | 2.0e-4 | 0.800 | 0.504 | 0.240 |
+| tall | 3.60 | 1.200 | 9.1e-6 | 0 | 3.0e-4 | 1.200 | 0.756 | 0.360 |
+| stubby | 1.70 | 0.567 | 7.7e-6 | 0 | 1.4e-4 | 0.567 | 0.357 | 0.170 |
+
+Stance drift is measured in the locomotion frame over the contact that spans
+the seam, and the seam velocity step is the finite-difference difference across
+`t = 0` against the cycle's interior motion. Each generated clip is exactly one
+revision and one undo step, and undo removes it whole. Doubling `stride_units`
+doubles measured foot travel, doubling `lift_units` raises the apex about twice,
+a larger `support_fraction` extends the plant, and `weight_shift_units: 0`
+removes hip sway.
+
+Authored annotation roles are read with `animator_select`
+(`kinds: ["annotation"], role: "left_leg"`) and passed as explicit bindings; the
+generator still refuses an unknown, duplicate or unbound node with
+`procedural_error` `unknown_binding_node`, `duplicate_binding` or
+`torso_bob_without_binding`. A bound node that is locked in the document refuses
+the composed generation with `procedural_error` `locked_node` before anything is
+authored, and a leg that is not a two-link chain refuses it with
+`unsupported_limb_chain`, so an unsupported rig is reported instead of guessed.
+A rig with no authored role answers an empty annotation page. Mapping a role
+label to a binding automatically is still caller work.
+
 ## Storyboarding a clip
 
 `animator_storyboard` plans one clip's contact sheet and returns it with the
@@ -717,6 +840,25 @@ sheet's own cells and checks that an edited document and an unknown handle are
 refused; it measured a one-cell render at 14,538 B and 350.6 ms against the
 17.7 ms crop. Wall clock varies, and the native lines above replay the same
 detail from one sidecar sheet without spawning it again.
+
+## Review cost budgets
+
+One review pass can sweep every frame, look at one storyboard sheet, read a few
+bounded pages or preview one diff. [Review cost budgets](review-costs.md) measures
+what each of those choices costs through the tools on this page — client calls,
+internal reads, text bytes, image bytes, cached replay, retries and discovery —
+and fixes the measurement as a regression budget that
+`node --test animator/mcp/tests/standalone-review-cost.mjs` enforces. No model or
+paid API is started; provider usage stays unmeasured and separate from the
+text-only token estimates. The same guide also covers a real-artwork pass over a
+scratch copy of the Orbit project: the native preview sidecar renders ten
+authored clips and the harness weighs one preview per frame against one sheet at
+the same eight timestamps, then writes the blinded Astra review samples and a
+separate answer key under `runs/`. Run it with
+`node animator/mcp/tests/review-cost-real-artwork.mjs` after building
+`consumers/native-preview`; the check
+`node --test animator/mcp/tests/standalone-review-cost-real.mjs` skips cleanly
+when the sidecar is absent.
 
 ## Comparing two sides of one document
 
@@ -1460,7 +1602,8 @@ instead of being folded into either mode's ceiling, and the shared
 1095 B alone, 1094 B appended, 953 B of headroom) and the shared
 `animator_variants` tool on a third 2 KiB increment (measured 1667 B alone,
 1666 B appended, 381 B of headroom) rather than growing the legacy, additive or
-bridge ceilings. The closed motion-variant request, its channel and support
+bridge ceilings, and the standalone-only `animator_motion` tool on a fourth
+2 KiB increment (measured 1953 B alone). The closed motion-variant request, its channel and support
 shapes and the `bake_motion_variant`/`bake_procedural_motion` commands add
 1690 B to the shared apply schema, moving the legacy list to 32776 B, so the
 legacy ceiling took one 1 KiB step from 31 to 33 KiB (33792 B, 1016 B of
@@ -2399,9 +2542,12 @@ neither document, revision nor history:
   more than one command and a command mixed with a selected edit are refused.
 - `animator_undo`, `animator_redo`, `animator_checkpoint` (including every
   restore), `animator_patch`, `animator_reach`, `animator_generate`,
-  `animator_variants`, `animator_assets`, `animator_library` and `animator_view`
-  are refused as a whole. `animator_view` is refused because it can move the
-  editor selection that authorizes the scope, so the caller cannot widen it.
+  `animator_variants`, `animator_motion`, `animator_assets`, `animator_library`
+  and `animator_view` are refused as a whole. The gate is name-based, so
+  `animator_motion` is refused with its read-only `catalogue` and `preview`
+  operations too: use `animator_inspect` and `animator_select` for reads.
+  `animator_view` is refused because it can move the editor selection that
+  authorizes the scope, so the caller cannot widen it.
 - `animator_open` may load a document only into an empty store, where no
   authorization exists yet; replacing a loaded document is refused.
 - Reads stay available: `animator_inspect` (including `clip_notes`),
@@ -2762,6 +2908,67 @@ whole document and one redo replays it, and covers an invalid late correction
 rollback, runtime option refusals, an unknown clip and a stale revision without
 writing.
 
+## Bounded motion repair
+
+`animator_apply` also answers "try these corrections and keep what helps".
+The candidate list is the same `command`/`commands` a plain apply takes, and
+`motion_repair` names the measurement request plus the stop policy:
+
+```json
+{"base_revision": 0,
+ "commands": [{"type": "correct_contact_drift", "clip": "sliding_plant",
+               "skin": "bench", "node": "tip", "start_s": 0.3, "end_s": 0.9}],
+ "motion_repair": {"sample_count": 65,
+                   "thresholds": {"joint_break_units": 0.5, "speed_units_per_s": 500},
+                   "contact_windows": [{"node": "tip", "start_s": 0.3, "end_s": 0.9,
+                                        "max_slide_units": 1}],
+                   "report": {"frame_rate": 24},
+                   "max_steps": 1, "max_rejections": 1,
+                   "checkpoint": "before-repair", "restore": "on_error",
+                   "protected_nodes": ["tip"]}}
+```
+
+Each step is committed against the revision of the previous measurement, then
+re-measured with the same `animator_analyze { mode: "report" }` read. The
+verdict is severity-ordered and never a composite score: unaccepted errors
+decide first, unaccepted warnings only break an error tie, and a rise in
+either, a fall in measured check coverage or a newly truncated finding list is
+a regression. A step that leaves every count unchanged stops the repair
+instead of staying committed, and a rejected step is undone in the same call.
+Accepted `report.exceptions` are sent on every measurement and stay in
+`intentional_finding_count`, so a declared stylization is neither a defect nor
+a reward. The reply reports the measured before/after counts per step and per
+clip, the correction `metrics`, the `report_bytes` each surface actually read,
+the unvisited `pending` steps and a bounded `unresolved` finding list with a
+`report.findings[N]` detail each.
+
+Stops are `exhausted`, `budget` (`max_steps` or `max_rejections`),
+`regression`, `no_improvement`, `locked`, `stale_revision` and `error`. A clip
+covered by a bone, track, key or time-range lock, or naming a node in
+`protected_nodes`, is refused with `locked` and its blocker list before any
+write, because a whole-track correction cannot prove a protected pose stays
+untouched; nothing unlocks itself to make a repair fit. A `base_revision` that
+is no longer current is refused before the first step rather than after a
+partial run, and a `motion_repair` call is refused together with `motion_delta`,
+`preview`, `sample` or `variants`. When `restore` covers the stop and a
+`checkpoint` was saved, the snapshot is committed as one `replace_document`
+revision and the reply reports `restored` with any `restore_error`; the restore
+is itself undoable, so nothing is lost silently.
+
+Measured on the committed `reference/motion-quality/flawed` fixture at 65
+samples: the accepted `correct_contact_drift` step turned 1 unaccepted error
+into 0 and added 2 warnings, reported 1544 B before and 1833 B after bridged
+report evidence in a 1903 B reply, and the same request without `motion_repair`
+was 87 B. A `correct_contact_drift` on `broken_loop` raised warnings from 3 to
+4 with no error gain, so it was undone inside the reply at revision 2 and the
+document stayed byte-identical. An `animator_checkpoint` restore after a
+store-refused second step put the fixture back at revision 2 with the
+pre-repair document. `node --test animator/mcp/tests/standalone-motion-repair.mjs`
+covers those decisions, the lock and protected-node refusals, the stale
+revision, the step budget and the restore; `node tests/motion-repair-bridge.mjs`
+from `animator/editor` repeats the improvements, the rejection, the preserved
+exception, the refusals and the restore through the real Chromium bridge.
+
 ## Intent-based timing and motion edits
 
 Every intent listed here maps to a command or tool that already exists, so no
@@ -2857,6 +3064,112 @@ smoothness drop, the reduction `max_error` bound, exact anchor and outside-key
 samples, a locked key and a locked contact window refusal, the pin drift
 before and after, the mirrored pair swap, bad generator requests, and one
 undo per committed revision.
+
+### `animator_motion`: parametric discovery, preview and apply
+
+`animator_motion` is the advertised operation for a rig that carries no clip
+catalogue. One closed argument object takes `operation`:
+
+- `catalogue` performs bounded discovery and never writes. It returns
+  `format`, the closed `kinds` and `styles` lists, the eight templates with
+  `id`, `kind`, `name`, `summary`, `base_duration_s`, `looping`, `requires`
+  and `controls`, the 26 pose presets with their summaries, and - with a
+  document loaded - the `rig` the resolver measured (`roles`, `lengths`,
+  `proportions`, `capabilities`, `missing`, `warnings`) plus a per-template
+  `supported` flag and the roles that template would still need.
+- `preview` returns the resolved plan and never writes. It reports the clip
+  identity, the `controls` it applied, the `phases` (`fraction`, absolute
+  `time_s`, `preset`, `grounded`), the keyed `channels`, `track_count`,
+  `key_count` and the real `key_times`, at an unchanged revision.
+- `apply` writes one revision and one undo step. `template` inserts one new
+  clip with its keys and one annotation tagging it (`roles: [kind]`,
+  `tags: ["parametric", "template:<id>", "style:<style>"]`); `preset` writes
+  the complete `local` transform of every bone the preset moves. Both are a
+  single `replace_document` at `base_revision`, so a refusal leaves the
+  document, the revision and the undo history untouched.
+
+Exactly one of `template` or `preset` is required. A template takes `controls`
+(`clip`, `name`, `looping`, `style`, `amplitude`, `bend`, `travel`,
+`timing.tempo`, `timing.duration_s`, `timing.offset_s`, `phases`); a preset
+takes `amplitude` and `bend`. `apply` requires `base_revision` and refuses a
+clip id that already exists, so a generated clip never repoints another kind's
+tracks and the four procedural generators keep their own kinds in
+`animator_generate`.
+
+A bone lock refuses the whole clip atomically, because the replaced document
+is checked like any other edit; a track, key or time-range lock names an
+existing clip and this operation never writes one. A rig without the roles a
+template needs is refused as `missing_roles` with `details.missing`, and
+`catalogue` reports that before any `apply`. The tool is standalone-only: it
+needs the private document store, so bridge mode keeps `animator_generate`
+and never advertises it, which leaves the bridge `tools/list` unchanged.
+
+```json
+{
+  "operation": "preview",
+  "template": "action_chop"
+}
+```
+
+answers with the authored phrasing, so a caller can name the impact without
+deriving it from a fraction: the chop strikes at `0.4598 s` and follows
+through at `0.55955 s`, while `jump_in_place` lands at `0.9801 s` and absorbs
+at `1.05975 s` and `jump_forward` lands at `1.1205 s` and absorbs at
+`1.2195 s`.
+
+The engine is [`parametric-motion.mjs`](parametric-motion.mjs), which the same
+operation uses in-process. A client that wants the payloads rather than a
+write can still import it:
+
+- `resolveRigRoles(document)` reads the node role annotations first (the
+  stored `target.node` reference, and the `target.id` spelling a composed
+  document may carry) and falls back to a side-aware name grammar, then
+  measures thigh, shin, leg and arm lengths from the rest pose. It returns
+  `roles`, `lengths`, `proportions`, `capabilities` and the `missing` roles
+  instead of guessing a substitute.
+- `buildMotion(document, { template, controls })` returns `patch.operations`
+  (one `create` clip plus its annotations) and `commands` (one `set_keyframe`
+  batch). The eight templates cover jumps, actions and gestures as phase
+  tables of the 26 pose presets, so a rig with other proportions, another
+  naming scheme or an extra spine joint still receives keys at the same
+  phrasing. An unknown template, role, style or control is refused before any
+  write.
+- `clipOf(built)` turns those commands into the schema clip object the
+  one-revision `apply` inserts, so the two paths cannot disagree about the
+  phrasing, the key times or the easing.
+- `buildPose(document, { preset, amplitude, bend })` returns complete `local`
+  node updates for one revision and one undo step.
+- `applyMotion(server, base_revision, request)` drives `animator_patch` then
+  `animator_apply` and reports which stage failed, so a refused key batch is
+  never mistaken for an applied clip; that path is two revisions and leaves
+  the created clip keyless when the batch is refused.
+
+```js
+const rig = resolveRigRoles(document);
+const clip = buildMotion(document, {
+  template: "jump_forward",
+  controls: { timing: { tempo: 1.2 }, amplitude: 1.15, style: "snappy" },
+});
+await server.call("animator_patch", { base_revision, operations: clip.patch.operations });
+await server.call("animator_apply", { base_revision: next, commands: clip.commands });
+```
+
+[`tests/standalone-motion.mjs`](tests/standalone-motion.mjs) is the check for
+the advertised surface: it spawns the real stdio server and speaks JSON-RPC
+itself, importing neither this layer, a helper client, a browser nor the
+bridge. It covers `tools/list` discovery, the bounded catalogue, a preview
+that leaves the revision and the document bytes unchanged, the measured key
+times above, one-revision apply with one undo, stale and missing revisions, an
+existing clip id, a bone lock, a rig that misses roles, the two-stage
+`applyMotion` path including its `keys` stage failure, and measured reference
+poses. `tests/parametric-motion.mjs` additionally drives the
+`reference/humanoid`, marionette and chain rigs through the module APIs, and
+`reference/parametric-previews.mjs` renders one sheet per template and per
+selected pose through `animator_native_preview` under
+`runs/parametric-motion/previews`, recording the key times, byte count and
+SHA-256 of every capture. Template sheets sample every authored key in order,
+including chop impact and follow-through, push extension and hold, and both
+touchdown and absorption for each jump.
 
 ### Limitations
 
@@ -3271,16 +3584,41 @@ an absolute project or a symlink that resolves outside the allowed root is
 `unsafe_asset` and the sidecar never starts. There is no Chromium fallback in
 a private session.
 
+The same sidecar backs `animator_storyboard` and `animator_compare`, because
+their planners forward to whichever preview owner the mode already has. A
+sidecar found by discovery is used by all three, so one build serves a
+standalone sheet, a comparison and a storyboard without per-tool
+configuration.
+
 Build the sidecar once from the repository root (it is not built implicitly by
-the Node server, which never runs Cargo):
+the Node server, which never runs Cargo). Once it exists at
+`runs/target/debug`, no binary variable is needed:
 
 ```sh
 export CARGO_TARGET_DIR="$PWD/runs/target" CARGO_BUILD_JOBS=2 CARGO_INCREMENTAL=0
 cargo build --offline --manifest-path consumers/native-preview/Cargo.toml
-AVENGINE_ANIMATOR_NATIVE_PREVIEW="$PWD/runs/target/debug/avengine-animator-native-preview" \
 AVENGINE_ANIMATOR_NATIVE_PREVIEW_ROOT="$PWD/examples" \
-node animator/mcp/server.mjs
+  node animator/mcp/server.mjs
 ```
+
+Check discovery, the override and the live capability of one host without
+rendering a frame or reading a project:
+
+```sh
+node animator/mcp/native-preview-discovery.mjs
+node animator/mcp/native-preview-discovery.mjs --no-probe
+```
+
+The command prints one JSON object: `sidecar` (`binary`, `source` of
+`override`, `build` or `path`, and the paths that were searched), then
+`configuration` (whether an override was set, the root and whether it is a
+readable directory, the timeout and its error, and the backend family), then
+`capabilities` with the sidecar's protocol revision, limits, framings and the
+adapters the configured backend enumerates without creating a device. `--no-probe`
+answers `capabilities: null`; the exit code is `0` only when a sidecar was
+found and answered. The probe request is the trusted
+`{"capabilities": true}` body on the sidecar's stdin, so it never renders and
+never starts a browser, a launcher server or Playwright.
 
 ### Bridge-only preview tool
 
@@ -3477,9 +3815,12 @@ node --test animator/mcp/tests/standalone-symmetry.mjs # pairing commands and bo
 node --test animator/mcp/tests/standalone-rig-summary.mjs # bounded rig summary roles, pairs, contact chains and unknown nodes over real WASM
 node --test animator/mcp/tests/standalone-contact-windows.mjs # explicit, inferred and unsupported contact windows over real WASM
 node --test animator/mcp/tests/standalone-motion-report.mjs # aggregated report checks, absent evidence, refusals and measured bytes over real WASM
+node --test animator/mcp/tests/standalone-walk-cycle-gait.mjs # walk-cycle gait: authored roles, planted feet, proportions, style, locks, undo and unsupported rigs
+node --test animator/mcp/tests/standalone-walk-sheets.mjs # native walk sheets: full-figure framing, shared camera, contact phases and straight-arm overlap (needs the built sidecar, skips without it)
 node --test animator/mcp/tests/standalone-motion-intents.mjs # composed smooth, reduce, retime, pin, mirror, anticipation and follow-through over real WASM
 node --test animator/mcp/tests/standalone-preview-rollback.mjs # documented inspect, preview, commit and rollback round trip
 node --test animator/mcp/tests/standalone-native-preview.mjs # native preview arguments, containment, failures, immutable store and stdio dispatch
+node --test animator/mcp/tests/native-preview-discovery.mjs # sidecar discovery, explicit override, capability diagnostics and a real textured PNG through stdio (needs the built sidecar for its render step)
 node --test animator/mcp/tests/standalone-storyboard.mjs # storyboard frames, budgets, event/issue sampling and handle expiry
 node --test animator/mcp/tests/standalone-storyboard-detail.mjs # detail crop, poses and onion from a stored sheet, staleness and bounds
 node --test animator/mcp/tests/standalone-storyboard-representative.mjs # representative selection, context reservation, categories and budgets over real WASM

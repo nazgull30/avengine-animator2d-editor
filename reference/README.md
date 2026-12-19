@@ -13,6 +13,7 @@ Run the checks from the repository root:
 node --test reference/projects.test.mjs
 node --test reference/motion-agent.test.mjs
 node --test reference/motion-quality.test.mjs
+node --test reference/review.test.mjs
 ```
 
 The test needs no browser, Cargo build or network access. It loads each project
@@ -35,8 +36,9 @@ UPDATE_REFERENCE_METRICS=1 node --test reference/projects.test.mjs
 | Deforming mesh | [`reference/mesh`](mesh/animator.ron) | 3 nodes, 1 chain, 1 skin | Six-vertex, four-triangle mesh with three weight sets, linear clip and two named poses | The mesh has no texture bytes, so the stage draws the placeholder silhouette and the video exporter refuses it |
 | Sheared affine | [`reference/shear`](shear/animator.ron) | 3 nodes, 1 chain, 1 skin | Keyed X/Y shear on a torso, a child arm and a weighted mesh, with a skewed sprite rect | No texture bytes, so the parity frame compares placeholder geometry only |
 | Textured mesh (example) | [`examples/fabric`](../examples/fabric/animator.ron) | 5 nodes, 1 chain, 1 skin | Weighted cloth bound to its generated pattern PNG, two clips, exported as PNG and WebM | Original generated texture only; no masks, constraints or modifiers |
+| Humanoid | [`reference/humanoid`](humanoid/animator.ron) | 16 nodes, 1 skin, 16 slots | Annotated motion roles on pelvis, chest, head, arms and legs, six contact points, schema v7 tinted artwork with a directional head cue and no clip | No clips, named poses or constraints: [`parametric-previews.mjs`](parametric-previews.mjs) supplies all motion |
 
-Together the six reference documents plus the `fabric` example cover a chain
+Together the seven reference documents plus the `fabric` example cover a chain
 without constraints, a rig where active constraints dominate the pose, a
 mechanical rig driven by an IK arm, shape-only artwork without images, skinned
 mesh deformation with and without texture bytes, and a keyed shear whose slanted
@@ -81,6 +83,33 @@ when a named pose replaces the clip. Poses use `time_s: 0`.
 The exact values, plus every node world translation, every attachment pivot,
 draw order, visibility, the silhouette bounds and the skinned mesh vertices,
 live in [`metrics.json`](metrics.json). Values are rounded to three decimals.
+
+## Parametric pose metrics
+
+`reference/humanoid` carries no clip, so these anchors are the measured result
+of the expressive pose presets rather than stored samples: apply
+`{ operation: "apply", preset }` through `animator_motion` at the current
+revision, then `animator_sample { skin: "humanoid", time_s: 0 }`, then undo.
+Angles are the node's world rotation in degrees, `head face` is the world
+origin of the `head_face` attachment that carries the directional cue, and
+every pose keeps the support foot at `y = 2`.
+
+| Preset | Head | Chest | Head face | Pelvis y | Right hand |
+| --- | --- | --- | --- | --- | --- |
+| `neutral` | `-90.000` | `-90.000` | `(0, 105)` | `52` | `(8, 50)` |
+| `anticipation` | `-85.416` | `-78.541` | `(6.524, 97.054)` | `44.626` | `(-10.606, 50.832)` |
+| `nod_down` | `-67.655` | `-87.135` | `(7.763, 103.691)` | `52` | `(7.390, 49.615)` |
+| `strike_deep` | `-53.331` | `-68.228` | `(19.796, 95.435)` | `47.654` | `(42.724, 54.732)` |
+
+The rig declares schema v7 only to carry per-slot `tint`, so neighbouring parts
+stay apart in a still sheet, and the `head_face` rect sits on the head's `+X`
+axis because a circle reads the same after any rotation. That is what separates
+the poses above: a nod turns the head 22.3 degrees from rest and 17.8 degrees
+from the anticipation crouch while the chest stays within 3 degrees of rest and
+the hips stay at `y = 52`, and the deep strike is 36.7 degrees from rest, 32.1
+degrees from the anticipation and 10.3 degrees apart on the chest, with the cue
+19.8 units forward. `animator/mcp/tests/standalone-motion.mjs` asserts every
+value in this table.
 
 ## Metric format
 
@@ -335,6 +364,17 @@ Nothing here is an example and nothing is shared with the editor: the two rigs
 are four nodes with no artwork or textures, and the check needs no browser,
 Cargo build, network or running server.
 
+## Independent visual review
+
+[`review/`](review/README.md) turns a motion report into a small review sheet and
+an accepted-change record instead of a wall of frames. The triage splits measured
+defects from ambiguity, the sheet is planned over the ambiguous intervals only
+inside one cell budget, two proposals are compared at the sheet's own times, and
+an accepted change needs a rationale and an evidence reference. The check drives
+the standalone MCP tools over the [motion-quality](motion-quality/README.md)
+fixtures, needs no renderer, and writes one deterministic text page under
+`runs/visual-review/`. Automated repair and final visual signoff stay outside it.
+
 ## Limitations
 
 - `metrics.json` is sampler output, not pixels. It catches pose, hierarchy,
@@ -373,3 +413,6 @@ Cargo build, network or running server.
 - The motion-agent numbers are text metrics from one rig. They do not cover
   rendered frames, mesh deformation, root motion, retargeted rigs or any
   second animation archetype.
+- The review evidence is motion-report driven. Its triage mirrors the fixture's
+  `measured_only_kinds`, so a new runtime kind needs a deliberate classification,
+  and the page never certifies pixels, artwork or a final artistic signoff.

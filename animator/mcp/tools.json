@@ -3386,6 +3386,20 @@
           ],
           "type": "object"
         },
+        "motion_repair": {
+          "description": "Try clip corrections one at a time; keep measured improvements and reject regressions. Members follow animator_analyze.",
+          "properties": {
+            "sample_count": {
+              "maximum": 4096,
+              "minimum": 3,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "sample_count"
+          ],
+          "type": "object"
+        },
         "preview": {
           "description": "Return a bounded diff and write nothing.",
           "type": "boolean"
@@ -3811,6 +3825,12 @@
                 "easing": {
                   "$ref": "#/$defs/easing"
                 },
+                "arm_counter_swing": {
+                  "type": "boolean"
+                },
+                "lift_units": {
+                  "type": "number"
+                },
                 "leg_swing_rad": {
                   "type": "number"
                 },
@@ -3840,6 +3860,18 @@
                 },
                 "torso_bob_units": {
                   "$ref": "#/$defs/vec2"
+                },
+                "speed_units_per_s": {
+                  "type": "number"
+                },
+                "stride_units": {
+                  "type": "number"
+                },
+                "support_fraction": {
+                  "type": "number"
+                },
+                "weight_shift_units": {
+                  "type": "number"
                 }
               },
               "required": [
@@ -5492,6 +5524,126 @@
           ],
           "default": "clip",
           "description": "clip fits the samples this request names; document fits one camera over every clip, so separate rows of one sheet share a camera and scale."
+        }
+      }
+    }
+  },
+  {
+    "name": "animator_motion",
+    "description": "Discover, preview or apply one parametric motion template or expressive pose preset on the loaded rig. catalogue lists the closed template and preset tables plus which templates this rig supports; preview returns the resolved clip identity, every absolute key time and the channels it would key without writing; apply writes one new tagged clip, or one full pose, as a single revision and one undo step, and refuses an existing clip id.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "operation"
+      ],
+      "properties": {
+        "operation": {
+          "type": "string",
+          "enum": [
+            "catalogue",
+            "preview",
+            "apply"
+          ],
+          "description": "catalogue writes nothing, preview returns the plan, apply writes it."
+        },
+        "base_revision": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Required by apply; a stale revision is refused before any write."
+        },
+        "template": {
+          "type": "string",
+          "description": "Parametric template id such as action_chop; mutually exclusive with preset."
+        },
+        "preset": {
+          "type": "string",
+          "description": "Expressive pose preset id such as strike_deep; mutually exclusive with template."
+        },
+        "amplitude": {
+          "type": "number",
+          "minimum": 0.25,
+          "maximum": 2
+        },
+        "bend": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 2
+        },
+        "controls": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "clip": {
+              "type": "string"
+            },
+            "name": {
+              "type": "string"
+            },
+            "looping": {
+              "type": "boolean"
+            },
+            "style": {
+              "type": "string",
+              "enum": [
+                "soft",
+                "snappy",
+                "heavy"
+              ]
+            },
+            "amplitude": {
+              "type": "number",
+              "minimum": 0.25,
+              "maximum": 2
+            },
+            "bend": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 2
+            },
+            "travel": {
+              "type": "number"
+            },
+            "timing": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "duration_s": {
+                  "type": "number",
+                  "exclusiveMinimum": 0
+                },
+                "tempo": {
+                  "type": "number",
+                  "exclusiveMinimum": 0
+                },
+                "offset_s": {
+                  "type": "number"
+                }
+              }
+            },
+            "phases": {
+              "type": "array",
+              "minItems": 2,
+              "maxItems": 32,
+              "items": {
+                "type": "object",
+                "required": [
+                  "at",
+                  "preset"
+                ],
+                "properties": {
+                  "at": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 1
+                  },
+                  "preset": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
         }
       }
     }

@@ -3,9 +3,13 @@
 //!
 //! Every generator takes a validated schema v1 document, explicit node
 //! bindings and finite authoring parameters. They return a new editable
-//! [`Clip`] and never mutate the document. No node or scene names are inspected
-//! and no contact, IK, foot-locking or constraint behaviour is inferred or
-//! added.
+//! [`Clip`] and never mutate the document. No node or scene names are inspected.
+//! The walk-cycle generator has two paths: independent limb oscillation, which
+//! adds no contact or constraint behaviour, and a composed planted gait (when a
+//! stride, speed, support, lift, weight-shift or arm-counter-swing control is
+//! present) that solves each bound two-link leg analytically, bakes the solution
+//! into editable rotation keys and adds lateral hip transfer. Neither path adds a
+//! document constraint or an IK target node.
 //!
 //! See `README.md` in this crate for the exact API, keyframe format, ranges and
 //! limitations.
@@ -13,8 +17,8 @@
 use std::fmt;
 
 use avengine_animator_schema::{
-    AnimDocument, Clip, ClipId, Interpolation, Node, NodeId, NodeTransformTrack, ScalarKey, Vec2,
-    Vec2Key, is_valid_id, validate::validate_document,
+    AnimDocument, Clip, ClipId, Interpolation, Node, NodeId, NodeTransformTrack, ScalarKey,
+    Transform2d, Vec2, Vec2Key, is_valid_id, validate::validate_document,
 };
 use serde::{Deserialize, Serialize};
 
@@ -343,6 +347,31 @@ pub struct WalkCycleRequest {
     pub phases: WalkCyclePhases,
     /// Cubic easing for every authored segment.
     pub easing: CubicEasing,
+    /// Optional forward travel per cycle in rig units. When present (or when
+    /// any other composition control below is present) the generator composes
+    /// a planted gait instead of independent limb oscillation. `speed_units_per_s`
+    /// takes precedence and derives the stride from the duration.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stride_units: Option<f64>,
+    /// Optional forward speed in rig units per second.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speed_units_per_s: Option<f64>,
+    /// Fraction of the cycle each foot stays planted, in `0.5..=0.95`.
+    /// Defaults to `0.6` when the gait is composed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub support_fraction: Option<f64>,
+    /// Swing apex height above the ankle rest height, in rig units.
+    /// Defaults to one eighth of the bound leg length.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lift_units: Option<f64>,
+    /// Lateral hip sway amplitude towards the planted foot, in rig units.
+    /// Defaults to zero (no authored weight transfer).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub weight_shift_units: Option<f64>,
+    /// Swing the arms against the same-side leg. Defaults to `true` for a
+    /// composed gait and is ignored by the independent-swing path.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub arm_counter_swing: Option<bool>,
 }
 
 /// Structured procedural authoring failure. Requests are validated before a
@@ -413,6 +442,14 @@ pub enum ProceduralError {
         max: usize,
     },
     TorsoBobWithoutBinding,
+    UnsupportedLimbChain {
+        role: BindingRole,
+        node: NodeId,
+        message: String,
+    },
+    LockedNode {
+        node: NodeId,
+    },
     InvalidResult {
         message: String,
     },
@@ -495,6 +532,19 @@ impl fmt::Display for ProceduralError {
             Self::TorsoBobWithoutBinding => {
                 write!(f, "torso_bob_units requires a torso binding")
             }
+            Self::UnsupportedLimbChain {
+                role,
+                node,
+                message,
+            } => write!(
+                f,
+                "{} limb {node:?} cannot be composed into a planted gait: {message}",
+                role.as_str()
+            ),
+            Self::LockedNode { node } => write!(
+                f,
+                "node {node:?} is locked; unlock it before generating a composed gait"
+            ),
             Self::InvalidResult { message } => {
                 write!(f, "generated clip failed schema validation: {message}")
             }
@@ -1067,11 +1117,23 @@ pub fn generate_squash_stretch_clip(
 /// Generate an editable looping walk-cycle clip for explicitly bound limbs and
 /// an optional torso bob node.
 ///
-/// The returned clip is validated against a clone of `document` and uses only
-/// schema v1 keys with cubic Bezier interpolation. No IK, constraints or foot
-/// locking are added. Zero leg/arm swing omits those rotation tracks; a missing
-/// or zero torso bob omits the torso translation track. The caller inserts the
-/// returned clip; `document` is never modified.
+/// Without a composition control the clip is a limb oscillation: each bound limb
+/// rotates around its document local rotation and no contact behaviour is added.
+/// With `stride_units`, `speed_units_per_s`, `support_fraction`, `lift_units`,
+/// `weight_shift_units` or `arm_counter_swing` present the generator composes a
+/// planted gait instead: each bound leg must resolve to a two-link chain
+/// (`thigh -> shin -> ankle`), the stance ankle is held in the locomotion frame
+/// by an analytic two-link IK baked into editable rotation keys, `lift_units`
+/// arcs the swing foot, `weight_shift_units` sways the shared hip toward the
+/// planted foot, `support_fraction` sets the plant duration and
+/// `arm_counter_swing` swings the arms against their same-side leg. No document
+/// constraint, IK target node or caller-authored assist key is created.
+///
+/// The returned clip is validated against a clone of `document`. Zero leg/arm
+/// swing omits those rotation tracks; a missing or zero torso bob omits the
+/// torso translation track. The caller inserts the returned clip; `document` is
+/// never modified. A bound node already locked in the document is refused with
+/// [`ProceduralError::LockedNode`] before anything is authored.
 pub fn generate_walk_cycle_clip(
     document: &AnimDocument,
     request: &WalkCycleRequest,
@@ -1113,6 +1175,10 @@ pub fn generate_walk_cycle_clip(
         request.phases.torso_phase_offset_cycles,
     )?;
     request.easing.validate()?;
+
+    if request.composes_planted_gait() {
+        return compose_planted_walk_clip(document, request);
+    }
 
     let interpolation = request.easing.interpolation();
     let duration_s = request.duration_s;
@@ -1207,6 +1273,611 @@ pub fn generate_walk_cycle_clip(
     };
     validate_generated_clip(document, &clip)?;
     Ok(clip)
+}
+
+/// Uniform samples per cycle used to bake a composed planted gait.
+const PLANTED_GAIT_SAMPLES: usize = 24;
+/// Support fraction a composed gait uses when the request omits it.
+const DEFAULT_SUPPORT_FRACTION: f64 = 0.6;
+/// Largest accepted support fraction, so every cycle keeps a real swing.
+const MAX_SUPPORT_FRACTION: f64 = 0.95;
+/// Smallest accepted support fraction, so a composed walk keeps double support.
+const MIN_SUPPORT_FRACTION: f64 = 0.5;
+
+impl WalkCycleRequest {
+    /// A request composes a planted gait when any production control is set.
+    /// Without them the generator keeps its independent-swing behaviour.
+    fn composes_planted_gait(&self) -> bool {
+        self.stride_units.is_some()
+            || self.speed_units_per_s.is_some()
+            || self.support_fraction.is_some()
+            || self.lift_units.is_some()
+            || self.weight_shift_units.is_some()
+            || self.arm_counter_swing.is_some()
+    }
+}
+
+/// Rigid 2D affine transform in row form, composed parent-to-child.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Affine2 {
+    a: f64,
+    b: f64,
+    c: f64,
+    d: f64,
+    tx: f64,
+    ty: f64,
+}
+
+impl Affine2 {
+    const IDENTITY: Self = Self {
+        a: 1.0,
+        b: 0.0,
+        c: 0.0,
+        d: 1.0,
+        tx: 0.0,
+        ty: 0.0,
+    };
+
+    fn from_transform(transform: &Transform2d) -> Self {
+        let (sin, cos) = transform.rotation_rad.sin_cos();
+        Self {
+            a: cos * transform.scale.x,
+            b: -sin * transform.scale.y,
+            c: sin * transform.scale.x,
+            d: cos * transform.scale.y,
+            tx: transform.translation.x,
+            ty: transform.translation.y,
+        }
+    }
+
+    fn compose(self, local: Self) -> Self {
+        Self {
+            a: self.a * local.a + self.b * local.c,
+            b: self.a * local.b + self.b * local.d,
+            c: self.c * local.a + self.d * local.c,
+            d: self.c * local.b + self.d * local.d,
+            tx: self.a * local.tx + self.b * local.ty + self.tx,
+            ty: self.c * local.tx + self.d * local.ty + self.ty,
+        }
+    }
+
+    fn translation(self) -> Vec2 {
+        Vec2::new(self.tx, self.ty)
+    }
+
+    /// Map a world-space offset into this frame's local offset.
+    fn inverse_linear(self, vector: Vec2) -> Vec2 {
+        let determinant = self.a * self.d - self.b * self.c;
+        if determined_zero(determinant) {
+            return vector;
+        }
+        Vec2::new(
+            (self.d * vector.x - self.b * vector.y) / determinant,
+            (-self.c * vector.x + self.a * vector.y) / determinant,
+        )
+    }
+}
+
+fn determined_zero(value: f64) -> bool {
+    value.abs() <= 1e-12
+}
+
+/// World matrix of every node under the document's authored locals.
+fn authored_world_transforms(document: &AnimDocument) -> Vec<Affine2> {
+    let nodes = &document.skeleton.nodes;
+    let mut worlds = vec![None; nodes.len()];
+    for index in 0..nodes.len() {
+        authored_world_of(index, nodes, &mut worlds);
+    }
+    worlds
+        .into_iter()
+        .map(|world| world.unwrap_or(Affine2::IDENTITY))
+        .collect()
+}
+
+fn authored_world_of(
+    index: usize,
+    nodes: &[Node],
+    worlds: &mut Vec<Option<Affine2>>,
+) -> Affine2 {
+    if let Some(world) = worlds[index] {
+        return world;
+    }
+    let local = Affine2::from_transform(&nodes[index].local);
+    let world = match &nodes[index].parent {
+        Some(parent) => {
+            let parent_index = nodes
+                .iter()
+                .position(|node| &node.id == parent)
+                .expect("validated document parents exist");
+            authored_world_of(parent_index, nodes, worlds).compose(local)
+        }
+        None => local,
+    };
+    worlds[index] = Some(world);
+    world
+}
+
+fn node_index(nodes: &[Node], id: &NodeId) -> usize {
+    nodes
+        .iter()
+        .position(|node| &node.id == id)
+        .expect("binding validation confirmed the node exists")
+}
+
+/// A bound two-link leg resolved to rest world geometry.
+#[derive(Clone, Debug)]
+struct LimbChain {
+    thigh: usize,
+    shin: usize,
+    foot: usize,
+    thigh_local: f64,
+    shin_local: f64,
+    foot_local: f64,
+    thigh_angle: f64,
+    shin_angle: f64,
+    l1: f64,
+    l2: f64,
+    ankle: Vec2,
+}
+
+fn longest_child(nodes: &[Node], worlds: &[Affine2], index: usize) -> Option<usize> {
+    let origin = worlds[index].translation();
+    let mut best: Option<(usize, f64)> = None;
+    for (child_index, child) in nodes.iter().enumerate() {
+        if child.parent.as_ref() != Some(&nodes[index].id) {
+            continue;
+        }
+        let offset = worlds[child_index].translation();
+        let distance = ((offset.x - origin.x).powi(2) + (offset.y - origin.y).powi(2)).sqrt();
+        if distance > 1e-9 && best.is_none_or(|(_, best_distance)| distance > best_distance) {
+            best = Some((child_index, distance));
+        }
+    }
+    best.map(|(child_index, _)| child_index)
+}
+
+fn limb_chain(
+    document: &AnimDocument,
+    worlds: &[Affine2],
+    role: BindingRole,
+    node: &NodeId,
+) -> Result<LimbChain, ProceduralError> {
+    let nodes = &document.skeleton.nodes;
+    let thigh = node_index(nodes, node);
+    let unresolved = |message: String| ProceduralError::UnsupportedLimbChain {
+        role,
+        node: node.clone(),
+        message,
+    };
+    let shin = longest_child(nodes, worlds, thigh)
+        .ok_or_else(|| unresolved("the bound node has no child joint; a two-link leg is required".to_owned()))?;
+    let foot = longest_child(nodes, worlds, shin).ok_or_else(|| {
+        unresolved("the leg chain ends at one joint; a two-link leg ending in an ankle is required".to_owned())
+    })?;
+
+    let hip = nodes[thigh]
+        .parent
+        .as_ref()
+        .and_then(|parent| nodes.iter().position(|candidate| &candidate.id == parent))
+        .ok_or_else(|| unresolved("the bound node has no parent hip node".to_owned()))?;
+    let _ = hip;
+
+    let thigh_origin = worlds[thigh].translation();
+    let shin_origin = worlds[shin].translation();
+    let ankle = worlds[foot].translation();
+    let l1 = ((shin_origin.x - thigh_origin.x).powi(2) + (shin_origin.y - thigh_origin.y).powi(2)).sqrt();
+    let l2 = ((ankle.x - shin_origin.x).powi(2) + (ankle.y - shin_origin.y).powi(2)).sqrt();
+    if l1 <= 1e-6 || l2 <= 1e-6 {
+        return Err(unresolved(
+            "the leg chain has a zero-length link and cannot be solved".to_owned(),
+        ));
+    }
+
+    Ok(LimbChain {
+        thigh,
+        shin,
+        foot,
+        thigh_local: nodes[thigh].local.rotation_rad,
+        shin_local: nodes[shin].local.rotation_rad,
+        foot_local: nodes[foot].local.rotation_rad,
+        thigh_angle: (shin_origin.y - thigh_origin.y).atan2(shin_origin.x - thigh_origin.x),
+        shin_angle: (ankle.y - shin_origin.y).atan2(ankle.x - shin_origin.x),
+        l1,
+        l2,
+        ankle,
+    })
+}
+
+/// Target ankle offset from its rest position for a normalized cycle phase.
+///
+/// Stance moves the foot backwards at exactly the locomotion speed, so its
+/// position in the locomotion frame is constant. Swing arcs it forwards and
+/// lifts it with a smooth zero-velocity take-off and landing.
+fn planted_foot_offset(
+    phase_cycles: f64,
+    stride_units: f64,
+    support_fraction: f64,
+    lift_units: f64,
+) -> Vec2 {
+    let phase = normalize_phase(phase_cycles);
+    let stance_travel = stride_units * support_fraction;
+    if phase < support_fraction {
+        Vec2::new(
+            stance_travel * 0.5 - stride_units * phase,
+            0.0,
+        )
+    } else {
+        let u = (phase - support_fraction) / (1.0 - support_fraction);
+        let eased = u * u * (3.0 - 2.0 * u);
+        let lift = lift_units * (std::f64::consts::PI * u).sin().powi(2);
+        Vec2::new(-stance_travel * 0.5 + stance_travel * eased, lift)
+    }
+}
+
+fn limb_rotation_keys(
+    base_rotation_rad: f64,
+    delta_rad: f64,
+    time_s: f64,
+) -> ScalarKey {
+    ScalarKey {
+        time_s,
+        value: base_rotation_rad + delta_rad,
+        interpolation: Interpolation::Linear,
+    }
+}
+
+/// Compose a planted, role-based walk cycle: analytic two-link leg IK baked to
+/// editable rotation keys, lateral hip weight transfer, arm counter-swing and
+/// the optional torso bob in one looping clip.
+fn compose_planted_walk_clip(
+    document: &AnimDocument,
+    request: &WalkCycleRequest,
+) -> Result<Clip, ProceduralError> {
+    let world = authored_world_transforms(document);
+    let nodes = &document.skeleton.nodes;
+
+    let left = limb_chain(
+        document,
+        &world,
+        BindingRole::LeftLeg,
+        &request.bindings.left_leg,
+    )?;
+    let right = limb_chain(
+        document,
+        &world,
+        BindingRole::RightLeg,
+        &request.bindings.right_leg,
+    )?;
+    let left_hip = nodes[left.thigh]
+        .parent
+        .as_ref()
+        .map(|parent| node_index(nodes, parent))
+        .expect("limb resolution confirmed a hip");
+    let right_hip = nodes[right.thigh]
+        .parent
+        .as_ref()
+        .map(|parent| node_index(nodes, parent))
+        .expect("limb resolution confirmed a hip");
+    if left_hip != right_hip {
+        return Err(ProceduralError::UnsupportedLimbChain {
+            role: BindingRole::RightLeg,
+            node: request.bindings.right_leg.clone(),
+            message: "both legs must share one hip node for planted composition".to_owned(),
+        });
+    }
+
+    let leg_span = left.l1 + left.l2 + right.l1 + right.l2;
+    let mut authored = vec![
+        left.thigh, left.shin, left.foot, right.thigh, right.shin, right.foot, left_hip,
+    ];
+    if request.arm_swing_rad != 0.0 {
+        authored.push(node_index(nodes, &request.bindings.left_arm));
+        authored.push(node_index(nodes, &request.bindings.right_arm));
+    }
+    if let Some(torso) = &request.bindings.torso {
+        authored.push(node_index(nodes, torso));
+    }
+    for index in authored {
+        if document
+            .locked_bones
+            .iter()
+            .any(|locked| locked == &nodes[index].id)
+        {
+            return Err(ProceduralError::LockedNode {
+                node: nodes[index].id.clone(),
+            });
+        }
+    }
+    if leg_span <= 1e-6 {
+        return Err(ProceduralError::UnsupportedLimbChain {
+            role: BindingRole::LeftLeg,
+            node: request.bindings.left_leg.clone(),
+            message: "the resolved legs have no length".to_owned(),
+        });
+    }
+    let half_span = leg_span * 0.5;
+
+    if let Some(speed) = request.speed_units_per_s {
+        validate_finite("speed_units_per_s", speed)?;
+        if speed < 0.0 || speed > MAX_TRANSLATION_AMPLITUDE_UNITS {
+            return Err(ProceduralError::ParameterOutOfRange {
+                parameter: "speed_units_per_s".to_owned(),
+                value: speed,
+                min: 0.0,
+                max: MAX_TRANSLATION_AMPLITUDE_UNITS,
+            });
+        }
+    }
+    let stride_units = match request.speed_units_per_s {
+        Some(speed) => speed * request.duration_s,
+        None => request.stride_units.unwrap_or(half_span),
+    };
+    validate_finite("stride_units", stride_units)?;
+    if stride_units < 0.0 || stride_units > MAX_TRANSLATION_AMPLITUDE_UNITS {
+        return Err(ProceduralError::ParameterOutOfRange {
+            parameter: "stride_units".to_owned(),
+            value: stride_units,
+            min: 0.0,
+            max: MAX_TRANSLATION_AMPLITUDE_UNITS,
+        });
+    }
+    let support_fraction = request.support_fraction.unwrap_or(DEFAULT_SUPPORT_FRACTION);
+    validate_finite("support_fraction", support_fraction)?;
+    if !(MIN_SUPPORT_FRACTION..=MAX_SUPPORT_FRACTION).contains(&support_fraction) {
+        return Err(ProceduralError::ParameterOutOfRange {
+            parameter: "support_fraction".to_owned(),
+            value: support_fraction,
+            min: MIN_SUPPORT_FRACTION,
+            max: MAX_SUPPORT_FRACTION,
+        });
+    }
+    let lift_units = request.lift_units.unwrap_or(half_span * 0.25);
+    validate_finite("lift_units", lift_units)?;
+    if lift_units < 0.0 || lift_units > MAX_TRANSLATION_AMPLITUDE_UNITS {
+        return Err(ProceduralError::ParameterOutOfRange {
+            parameter: "lift_units".to_owned(),
+            value: lift_units,
+            min: 0.0,
+            max: MAX_TRANSLATION_AMPLITUDE_UNITS,
+        });
+    }
+    let weight_shift_units = request.weight_shift_units.unwrap_or(0.0);
+    validate_finite("weight_shift_units", weight_shift_units)?;
+    if weight_shift_units < 0.0 || weight_shift_units > MAX_TRANSLATION_AMPLITUDE_UNITS {
+        return Err(ProceduralError::ParameterOutOfRange {
+            parameter: "weight_shift_units".to_owned(),
+            value: weight_shift_units,
+            min: 0.0,
+            max: MAX_TRANSLATION_AMPLITUDE_UNITS,
+        });
+    }
+    let duration_s = request.duration_s;
+
+    let hip_local = nodes[left_hip].local.translation;
+    let hip_world = world[left_hip];
+    let hip_parent = nodes[left_hip]
+        .parent
+        .as_ref()
+        .map(|parent| world[node_index(nodes, parent)])
+        .unwrap_or(Affine2::IDENTITY);
+    let left_side = if left.ankle.x <= right.ankle.x { -1.0 } else { 1.0 };
+
+    let legs = [&left, &right];
+    let mut leg_channels: [([Vec<ScalarKey>; 3], f64); 2] = [
+        ([Vec::new(), Vec::new(), Vec::new()], 0.0),
+        (
+            [Vec::new(), Vec::new(), Vec::new()],
+            request.phases.leg_phase_offset_cycles,
+        ),
+    ];
+    let mut hip_keys = Vec::with_capacity(PLANTED_GAIT_SAMPLES + 5);
+    // Author exact keys on every heel strike and toe-off in addition to the
+    // uniform grid, so no interpolated segment straddles a contact boundary.
+    let mut fractions: Vec<f64> = (0..=PLANTED_GAIT_SAMPLES)
+        .map(|sample| sample as f64 / PLANTED_GAIT_SAMPLES as f64)
+        .collect();
+    for offset in [0.0, request.phases.leg_phase_offset_cycles] {
+        for boundary in [0.0, support_fraction] {
+            fractions.push(
+                (boundary - support_fraction * 0.5 - offset).rem_euclid(1.0),
+            );
+        }
+    }
+    fractions.sort_by(|left, right| left.total_cmp(right));
+    fractions.dedup_by(|left, right| (*left - *right).abs() < 1e-12);
+    if let Some(last) = fractions.last_mut() {
+        *last = 1.0;
+    }
+    for fraction in fractions {
+        let time_s = fraction * duration_s;
+        let left_phase = normalize_phase(fraction + support_fraction * 0.5);
+        let sway = weight_shift_units
+            * left_side
+            * (std::f64::consts::TAU * (left_phase - support_fraction * 0.5)).cos();
+        let local_sway = hip_parent.inverse_linear(Vec2::new(sway, 0.0));
+        hip_keys.push(Vec2Key {
+            time_s,
+            value: Vec2::new(hip_local.x + local_sway.x, hip_local.y + local_sway.y),
+            interpolation: Interpolation::Linear,
+        });
+
+        for (index, leg) in legs.iter().enumerate() {
+            let phase = normalize_phase(left_phase + leg_channels[index].1);
+            let offset = planted_foot_offset(phase, stride_units, support_fraction, lift_units);
+            let target = Vec2::new(leg.ankle.x + offset.x, leg.ankle.y + offset.y);
+            let hip_now = Vec2::new(hip_world.tx + sway, hip_world.ty);
+            let dx = target.x - hip_now.x;
+            let dy = target.y - hip_now.y;
+            let raw = (dx * dx + dy * dy).sqrt();
+            let reach = raw.clamp((leg.l1 - leg.l2).abs() + 1e-6, leg.l1 + leg.l2 - 1e-6);
+            let cos_angle = ((leg.l1 * leg.l1 + reach * reach - leg.l2 * leg.l2)
+                / (2.0 * leg.l1 * reach))
+                .clamp(-1.0, 1.0);
+            let bend = cos_angle.acos();
+            let base_angle = dy.atan2(dx);
+            let knee_forward = Vec2::new(
+                hip_now.x + leg.l1 * (base_angle + bend).cos(),
+                hip_now.y + leg.l1 * (base_angle + bend).sin(),
+            );
+            let knee_backward = Vec2::new(
+                hip_now.x + leg.l1 * (base_angle - bend).cos(),
+                hip_now.y + leg.l1 * (base_angle - bend).sin(),
+            );
+            let knee = if knee_forward.x >= knee_backward.x {
+                knee_forward
+            } else {
+                knee_backward
+            };
+            let thigh_angle = (knee.y - hip_now.y).atan2(knee.x - hip_now.x);
+            let shin_angle = (target.y - knee.y).atan2(target.x - knee.x);
+            let thigh_delta = thigh_angle - leg.thigh_angle;
+            let shin_delta = shin_angle - leg.shin_angle;
+            let channels = &mut leg_channels[index].0;
+            channels[0].push(limb_rotation_keys(leg.thigh_local, thigh_delta, time_s));
+            channels[1].push(limb_rotation_keys(
+                leg.shin_local,
+                shin_delta - thigh_delta,
+                time_s,
+            ));
+            channels[2].push(limb_rotation_keys(leg.foot_local, -shin_delta, time_s));
+        }
+    }
+
+    let mut transform_tracks = Vec::new();
+    // The last sample re-evaluates phase 0, so its floating point values can
+    // differ in the last bits. Copy the first sample's values to make the loop
+    // seam bit-exact on every authored channel.
+    for channels in &mut leg_channels {
+        for channel in &mut channels.0 {
+            let first = channel.first().map(|key| key.value);
+            if let (Some(first), Some(last)) = (first, channel.last_mut()) {
+                last.value = first;
+            }
+        }
+    }
+    let first_hip = hip_keys.first().map(|key| key.value);
+    if let (Some(first), Some(last)) = (first_hip, hip_keys.last_mut()) {
+        last.value = first;
+    }
+    transform_tracks.push(rotation_track(
+        &request.bindings.left_leg,
+        std::mem::take(&mut leg_channels[0].0[0]),
+    ));
+    transform_tracks.push(rotation_track(
+        &request.bindings.right_leg,
+        std::mem::take(&mut leg_channels[1].0[0]),
+    ));
+    transform_tracks.push(rotation_track(
+        &nodes[left.shin].id,
+        std::mem::take(&mut leg_channels[0].0[1]),
+    ));
+    transform_tracks.push(rotation_track(
+        &nodes[right.shin].id,
+        std::mem::take(&mut leg_channels[1].0[1]),
+    ));
+    transform_tracks.push(rotation_track(
+        &nodes[left.foot].id,
+        std::mem::take(&mut leg_channels[0].0[2]),
+    ));
+    transform_tracks.push(rotation_track(
+        &nodes[right.foot].id,
+        std::mem::take(&mut leg_channels[1].0[2]),
+    ));
+    if weight_shift_units > 0.0 {
+        transform_tracks.push(NodeTransformTrack {
+            node: nodes[left_hip].id.clone(),
+            translation: hip_keys,
+            rotation: Vec::new(),
+            scale: Vec::new(),
+            shear: Vec::new(),
+        });
+    }
+    append_limb_oscillation_tracks(document, request, &mut transform_tracks);
+
+    let clip = Clip {
+        id: request.clip.clone(),
+        name: request.name.clone(),
+        duration_s,
+        looping: true,
+        mask: None,
+        time_map: None,
+        transform_tracks,
+        attachment_tracks: Vec::new(),
+        draw_order_tracks: Vec::new(),
+        influence_tracks: Vec::new(),
+        mesh_deform_tracks: Vec::new(),
+        events: Vec::new(),
+        color_tracks: Default::default(),
+        path_tracks: Default::default(),
+    };
+    validate_generated_clip(document, &clip)?;
+    Ok(clip)
+}
+
+/// Author the arm counter-swing and optional torso bob on top of the planted
+/// leg keys, so one clip carries the whole gait.
+fn append_limb_oscillation_tracks(
+    document: &AnimDocument,
+    request: &WalkCycleRequest,
+    transform_tracks: &mut Vec<NodeTransformTrack>,
+) {
+    let interpolation = request.easing.interpolation();
+    let duration_s = request.duration_s;
+    if request.arm_swing_rad != 0.0 {
+        let counter_swing = request.arm_counter_swing.unwrap_or(true);
+        let left = node_by_id(document, &request.bindings.left_arm)
+            .expect("binding validation confirmed left arm exists");
+        let right = node_by_id(document, &request.bindings.right_arm)
+            .expect("binding validation confirmed right arm exists");
+        let (left_phase, right_phase) = if counter_swing {
+            (
+                request.phases.arm_phase_offset_cycles,
+                request.phases.leg_phase_offset_cycles + request.phases.arm_phase_offset_cycles,
+            )
+        } else {
+            (0.0, request.phases.leg_phase_offset_cycles)
+        };
+        transform_tracks.push(rotation_track(
+            &request.bindings.left_arm,
+            rotation_keys(
+                left.local.rotation_rad,
+                request.arm_swing_rad,
+                left_phase,
+                duration_s,
+                interpolation,
+            ),
+        ));
+        transform_tracks.push(rotation_track(
+            &request.bindings.right_arm,
+            rotation_keys(
+                right.local.rotation_rad,
+                request.arm_swing_rad,
+                right_phase,
+                duration_s,
+                interpolation,
+            ),
+        ));
+    }
+    if let Some(torso_id) = &request.bindings.torso {
+        if request.torso_bob_units != Vec2::ZERO {
+            let torso =
+                node_by_id(document, torso_id).expect("binding validation confirmed torso exists");
+            transform_tracks.push(NodeTransformTrack {
+                node: torso_id.clone(),
+                translation: translation_keys(
+                    torso.local.translation,
+                    request.torso_bob_units,
+                    request.phases.torso_phase_offset_cycles,
+                    duration_s,
+                    interpolation,
+                ),
+                rotation: Vec::new(),
+                scale: Vec::new(),
+                shear: Vec::new(),
+            });
+        }
+    }
 }
 
 pub(crate) fn node_by_id<'a>(document: &'a AnimDocument, id: &NodeId) -> Option<&'a Node> {

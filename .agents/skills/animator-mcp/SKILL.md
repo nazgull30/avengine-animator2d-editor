@@ -11,7 +11,7 @@ This repository ships a local Animator 2D editor whose document store, sampler a
 
 Both sessions expose the same document tools; pick by whether a browser project is open.
 
-- **Private session** — the standalone stdio server owns an in-process document. It runs on Node with the prebuilt WebAssembly store, so no Rust build is needed: `node animator/mcp/server.mjs` or `npm run mcp`. Use it to inspect or edit a document you open yourself with `animator_open`. When the host configures `AVENGINE_ANIMATOR_NATIVE_PREVIEW` and `AVENGINE_ANIMATOR_NATIVE_PREVIEW_ROOT`, it also serves `animator_native_preview`, which renders the current private revision to a bounded PNG through the local Rust sidecar without a browser. Nothing is shown in a browser tab and no user project is touched.
+- **Private session** — the standalone stdio server owns an in-process document. It runs on Node with the prebuilt WebAssembly store, so no Rust build is needed: `node animator/mcp/server.mjs` or `npm run mcp`. Use it to inspect or edit a document you open yourself with `animator_open`. When the host configures `AVENGINE_ANIMATOR_NATIVE_PREVIEW_ROOT`, it also serves `animator_native_preview`, which renders the current private revision to a bounded PNG through the local Rust sidecar without a browser. The sidecar binary is either the absolute path in `AVENGINE_ANIMATOR_NATIVE_PREVIEW` or, when that variable is unset, the build output this install discovers; `node animator/mcp/native-preview-discovery.mjs` reports which one, the root and the live capabilities without rendering. It also serves `animator_motion`, which lists the parametric jump, action and gesture templates and the expressive pose presets, previews one, or writes one clip or pose as a single revision. Nothing is shown in a browser tab and no user project is touched.
 - **Live session** — the Bridge connects one browser tab to the launcher's bridge child. Tools act on the project the user has open, including their current revision and undo history. This is the only session that also offers the live editor view, asset and motion-library transfers, stage captures, browser preview images and in-tab video export.
 
 Never assume a live session: an unconnected bridge answers tool calls with a `bridge unavailable:` error rather than falling back to a private store. Ask which project to work on when the request could mean either.
@@ -105,6 +105,44 @@ Work from measurements before editing timing.
 7. A `handle` from `animator_storyboard` also serves details from the pixels it already returned, with no new render: `detail: { kind: "crop", cell }` copies one captured cell, `cells` or `start_s`/`end_s` copies a rectangle of captured cells, `kind: "poses"` lays the anchor and `neighbors` (1..2) on each side out as a strip, and `kind: "onion"` ghosts those neighbours over the anchor in warm and cool tints. Cells keep their artwork and caption band pixel for pixel, so timing and framing match the sheet. The document must still be at the handle's revision (`handle_stale`) and the handle must not have expired, the reply is bounded by `max_bytes`, and `discovery` is a single `animator_inspect` read.
 
 Diagnostics are read-only: they never change the revision or history, so measure as often as the question needs.
+
+The judgement half — staging, timing, spacing, arcs, anticipation, squash and stretch, follow-through, overlap, easing, exaggeration and how to keep an accepted deviation — is in [worked motion principles](motion-principles.md); load it when the request is about how a motion should read.
+
+## Repair in bounded steps
+
+When you cannot tell which correction will help, let the tools measure it: add
+`motion_repair` to one `animator_apply` and pass the candidate corrections in
+`commands`. Each step is applied, re-measured with the same aggregated report
+and kept only if unaccepted error findings fall, or stay level while warnings
+fall; a step that raises unaccepted errors or warnings, loses measured check
+coverage, or leaves every count unchanged is undone in the same reply. Stops are
+`exhausted`, `budget`, `regression`, `no_improvement`, `locked`,
+`stale_revision` and `error`, so read `stop`, `accepted`, `rejected`, `steps`,
+`pending` and the bounded `unresolved` findings instead of assuming the whole
+list ran.
+
+- Pass `sample_count`, at least one `thresholds` member or a `contact_windows`
+  list, and `report: { frame_rate }`. `report.exceptions` is preserved on every
+  read and its findings stay in `intentional_finding_count`, so a stylization
+  the author accepted is never counted as a defect or repaired away.
+- Bound the attempt with `max_steps` (accepted edits) and `max_rejections`
+  (rejected and undone edits). The reply reports both budgets and the steps it
+  never tried.
+- Name `checkpoint` before a risky repair. A store or measurement failure
+  restores it by default (`restore: "on_error"`); `"always"` also rolls back
+  after a rejection stop and `"never"` keeps whatever was accepted. A restore is
+  one undoable revision, and `restored`/`restore_error` say what happened.
+- A clip covered by a bone, track, key or time-range lock, or naming a node in
+  `protected_nodes`, is refused with `locked` and a blocker list before any
+  write. Unlock deliberately with the matching `set_locked_*` command when the
+  edit is really wanted; never unlock just to make a repair fit.
+- Redo the whole request against a fresh `base_revision` after a
+  `stale_revision`; the refusal happens before the first step, so no partial
+  repair is left behind.
+- Report the measured evidence (`steps[].before`, `steps[].after`,
+  `report_bytes`) and the remaining `unresolved` findings. A repair that stops
+  at `no_improvement` or `budget` has not fixed the clip, and the reply says
+  which findings are still open.
 
 ## Export is not saving
 
