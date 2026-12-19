@@ -1834,6 +1834,36 @@ export async function createStandalone() {
     return { kind: "object", entries: entries.map(([key, value]) => [key, quoteString(key), value]) };
   }
 
+  /// Compact pose defect summary: complete per-kind counts plus the health
+  /// verdict, never the bounded finding list itself.
+  function poseSummary(report) {
+    const counts = field(report, "counts");
+    const findings = itemsOf(field(report, "findings"));
+    const count = (name) => num(numberValue(field(report, name)) ?? 0);
+    const kindCount = (name) =>
+      counts === undefined ? num(0) : num(numberValue(field(counts, name)) ?? 0);
+    const entries = [
+      ["clip", field(report, "clip") ?? str("")],
+      ["pose", field(report, "pose") ?? nul],
+      ["skin", field(report, "skin") ?? str("")],
+      ["looping", field(report, "looping") ?? bool(false)],
+      ["duration_s", count("duration_s")],
+      ["sample_count", count("sample_count")],
+      ["sample_dt_s", count("sample_dt_s")],
+      ["samples_evaluated", count("samples_evaluated")],
+      ["clipping", field(report, "clipping") ?? bool(true)],
+      ["gap_count", kindCount("gap")],
+      ["detached_part_count", kindCount("detached_part")],
+      ["clipping_count", kindCount("clipping")],
+      ["inverted_triangle_count", kindCount("inverted_triangle")],
+      ["unstable_weights_count", kindCount("unstable_weights")],
+      ["finding_count", num(findings.length)],
+      ["findings_truncated", field(report, "truncated") ?? bool(false)],
+      ["healthy", field(report, "healthy") ?? bool(false)],
+    ];
+    return { kind: "object", entries: entries.map(([key, value]) => [key, quoteString(key), value]) };
+  }
+
   // Analyze argument members in the order the reference struct declares them:
   // that order appears in the `unknown field` list, and it decides which
   // missing member is named. Present members are validated in sorted key order,
@@ -1908,7 +1938,8 @@ export async function createStandalone() {
       const object = requireObject(args, "AnalyzeArgs");
       // `target` sorts last among the members, but a nested probe must already
       // know which adapter validates `thresholds`.
-      const probeTarget = object.target === "mesh" ? "mesh" : "motion";
+      const probeTarget =
+        object.target === "mesh" ? "mesh" : object.target === "pose" ? "pose" : "motion";
 
       /// Ask the adapter to deserialise the given nested members and return the
       /// serde detail of a rejected one, or `null` when they parse.
@@ -1919,6 +1950,19 @@ export async function createStandalone() {
           skin: typeof parsed.skin === "string" ? parsed.skin : "",
           sample_count: typeof parsed.sample_count === "number" ? parsed.sample_count : 1,
         };
+        if (probeTarget === "pose") {
+          // Pose diagnostics own the defect thresholds; the other nested members
+          // are motion-only and rejected by the surface before the adapter.
+          if (members.includes("thresholds") && Object.hasOwn(object, "thresholds")) {
+            request.thresholds = sortMemberKeys(object.thresholds);
+          }
+          const probe = parseTree(animator.pose_diagnostics_json(JSON.stringify(request)));
+          if (booleanValue(field(probe, "ok")) === true) return null;
+          const errorNode = field(probe, "error");
+          if (stringValue(field(errorNode, "code")) !== "parse_error") return null;
+          if (field(errorNode, "variant") !== undefined) return null;
+          return wasmParseDetail(stringValue(field(errorNode, "message")) ?? "");
+        }
         if (probeTarget === "mesh") {
           // Collapse thresholds are the only nested member mesh diagnostics own;
           // `contact_windows` and `joint_limits` are rejected before the adapter.
@@ -1971,7 +2015,7 @@ export async function createStandalone() {
           } else if (key === "skin") {
             parsed.skin = expectString(requireField(object, "skin"));
           } else if (key === "target") {
-            parsed.target = expectVariant(object.target, ["motion", "mesh"]);
+            parsed.target = expectVariant(object.target, ["motion", "mesh", "pose"]);
           }
         } catch (error) {
           if (!(error instanceof ArgumentError)) throw error;
@@ -2003,9 +2047,9 @@ export async function createStandalone() {
         throw new ArgumentError(`missing field \`${missing[0]}\``);
       }
 
-      // Motion-only members have no meaning for mesh triangles; reject them
-      // rather than silently ignoring an argument the caller supplied.
-      if (parsed.target === "mesh") {
+      // Motion-only members have no meaning for the mesh and pose diagnostics;
+      // reject them rather than silently ignoring an argument the caller supplied.
+      if (parsed.target !== "motion") {
         for (const name of ["contact_windows", "joint_limits"]) {
           if (Object.hasOwn(object, name)) {
             return toolText(
@@ -2019,16 +2063,16 @@ export async function createStandalone() {
         }
       }
 
-      // The aggregated report reads the whole document in one request, so a
-      // mesh target has no report to build and a report member outside report
-      // mode is refused rather than silently ignored.
-      if (parsed.mode === "report" && parsed.target === "mesh") {
+      // The aggregated report reads the whole document in one request, so only
+      // the motion target has a report to build and a report member outside
+      // report mode is refused rather than silently ignored.
+      if (parsed.mode === "report" && parsed.target !== "motion") {
         return toolText(
           commandFailure(
             current,
             simpleError(
               "invalid_argument",
-              'target "mesh" applies only to mode "summary" and "full"',
+              `target \"${parsed.target}\" applies only to mode \"summary\" and \"full\"`,
             ),
           ),
           true,
@@ -2060,6 +2104,13 @@ export async function createStandalone() {
         if (parsed.thresholds !== undefined) request.thresholds = parsed.thresholds;
         Object.assign(request, parsed.report ?? {});
         envelope = parseTree(animator.motion_report_json(JSON.stringify(request)));
+      } else if (parsed.target === "pose") {
+        // The shared runtime request is exactly `PoseDiagnosticRequest`: the
+        // clip members plus the pose thresholds. A missing pose stays an
+        // explicit null rather than an omitted member the adapter rejects.
+        request.pose = parsed.pose;
+        if (parsed.thresholds !== undefined) request.thresholds = parsed.thresholds;
+        envelope = parseTree(animator.pose_diagnostics_json(JSON.stringify(request)));
       } else if (parsed.target === "mesh") {
         if (parsed.thresholds !== undefined) request.thresholds = parsed.thresholds;
         envelope = parseTree(animator.diagnose_mesh_triangles_json(JSON.stringify(request)));
@@ -2134,7 +2185,7 @@ export async function createStandalone() {
               object([
                 ["ok", bool(true)],
                 ["revision", num(current)],
-                ["summary", parsed.target === "mesh" ? meshSummary(report) : analyzeSummary(report)],
+                ["summary", parsed.target === "mesh" ? meshSummary(report) : parsed.target === "pose" ? poseSummary(report) : analyzeSummary(report)],
               ]),
             ),
           );

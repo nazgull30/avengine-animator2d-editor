@@ -80,6 +80,7 @@ mod path_deform;
 mod periodic_motion;
 mod path_smoothing;
 mod playback;
+mod pose_diagnostics;
 mod procedural;
 mod procedural_bake;
 mod retarget;
@@ -138,6 +139,15 @@ pub use mesh_diagnostics::{
 pub use mesh_self_intersections::{
     MESH_INTERSECTION_EPSILON, MeshIntersectingTriangle, MeshSelfIntersection,
     MeshSelfIntersectionOptions, mesh_self_intersections,
+};
+pub use pose_diagnostics::{
+    DEFAULT_POSE_MAX_DETACHMENT_GROWTH_UNITS, DEFAULT_POSE_MAX_GAP_UNITS,
+    DEFAULT_POSE_MAX_STRETCH_RATIO, DEFAULT_POSE_MAX_WEIGHT_GRADIENT,
+    DEFAULT_POSE_MIN_OVERLAP_AREA_UNITS2, MAX_POSE_DIAGNOSTIC_FINDINGS,
+    MAX_POSE_DIAGNOSTIC_SAMPLES, MIN_POSE_DIAGNOSTIC_SAMPLES, POSE_SEAM_EPSILON,
+    PoseDefect, PoseDefectCounts, PoseDefectKind, PoseDiagnosticError, PoseDiagnosticOptions,
+    PoseDiagnosticReport, PoseDiagnosticRequest, PoseDiagnosticThresholds, PoseSampleDiagnostics,
+    diagnose_pose_defects, evaluate_pose_defects_at,
 };
 pub use mix::{
     CrossfadeRequest, DiscreteTrackPolicy, MixError, MixLayer, MixLayerMode, MixRequest, crossfade,
