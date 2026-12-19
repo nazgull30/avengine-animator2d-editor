@@ -799,6 +799,62 @@ h3 {
   top: 50%;
   overflow: visible;
 }
+/* Animated slot range mask outline and its draggable polygon handles. */
+.maskHandles {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  overflow: hidden;
+  pointer-events: none;
+}
+.maskHandles svg {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  overflow: visible;
+}
+.maskHandles svg.locked polygon {
+  pointer-events: none;
+}
+.maskHandles .maskVertex {
+  fill: rgba(20, 26, 34, .85);
+  stroke: #78cdff;
+  stroke-width: 1.5;
+  pointer-events: auto;
+  cursor: grab;
+}
+.maskHandles .maskVertex[aria-disabled=true] {
+  stroke: #8d99a6;
+  cursor: not-allowed;
+}
+.maskHint {
+  color: var(--muted);
+}
+/* Mask key lane: authored keys, inactive spans and the playhead controls. */
+.maskLane {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  position: relative;
+}
+.maskLane .maskOff {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  background: repeating-linear-gradient(135deg, rgba(141, 153, 166, .22) 0 4px, transparent 4px 8px);
+  pointer-events: none;
+}
+.maskLane.off .timelineKey {
+  color: #8d99a6;
+}
+.maskLane .maskKeyTools {
+  display: flex;
+  gap: 4px;
+  margin-left: auto;
+}
+.maskPicker select {
+  max-width: 160px;
+}
 .setupTabs {
   display: flex;
   padding: 0 15px 10px;

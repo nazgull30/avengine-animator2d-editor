@@ -27,7 +27,8 @@ document on `replace_document`.
 
 ## Kinds and addressed ids
 
-`node` (alias `joint`, `bone`), `clip`, `slot`, `layer`, `event`.
+`node` (alias `joint`, `bone`), `clip`, `slot`, `layer`, `event`, `clip_mask`
+(alias `clip_masks`).
 
 `annotation` is a read-only kind: `selectTargets` returns one annotation entry
 per annotated object, while `patchTargets` writes annotations through the two
@@ -68,9 +69,9 @@ selectTargets(document, { kinds: ["node", "clip"], ids: ["pelvis", "wave"] });
 
 Query fields (all optional, unknown fields are refused):
 
-- `kinds`: any of `node`, `clip`, `slot`, `layer`, `event` and the read-only
-  `annotation`; default is `["node","clip","slot","layer"]`. Requesting
-  `event` requires `clip`.
+- `kinds`: any of `node`, `clip`, `slot`, `layer`, `event`, `clip_mask` and the
+  read-only `annotation`; default is `["node","clip","slot","layer"]`.
+  Requesting `event` requires `clip`.
 - `role` / `tag`: narrow an annotation page to one stored role or tag; only
   valid together with `kinds: ["annotation"]`, and the two combine as AND.
 - `ids`: addressed lookup. Each id must resolve to exactly one target; an id
@@ -175,6 +176,8 @@ Flat field sets (no deep paths):
 - `slot`: `name`, `bone`, `layer`, `default_attachment` (id or `null`), `draw_order` (i32),
   `blend_mode` (`normal`, `additive`, `multiply` or `screen`).
 - `layer`: `name`, `visible`, `locked`, `mask` (id or `null`).
+- `clip_mask`: `name`, `bone`, `polygon` (at least three points), `first`, `last`
+  (existing slots in document order), `invert`.
 - `event`: `time_s`, `payload` (string→string map).
 
 `create` defaults follow the schema and the editor: identity `rest`/`local`,

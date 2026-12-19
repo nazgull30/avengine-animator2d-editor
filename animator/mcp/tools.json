@@ -795,6 +795,65 @@
               "type": "object"
             },
             {
+              "additionalProperties": false,
+              "properties": {
+                "active": {
+                  "default": true,
+                  "type": "boolean"
+                },
+                "clip": {
+                  "type": "string"
+                },
+                "mask": {
+                  "type": "string"
+                },
+                "offsets": {
+                  "items": {
+                    "$ref": "#/$defs/vec2"
+                  },
+                  "maxItems": 65536,
+                  "type": "array"
+                },
+                "time_s": {
+                  "type": "number"
+                },
+                "type": {
+                  "const": "set_mask_key"
+                }
+              },
+              "required": [
+                "type",
+                "mask",
+                "clip",
+                "time_s"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "clip": {
+                  "type": "string"
+                },
+                "mask": {
+                  "type": "string"
+                },
+                "time_s": {
+                  "type": "number"
+                },
+                "type": {
+                  "const": "remove_mask_key"
+                }
+              },
+              "required": [
+                "type",
+                "mask",
+                "clip",
+                "time_s"
+              ],
+              "type": "object"
+            },
+            {
               "type": "object",
               "additionalProperties": false,
               "required": [
@@ -3849,6 +3908,7 @@
             "slot",
             "layer",
             "event",
+            "clip_mask",
             "annotation"
           ]
         }
@@ -3948,6 +4008,26 @@
                   },
                   "value": {
                     "$ref": "#/$defs/layerCreate"
+                  }
+                }
+              },
+              {
+                "type": "object",
+                "title": "create clip mask",
+                "additionalProperties": false,
+                "required": [
+                  "op",
+                  "kind"
+                ],
+                "properties": {
+                  "op": {
+                    "const": "create"
+                  },
+                  "kind": {
+                    "const": "clip_mask"
+                  },
+                  "value": {
+                    "$ref": "#/$defs/clipMaskCreate"
                   }
                 }
               },
@@ -4069,6 +4149,29 @@
               },
               {
                 "type": "object",
+                "title": "update clip mask",
+                "additionalProperties": false,
+                "required": [
+                  "op",
+                  "kind"
+                ],
+                "properties": {
+                  "op": {
+                    "const": "update"
+                  },
+                  "kind": {
+                    "const": "clip_mask"
+                  },
+                  "id": {
+                    "$ref": "#/$defs/id"
+                  },
+                  "fields": {
+                    "$ref": "#/$defs/clipMaskFields"
+                  }
+                }
+              },
+              {
+                "type": "object",
                 "title": "update clip event",
                 "additionalProperties": false,
                 "required": [
@@ -4168,6 +4271,26 @@
                   },
                   "kind": {
                     "const": "layer"
+                  },
+                  "id": {
+                    "$ref": "#/$defs/id"
+                  }
+                }
+              },
+              {
+                "type": "object",
+                "title": "delete clip mask",
+                "additionalProperties": false,
+                "required": [
+                  "op",
+                  "kind"
+                ],
+                "properties": {
+                  "op": {
+                    "const": "delete"
+                  },
+                  "kind": {
+                    "const": "clip_mask"
                   },
                   "id": {
                     "$ref": "#/$defs/id"
@@ -4407,6 +4530,75 @@
             },
             "mask": {
               "$ref": "#/$defs/idOrNull"
+            }
+          }
+        },
+        "clipMaskCreate": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "id",
+            "bone",
+            "polygon",
+            "first",
+            "last"
+          ],
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/id"
+            },
+            "name": {
+              "type": "string"
+            },
+            "bone": {
+              "$ref": "#/$defs/id"
+            },
+            "polygon": {
+              "type": "array",
+              "minItems": 3,
+              "maxItems": 65536,
+              "items": {
+                "$ref": "#/$defs/vec2"
+              }
+            },
+            "first": {
+              "$ref": "#/$defs/id"
+            },
+            "last": {
+              "$ref": "#/$defs/id"
+            },
+            "invert": {
+              "type": "boolean"
+            }
+          }
+        },
+        "clipMaskFields": {
+          "type": "object",
+          "additionalProperties": false,
+          "minProperties": 1,
+          "properties": {
+            "name": {
+              "type": "string"
+            },
+            "bone": {
+              "$ref": "#/$defs/id"
+            },
+            "polygon": {
+              "type": "array",
+              "minItems": 3,
+              "maxItems": 65536,
+              "items": {
+                "$ref": "#/$defs/vec2"
+              }
+            },
+            "first": {
+              "$ref": "#/$defs/id"
+            },
+            "last": {
+              "$ref": "#/$defs/id"
+            },
+            "invert": {
+              "type": "boolean"
             }
           }
         },

@@ -5,8 +5,8 @@
 //! its inclusive `start_s..=end_s` bounds; it stores no key addresses or
 //! values. Every command is applied to a staged clone of the document; before
 //! the clone is validated this module captures the set of authored transform
-//! key times inside each protected range and compares it with the state the
-//! command produced.
+//! key times plus animated slot range mask key times inside each protected range
+//! and compares it with the state the command produced.
 //!
 //! Comparing the whole in-range set instead of enumerating commands means no
 //! command can reach a protected time by a side effect: inserting a key inside
@@ -29,12 +29,21 @@
 
 use std::collections::BTreeSet;
 
-use avengine_animator_schema::{AnimDocument, ClipId, LockedTimeRange, NodeId, TransformChannel};
+use avengine_animator_schema::{
+    AnimDocument, ClipId, ClipMaskId, LockedTimeRange, NodeId, TransformChannel,
+};
 
 use crate::CommandError;
 
-/// One authored transform key time inside a protected range.
-type KeyTime = (NodeId, TransformChannel, u64);
+/// One authored key time inside a protected range.
+///
+/// Transform keys are addressed by node and channel; animated slot range mask
+/// keys are addressed by mask id. Both are protected by the same clip range.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum KeyTime {
+    Transform(NodeId, TransformChannel, u64),
+    Mask(ClipMaskId, u64),
+}
 
 /// Authored key times of one protected time range.
 ///
@@ -90,8 +99,13 @@ pub fn ensure_locked_time_ranges_unchanged(
                 .keys
                 .symmetric_difference(&current)
                 .next()
-                .map(|(node, channel, bits)| {
-                    format!("{}:{:?}@{}", node.as_str(), channel, f64::from_bits(*bits))
+                .map(|key| match key {
+                    KeyTime::Transform(node, channel, bits) => {
+                        format!("{}:{:?}@{}", node.as_str(), channel, f64::from_bits(*bits))
+                    }
+                    KeyTime::Mask(mask, bits) => {
+                        format!("clip_mask {}@{}", mask.as_str(), f64::from_bits(*bits))
+                    }
                 })
                 .unwrap_or_else(|| "key time".to_owned());
             return Err(CommandError::invalid_argument(format!(
@@ -165,7 +179,7 @@ fn captured_times(document: &AnimDocument, range: &LockedTimeRange) -> BTreeSet<
     for track in &clip.transform_tracks {
         for key in &track.translation {
             if range.contains(key.time_s) {
-                keys.insert((
+                keys.insert(KeyTime::Transform(
                     track.node.clone(),
                     TransformChannel::Translation,
                     key.time_s.to_bits(),
@@ -174,7 +188,7 @@ fn captured_times(document: &AnimDocument, range: &LockedTimeRange) -> BTreeSet<
         }
         for key in &track.rotation {
             if range.contains(key.time_s) {
-                keys.insert((
+                keys.insert(KeyTime::Transform(
                     track.node.clone(),
                     TransformChannel::Rotation,
                     key.time_s.to_bits(),
@@ -183,7 +197,7 @@ fn captured_times(document: &AnimDocument, range: &LockedTimeRange) -> BTreeSet<
         }
         for key in &track.scale {
             if range.contains(key.time_s) {
-                keys.insert((
+                keys.insert(KeyTime::Transform(
                     track.node.clone(),
                     TransformChannel::Scale,
                     key.time_s.to_bits(),
@@ -192,11 +206,23 @@ fn captured_times(document: &AnimDocument, range: &LockedTimeRange) -> BTreeSet<
         }
         for key in &track.shear {
             if range.contains(key.time_s) {
-                keys.insert((
+                keys.insert(KeyTime::Transform(
                     track.node.clone(),
                     TransformChannel::Shear,
                     key.time_s.to_bits(),
                 ));
+            }
+        }
+    }
+    for mask in &document.slot_range_masks {
+        for track in &mask.clip_tracks {
+            if track.clip != range.clip {
+                continue;
+            }
+            for key in &track.keys {
+                if range.contains(key.time_s) {
+                    keys.insert(KeyTime::Mask(mask.id.clone(), key.time_s.to_bits()));
+                }
             }
         }
     }

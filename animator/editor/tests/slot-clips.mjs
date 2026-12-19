@@ -47,6 +47,21 @@ test("sampled slot clipping matches decoded WebM", { timeout: 120000 }, async (t
   });
   await page.getByText(/1 \/ \d+ bound/).waitFor();
   const stage = () => page.locator(".stage canvas").screenshot();
+  // The mask editing overlay is a sibling SVG painted over the canvas box, so
+  // an element screenshot would include its translucent polygon and vertex
+  // circles. These checks judge the rendered artwork, not the editing chrome,
+  // and a seek redraws asynchronously, so a capture waits for two equal shots.
+  await page.addStyleTag({ content: ".maskHandles { visibility: hidden !important; }" });
+  const settle = async () => {
+    let shot = await stage();
+    for (let attempt = 0; attempt < 20; attempt += 1) {
+      await page.waitForTimeout(50);
+      const next = await stage();
+      if (Buffer.compare(shot, next) === 0) return next;
+      shot = next;
+    }
+    return shot;
+  };
   await click("Add range mask");
   const form = page.locator(".rangeMask");
   const bone = form.getByRole("combobox", { name: "Bone", exact: true });
@@ -56,17 +71,17 @@ test("sampled slot clipping matches decoded WebM", { timeout: 120000 }, async (t
   await form.getByLabel("End slot").selectOption("image");
   await form.getByLabel(/polygon/).fill("-40,65\n-40,-65\n100,0");
   await click("Apply range mask");
-  const normal = await stage();
+  const normal = await settle();
   const edit = () => click("Edit Range 1 · mesh – image");
   await edit();
   await form.getByLabel("Invert").check();
   await form.getByRole("button", { name: "Cancel" }).click();
-  assert.ok(normal.equals(await stage()), "cancel changed stage");
+  assert.ok(normal.equals(await settle()), "cancel changed stage");
   await edit();
   assert.equal(await form.getByLabel("Invert").isChecked(), false);
   await form.getByLabel("Invert").check();
   await click("Apply range mask");
-  assert.ok(!normal.equals(await stage()), "invert did not change live stage");
+  assert.ok(!normal.equals(await settle()), "invert did not change live stage");
   assert.equal((await save()).slot_range_masks[0].invert, true);
   await click("Undo");
   const authored = await save();
