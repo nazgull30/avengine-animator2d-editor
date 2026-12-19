@@ -99,8 +99,11 @@ Limits to state in a handoff:
 - Loose RON and JSON keep asset ids, not bytes. A recipient must open the same
   folder, or rebind the images, to see the artwork.
 - PNG and static lossy or lossless WebP pixels are decoded offline within the
-  shared image limits; animated, malformed, truncated or oversized WebP is
-  refused, so re-encode it before binding or converting to a mesh.
+  shared image limits (8192 px per side, 16,777,216 pixels and 32 MiB encoded
+  WebP input); MCP asset files and atlas sheets cap at 16 MiB and the renderer
+  uploads textures only at most 2048 px per side. Animated, malformed, truncated
+  or oversized WebP is refused, so re-encode or resize it before binding or
+  converting to a mesh.
 - The native preview sidecar is built separately and reads the document, not
   the editor stage. Overlays and live view are not available.
 - Video export and portable ZIP transfer are browser UI actions. An agent

@@ -33,7 +33,7 @@ The studio is Node-only: the editor, the launcher and the local MCP server need 
 
 Rust is only needed to change the document store, sampler or batch CLI: rebuild the WebAssembly package with `animator/crates/wasm/build.sh` and the CLI with Cargo. See the [MCP guide](animator/mcp/README.md) and the [developer guide](AGENTS.md) for those commands.
 
-PNG and static WebP textures (lossy or lossless, with straight alpha) load in the editor; native previews decode the same formats and refuse animated WebP. Image headers and WebP inputs are bounded to 8192 pixels per side, 16,777,216 pixels and 32 MiB before decoding, so malformed, truncated or oversized files report a format or limit error and leave any previous binding intact. Native previews need a locally built Rust sidecar (`cargo build --offline --manifest-path consumers/native-preview/Cargo.toml`); no prebuilt native binary is downloaded.
+PNG and static WebP textures (lossy or lossless, with straight alpha) load in the editor; native previews decode the same formats and refuse animated WebP. Image bindings and the shared image validation bound textures to 8192 pixels per side and 16,777,216 pixels; shared WebP decoding also caps encoded input at 32 MiB. Malformed, truncated or oversized files report a format or limit error and leave any previous binding intact. The renderer uploads textures only up to 2048 px per side, so larger images cannot be rendered or previewed even when the decoder accepts them; MCP asset files and atlas sheets are separately capped at 16 MiB. Native previews need a locally built Rust sidecar (`cargo build --offline --manifest-path consumers/native-preview/Cargo.toml`); no prebuilt native binary is downloaded.
 
 ### Build the static site
 

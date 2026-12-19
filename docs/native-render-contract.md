@@ -270,9 +270,14 @@ changes.
 - Decoding stays with the host. The reference native preview and WASM adapter accept
   static WebP through `avengine-animator-image` (lossy VP8, lossless VP8L and
   extended VP8X with straight alpha) under the shared 8192 px per side,
-  16,777,216 pixel and 32 MiB input limits; animated WebP is rejected. Hosts
-  surface the decoder's stable error code instead of uploading an empty or
-  partial bitmap, and re-encode or resize an oversized source before retrying.
+  16,777,216 pixel and 32 MiB input limits; animated WebP is rejected. The WASM
+  adapter and standalone asset pixel paths surface the decoder's stable error
+  code, while MCP atlas pixel operations answer `image_unreadable` and the native
+  preview sidecar answers `unsafe_asset` with that code in the message; hosts
+  never upload an empty or partial bitmap. The renderer separately accepts
+  uploaded textures at most `MAX_TEXTURE_DIMENSION` 2048 px per side (see Size
+  limits below), even when the decoder accepts a larger source; re-encode or
+  resize before retrying.
 - Ownership: the document names bytes, the host resolves them. An adapter must
   not read outside the project root and must not fetch over a network.
 - Upload contract: `Rgba8Unorm`, one mip level, linear min/mag filtering,

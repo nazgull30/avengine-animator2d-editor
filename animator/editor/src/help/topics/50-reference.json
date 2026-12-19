@@ -55,7 +55,7 @@
           "IK blend runs from zero to one, iterations from one to one thousand twenty four, and tolerance must be positive. Clip duration must be greater than zero, and generated clips accept durations between five hundredths of a second and one hour.",
           "Motion analysis accepts between three and four thousand ninety six samples, and each explicit contact window adds two more evaluations to that budget.",
           "Rotation amplitudes for generated clips are limited to half a turn, and translation amplitudes have an explicit upper bound. Requests outside a range are rejected before a clip is built.",
-          "Image bindings and texture decoders accept up to 8192 pixels per side and 16,777,216 pixels per image, and encoded WebP input up to 32 MiB. Animated WebP is refused; malformed, truncated or oversized input is rejected before allocation and leaves the previous binding intact."
+          "Image bindings and shared decoders accept up to 8192 pixels per side and 16,777,216 pixels per image, and shared WebP decoding accepts encoded input up to 32 MiB. The renderer uploads textures only up to 2048 pixels per side. Animated WebP is refused; malformed, truncated or oversized input is rejected before allocation and leaves the previous binding intact."
         ]
       },
       {
@@ -125,7 +125,7 @@
         "paragraphs": [
           "Projects store image asset identifiers, not image bytes. A missing binding draws a flat placeholder rectangle and reports a diagnostic instead of failing silently.",
           "Bind the file again in **Setup**. A shared asset identifier needs one binding, and a failed decode leaves any previous good binding in place, so a wrong drop is safe to retry.",
-          "If a WebP fails with an image-format or dimension error, check that it is static, within 8192 pixels per side and 16,777,216 pixels, and under 32 MiB for native decoding; re-encode it as a static PNG or WebP and bind it again. Lossless WebP matches PNG pixels, while lossy WebP keeps alpha but can shift color."
+          "If a WebP fails with an image-format or dimension error, check that it is static, within 8192 pixels per side and 16,777,216 pixels, and under 32 MiB for native decoding; rendering additionally requires at most 2048 pixels per side. Re-encode or resize it as a static PNG or WebP and bind it again. Lossless WebP matches PNG pixels, while lossy WebP keeps alpha but can shift color."
         ]
       },
       {

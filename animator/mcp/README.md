@@ -79,7 +79,7 @@ host sets these; no tool argument chooses the executable or the root.
 | `project.mjs` | Standalone-only `animator_project`: the opt-in allowed root, relative-path containment, format detection, atomic save and the external-edit and overwrite refusals |
 | `storyboard-detail.mjs` | `animator_storyboard` details: a crop, neighbouring poses or an onion skin copied out of one stored sheet capture without rendering again |
 | `image-labels.mjs` | PNG reader/writer, 5x7 label font and the caption bands a storyboard cell or a comparison sheet composes around artwork, plus the crop and onion detail renderers |
-| `image-alpha.mjs` | Independent PNG alpha coverage for standalone conversion: header bounds, row-major decoding with `node:zlib`, explicit-region checks and the conversion cap |
+| `image-alpha.mjs` | Independent PNG and static WebP alpha coverage for standalone conversion and atlas sheets: header bounds, row-major PNG decoding with `node:zlib`, shared WASM WebP decoding, explicit-region checks and the conversion cap |
 | `assets.mjs` | Standalone `animator_assets`: project-relative listing, binding, byte replacement, region checks, unbinding and alpha-extracted image-to-mesh conversion over the shared project guards |
 | `atlas.mjs` | Standalone `animator_atlas`: bounded summaries, region pages, search, one labelled PNG preview, a read-only bidirectional region-to-attachment join across skins, and version-safe region authoring (`create`, `crop`, `rename`, `adjust`, `import`) over project atlas records and their document attachments, with the shared project guards, trim and quarter-turn reconstruction, measured alpha, an in-memory state-by-state record journal that keeps `animator_undo`, `animator_redo` and a paired `animator_checkpoint` restore in step, and `lock`/`unlock` of attachment authoring locks in the same batch |
 | `atlas-segmentation.mjs` | Shared deterministic alpha segmentation of one atlas page: connected components, sparse and clipped proposals, a confidence per proposal, the area, region and pixel caps, and the merge, split, rectangle, accept and reject corrections the editor and an evaluation reuse |
@@ -3766,12 +3766,16 @@ target, pass, readback and PNG encoding.
 
 Textures resolve under the project root as PNG or `.webp`. Static WebP (lossy VP8,
 lossless VP8L and extended VP8X with straight alpha) decodes through the shared
-bounded decoder, capped at 8192 pixels per side, 16,777,216 pixels and 32 MiB of
-encoded input. Animated, truncated, malformed or oversized WebP textures are
-refused before rendering with the decoder's stable codes (`animated`,
-`truncated`, `malformed`, `input_too_large`, `dimensions_too_large`,
-`unsupported`, `empty`); re-encode them as static PNG or static WebP within the
-limits. The sidecar is built locally with the command below; no prebuilt native
+bounded decoder, whose limits are 8192 pixels per side, 16,777,216 pixels and
+32 MiB of encoded WebP input; PNG textures decode through the sidecar's PNG
+reader. The renderer then accepts uploaded textures at most 2048 px per side
+(`MAX_TEXTURE_DIMENSION`), so a PNG or WebP wider or taller than 2048 px fails
+with `native_preview_failed` even though the decoder allows up to 8192. Animated,
+truncated, malformed or oversized WebP textures are refused before rendering as
+`unsafe_asset`, with the decoder's stable code (`animated`, `truncated`,
+`malformed`, `input_too_large`, `dimensions_too_large`, `unsupported`, `empty`)
+in the message; re-encode or resize them as static PNG or static WebP within the
+renderer limit. The sidecar is built locally with the command below; no prebuilt native
 binary is downloaded.
 
 The closed schema takes `project` (required, relative to
@@ -3978,10 +3982,14 @@ before any byte is read or written.
    `asset`, its document-relative `path`, `root_path`, `bound`, byte `size`,
    `references` (attachments that name it), and, when the header is readable,
    `mime`, `width`, `height` and `native_preview`. Add `include_sha256: true` to
-   hash each file. A readable PNG or static WebP header reports dimensions and
-   `native_preview: true`; a file whose format or limits prevent decoding carries
-   a `note` naming the refusal and the conversion needed. List reads exactly one
-   document snapshot and never decodes pixels.
+   hash each file. `list` reads only the 30-byte header (or the whole file for
+   `include_sha256`) and never decodes pixels: a readable PNG or static WebP
+   header reports `mime`, `width` and `height`. `native_preview` is `true` only
+   for PNG; a WebP entry currently reports `native_preview: false` and the note
+   `the native preview sidecar decodes PNG only; convert this asset to PNG to
+   render it`, even though the sidecar itself decodes static WebP. A malformed
+   or over-limit header reports its `error` message instead of dimensions.
+   List reads exactly one document snapshot.
 2. `{"action":"bind", base_revision, asset, path}` declares an existing
    project image as that asset and commits the change as one
    `replace_document`, so it is a normal revision and one undo step. The path
@@ -4027,11 +4035,20 @@ with `unscoped_write` before any file byte or revision changes; see
 
 Alpha extraction accepts 8-bit, non-interlaced PNG color types 0, 2, 3, 4 and
 6, and static WebP (lossy VP8, lossless VP8L and extended VP8X with alpha)
-wherever PNG pixels are accepted. The shared image limits apply before any
-allocation: 8192 pixels per side, 16,777,216 pixels per image, 32 MiB of encoded
-WebP input, and 1,048,576 pixels for the effective conversion region. Animated,
-malformed, truncated or oversized WebP is refused before conversion with an
-explicit format error; re-encode it as a still PNG or static WebP within the
+wherever PNG pixels are accepted. `bind`, `replace` and `convert` refuse asset
+files over 16 MiB with `file_too_large` before decoding; the shared header and
+decoder limits are 8192 pixels per side, 16,777,216 pixels per image and, for
+the shared WebP decoder, 32 MiB of encoded input (the 16 MiB asset ceiling is
+reached first on MCP asset paths; direct `decodeWebp` and `readAlphaMask` answer
+`input_too_large` above it). The effective conversion region is additionally
+capped at 1,048,576 pixels (`conversion_too_large`). On these pixel paths
+animated, malformed, truncated and over-limit WebP keeps the decoder's stable
+codes (`animated`, `truncated`, `malformed`, `dimensions_too_large`,
+`unsupported`); direct `decodeWebp` also answers `empty` and `input_too_large`,
+and `readAlphaMask` answers `input_too_large` above 32 MiB; invalid
+regions answer `invalid_region` or `region_too_large`, a region outside the
+decoded image answers `region_out_of_bounds`, and a missing shared WASM decoder
+or non-PNG/WebP alpha input answers `unsupported_format`. Re-encode the source as a still PNG or static WebP within the
 limits before retrying.
 
 ### Atlas pages without a browser
@@ -4271,9 +4288,16 @@ Bounds, all reported in `limits`: 24 records per call, 8 MiB of metadata and
 a preview PNG under 4 718 592 bytes, 32 changes (or none beside a `lock` or
 `unlock`), 32 placements and 32 ids per `lock` or `unlock` in one `apply`; a
 request over a bound is
-refused rather than truncated silently. Only PNG sheets are decoded — alpha
-coverage and a preview need pixels, and there is no WebP decoder in Node —
-while a WebP header is still measured for `pages`. The
+refused rather than truncated silently. `pages` measures a PNG or static WebP
+sheet header without decoding pixels (`file_too_large` over 16 MiB, otherwise
+`image_unreadable` for a malformed or over-8192-side / over-16,777,216-pixel
+header). `regions`, `suggest` and `preview` decode PNG sheets with the local
+label decoder and static WebP sheets through the shared committed WASM decoder,
+so alpha coverage, segmentation and labelled previews read the same straight-alpha
+pixels for both formats. Animated, malformed, truncated or over-limit WebP
+sheets, and sheets over 16 MiB, answer `image_unreadable` or `file_too_large`,
+with the decoder's reason named in the message; a sheet size that disagrees with
+the record answers `sheet_size_mismatch`. The
 [character assembly audit](../../docs/character-assembly-atlas-audit.md)
 records why a bounded page exists: the same Spineboy rig costs 1 259 214 B as
 one snapshot and 2 287 B as a five-region atlas page.

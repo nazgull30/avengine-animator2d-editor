@@ -417,7 +417,7 @@
         "title": "What the server can do",
         "paragraphs": [
           "It can inspect and export the document, sample and analyse motion, apply atomic command batches, undo and redo, generate clips, plan storyboards and comparisons, save snapshots and render native previews.",
-          "Asset bindings accept PNG or WebP paths; static lossy and lossless WebP pixels are accepted wherever PNG pixels are, while animated WebP is refused. Native previews decode static WebP textures within 8192 pixels per side, 16,777,216 pixels and 32 MiB, and the sidecar must be built locally rather than downloaded.",
+          "Asset bindings accept PNG or WebP paths; static lossy and lossless WebP pixels are accepted wherever PNG pixels are, while animated WebP is refused. Native previews decode static WebP textures within 8192 pixels per side, 16,777,216 pixels and 32 MiB of encoded WebP input, but the renderer uploads textures only up to 2048 pixels per side: larger textures report `native_preview_failed`, and decoder failures report `unsafe_asset` with the decoder code named in the message. The sidecar must be built locally rather than downloaded.",
           "Keys it writes are ordinary revisions in the document you reopen. Each committed batch is one undo step.",
           "No tool encodes video or writes image files to a path, and there is no live view, stage screenshot or overlay over MCP. Those stay editor features."
         ]

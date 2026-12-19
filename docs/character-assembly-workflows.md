@@ -57,9 +57,9 @@ document; the layer PNGs it wrote stay on disk.
    `arm.stripe`.
 2. **Choose image** binds one PNG or static WebP per asset id; several files
    bind in selection order. Transparent textures keep straight alpha, and PNG and
-   static WebP headers are limited to 8192 px per side and 16,777,216 pixels.
-   One asset id is one file and one binding, shared by every
-   attachment that names it.
+   static WebP headers are limited to 8192 px per side and 16,777,216 pixels; the
+   renderer uploads textures only up to 2048 px per side. One asset id is one
+   file and one binding, shared by every attachment that names it.
 3. Press **Layered assembly** in the toolbar. The panel takes the **Slot**, the
    **PNG asset**, **Source width px** and **Source height px**, **Pivot X px**
    and **Pivot Y px**, a **Quarter turn** and **Rig units per pixel**, then

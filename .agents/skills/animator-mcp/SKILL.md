@@ -23,8 +23,11 @@ variable is unset, the build output this install discovers;
 the live capabilities without rendering. Build that sidecar locally with
 `cargo build --offline --manifest-path consumers/native-preview/Cargo.toml`; no
 prebuilt binary is downloaded. It decodes PNG and static lossy or lossless WebP
-textures (straight alpha) up to 8192 px per side, 16,777,216 pixels and 32 MiB;
-animated WebP is refused.
+textures (straight alpha) with shared limits of 8192 px per side, 16,777,216
+pixels and 32 MiB of encoded WebP input, but the renderer uploads textures only
+up to 2048 px per side. Decoder or format failures answer `unsafe_asset` with
+the decoder code in the message, and larger-than-2048 textures answer
+`native_preview_failed`. Animated WebP is refused.
 
 When it configures `AVENGINE_ANIMATOR_MCP_PROJECT_ROOT`, it also serves
 `animator_motion_library`, which lists, reads, saves, retargets and removes
@@ -201,7 +204,10 @@ These tools run in the same private session when the host names a project root.
 binds a project-relative PNG or WebP, replaces bytes while keeping every declared
 mesh region, unbinds a declaration and converts an image attachment to a mesh
 from the bound PNG or static WebP pixels (static lossy and lossless WebP where
-PNG pixels are accepted; animated WebP is refused). Export, import, ghost
+PNG pixels are accepted; animated WebP is refused). Asset files are capped at
+16 MiB (`file_too_large`) and conversion coverage at 1,048,576 pixels
+(`conversion_too_large`); WebP pixel paths keep decoder codes such as `animated`
+or `dimensions_too_large`. Export, import, ghost
 references and chunked transfers answer `unsupported_operation`: there is no
 browser transfer channel.
 
@@ -227,7 +233,11 @@ proposes regions from one page's own pixels with explicit `corrections`,
 `preview` copies regions into one bounded labelled PNG or writes it to
 `save_path` and answers text only, `links` joins regions with the open
 document's skins in both directions, and `apply` writes record changes plus
-`placements` as one revision whose undo and redo move the record in step. The
+`placements` as one revision whose undo and redo move the record in step. PNG
+and static WebP sheets are decoded for alpha coverage, suggestions and previews
+(static WebP through the shared decoder; 16 MiB sheet, 8192 px per side and
+16,777,216 pixel bounds), while `pages` reads only the header and an undecodable
+sheet answers `image_unreadable`. The
 read-only operations never move a revision, and a record edited outside the
 session answers `atlas_changed`. See
 [Atlas pages without a browser](../../../animator/mcp/README.md#atlas-pages-without-a-browser).
@@ -324,7 +334,7 @@ Diagnostics go to stderr, so stdout stays parseable.
 
 ## Limits
 
-Every result is bounded so one request cannot flood the channel: `animator_native_preview` keeps cells at or below 512 px per side over at most 12 cells, its sidecar reply is bounded, `animator_storyboard` and `animator_compare` image budgets cannot exceed 4,718,592 bytes, an atlas region page caps `limit` at 64, `animator_project` reads at most 32 MiB per file, and `animator_psd` accepts at most 64 MiB, 512 layers, 8192 px per side and 16,777,216 pixels. Texture decoding is bounded to 8192 px per side, 16,777,216 pixels and 32 MiB for WebP input; animated, malformed, truncated or oversized WebP must be re-encoded as static art within those limits rather than retried. `animator_inspect` in summary mode and truncated `animator_select` pages keep context small. When a call reports a bound, narrow the request rather than retrying larger; the exact figures are in the [MCP guide](../../../animator/mcp/README.md).
+Every result is bounded so one request cannot flood the channel: `animator_native_preview` keeps cells at or below 512 px per side over at most 12 cells, its sidecar reply is bounded, `animator_storyboard` and `animator_compare` image budgets cannot exceed 4,718,592 bytes, an atlas region page caps `limit` at 64, `animator_project` reads at most 32 MiB per file, and `animator_psd` accepts at most 64 MiB, 512 layers, 8192 px per side and 16,777,216 pixels. MCP asset files and atlas sheets are capped at 16 MiB, and conversion coverage at 1,048,576 pixels. Shared texture decoding accepts 8192 px per side, 16,777,216 pixels and 32 MiB of encoded WebP input, while the renderer uploads only textures at most 2048 px per side; animated, malformed, truncated or oversized WebP must be re-encoded or resized as static art within those limits rather than retried. `animator_inspect` in summary mode and truncated `animator_select` pages keep context small. When a call reports a bound, narrow the request rather than retrying larger; the exact figures are in the [MCP guide](../../../animator/mcp/README.md).
 
 ## Keep the session private
 

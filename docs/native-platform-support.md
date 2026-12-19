@@ -235,12 +235,14 @@ it. Untested.
 
 Textures resolve only under the allowed root; absolute paths, `..` and symlinks
 that resolve outside it are refused before a file is read, and the sidecar never
-opens the document. PNG and static WebP textures decode through the shared
-bounded `avengine-animator-image` decoder (lossy VP8, lossless VP8L and VP8X
-with straight alpha), capped at 8192 pixels per side, 16,777,216 pixels and
-32 MiB of encoded input. Animated, truncated, malformed or oversized WebP inputs
-are refused with the decoder's stable codes before rendering; re-encode them as
-static PNG or WebP within those limits. Build the sidecar locally with the
+opens the document. PNG textures decode with the sidecar's PNG reader and static WebP
+textures through the shared bounded `avengine-animator-image` decoder (lossy VP8,
+lossless VP8L and VP8X with straight alpha), capped at 8192 pixels per side,
+16,777,216 pixels and 32 MiB of encoded WebP input. The renderer then uploads
+textures only up to 2048 pixels per side, so a larger PNG or WebP fails with
+`native_preview_failed`. Animated, truncated, malformed or oversized WebP inputs
+are refused before rendering as `unsafe_asset` with the decoder's stable code in
+the message; re-encode or resize them as static PNG or WebP within those limits. Build the sidecar locally with the
 command above; no prebuilt native binary is downloaded. Rendering a private
 document succeeds only through the sidecar: a missing binary or root, no
 adapter or a render failure is one `native_preview_unavailable` or
