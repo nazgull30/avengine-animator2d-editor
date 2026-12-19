@@ -15,6 +15,7 @@ import { ProjectMenu } from "./projectUi/ProjectMenu";
 import { ProjectLoading, type LoadingState } from "./projectUi/Loading";
 import { AtlasDialog } from "./projectUi/AtlasDialog";
 import { AtlasViewer, type AtlasViewerEdit } from "./projectUi/AtlasViewer";
+import type { AtlasHighlight } from "./projectUi/atlasPages";
 import type { Command } from "./session/commands";
 import {
   directoryPicker,
@@ -95,6 +96,10 @@ export function ProjectFiles({
   saved,
   opened,
   report,
+  selected,
+  skin,
+  select,
+  onAtlasHighlight,
 }: {
   project: Project;
   portableGuard?: React.Ref<PortableGuard>;
@@ -106,6 +111,14 @@ export function ProjectFiles({
   saved: (portable: boolean) => void;
   opened: (project: Project) => void;
   report: (message: string) => void;
+  /** Bone the editor has selected, so the atlas can follow it. */
+  selected?: string;
+  /** Skin the editor draws; other skins' regions are marked unused. */
+  skin?: string;
+  /** Select a bone in the editor from an atlas region. */
+  select?: (id: string) => void;
+  /** Matching attachments published for the stage highlight. */
+  onAtlasHighlight?: (highlight: AtlasHighlight | null) => void;
 }) {
   const { session, filename } = project;
   const recovery = useRecovery(project);
@@ -674,7 +687,14 @@ export function ProjectFiles({
           textures={session.snapshot().document.textures ?? {}}
           document={session.snapshot().document}
           filename={filename}
-          close={() => showViewer(false)}
+          selectedBone={selected}
+          skin={skin}
+          selectBone={select}
+          onHighlight={onAtlasHighlight}
+          close={() => {
+            onAtlasHighlight?.(null);
+            showViewer(false);
+          }}
           edit={atlasEditApi}
         />
       )}

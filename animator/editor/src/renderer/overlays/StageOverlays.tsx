@@ -52,6 +52,8 @@ export type StageOverlaysProps = {
   path?: BonePath["path"];
   /** Rendered silhouette rings, support points and centre of mass. */
   balance?: BalanceOverlay;
+  /** Region selection from the atlas viewer: its bone and attachment ids. */
+  atlas?: { bone: string | null; attachments: readonly string[] } | null;
   /** Editing pose for gizmo handles; undefined disables dragging. */
   posing?: StagePosing;
   /** Direct motion-path points authored outside the playhead. */
@@ -176,6 +178,7 @@ export function StageOverlays(props: StageOverlaysProps) {
       motion: props.motion,
       path: props.path,
       balance: props.balance,
+      atlas: props.atlas?.attachments,
       handles: grips,
       moving: draft?.id,
       draft: draft?.point,
@@ -191,6 +194,7 @@ export function StageOverlays(props: StageOverlaysProps) {
     props.motion,
     props.path,
     props.balance,
+    props.atlas,
     grips,
     draft,
     size.width,
@@ -218,6 +222,7 @@ export function StageOverlays(props: StageOverlaysProps) {
     target.dataset.origin = `${view.x},${view.y}`;
     target.dataset.mirror = String(!!view.mirror);
     target.dataset.balance = String(props.balance?.silhouette.length ?? 0);
+    target.dataset.atlas = String(props.atlas?.attachments.length ?? 0);
   }, [draws, size.width, size.height, ratio, view, props.balance]);
   useEffect(() => {
     if (!gesture.current) return;

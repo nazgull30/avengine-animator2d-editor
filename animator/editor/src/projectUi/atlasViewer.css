@@ -1,7 +1,13 @@
-/* Texture atlas viewer. A modal that reads the project instead of writing it,
-   so the layout is wide: page and zoom on top, the sheet in the middle, the
-   region list and its details on the right. */
+/* Texture atlas viewer. A non-modal dialog that reads the project instead of
+   writing it, so the layout is wide: page and zoom on top, the sheet in the
+   middle, the region list and its details on the right. Minimized, it becomes
+   a corner chip so the stage and hierarchy underneath stay clickable. */
 .atlasViewer {
+  /* Non-modal so the stage and hierarchy stay usable while it is open. */
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  margin: auto;
   width: min(1240px, 96vw);
   height: min(760px, 92vh);
   padding: 0;
@@ -14,6 +20,23 @@
   border-radius: 10px;
   box-shadow: 0 18px 56px #0007;
   font-size: 13px;
+}
+.atlasViewer.compact {
+  /* A corner chip: the page and the list step aside so the stage and the
+     hierarchy behind the viewer can still be clicked. State and highlight
+     survive, because the viewer stays mounted. */
+  inset: auto 16px 16px auto;
+  margin: 0;
+  width: min(360px, 92vw);
+  height: auto;
+  max-height: 168px;
+}
+.atlasViewer.compact .atlasViewerToolbar,
+.atlasViewer.compact .atlasViewerBody {
+  display: none;
+}
+.atlasViewer.compact .atlasViewerHeader {
+  border-bottom: none;
 }
 .atlasViewer::backdrop {
   background: #10121899;
@@ -193,6 +216,31 @@
 .atlasViewerList button[aria-selected="true"] {
   background: #ffd16622;
   color: #ffd166;
+}
+/* Rows that match the focused region, and rows the editor's bone selects. */
+.atlasViewerList button[data-link] {
+  box-shadow: inset 2px 0 0 #73e5c4;
+}
+.atlasViewerList button[data-followed="on"] {
+  background: #8fd8ff1f;
+  box-shadow: inset 2px 0 0 #8fd8ff;
+}
+.atlasViewerList button[data-unused="on"] {
+  opacity: 0.62;
+}
+.atlasViewerList button[data-unused="on"][aria-selected="true"],
+.atlasViewerList button[data-unused="on"][data-followed="on"] {
+  opacity: 1;
+}
+.atlasViewerFollow {
+  margin: 0;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--line);
+  color: #8fd8ff;
+  font-size: 11px;
+}
+.atlasViewerLinkSummary {
+  color: #b7e8ff;
 }
 .atlasViewerName {
   max-width: 100%;

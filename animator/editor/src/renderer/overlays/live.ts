@@ -11,6 +11,7 @@
 // world translation. Joints are the sampled world origins of every node.
 
 import type { BalanceOverlay } from "../../silhouetteBalance.ts";
+import { atlasOutline } from "./atlas.ts";
 import { balanceOverlay } from "./balance.ts";
 import type { MotionPath } from "../../motionPath";
 import type { StageSample } from "../../sampleStage";
@@ -54,6 +55,8 @@ export type LiveOverlayInput = {
   draft?: WorldPoint;
   /** Rendered silhouette rings, support points and centre of mass. */
   balance?: BalanceOverlay;
+  /** Attachment ids one atlas region or bone selection highlights. */
+  atlas?: readonly string[];
 };
 
 export type SkeletonDraw = {
@@ -140,6 +143,10 @@ export function liveOverlays(input: LiveOverlayInput): OverlayDraw[] {
   } else if (input.motion) {
     draws.push(motionOverlay({ view: input.view, motion: input.motion }));
   }
+  // The atlas highlight sits above the guides so a shared rectangle stays
+  // visible under a motion trail.
+  const atlas = atlasOutline(input.view, input.sample, input.atlas);
+  if (atlas) draws.push(atlas);
   if (input.balance)
     draws.push(balanceOverlay({ view: input.view, balance: input.balance }));
   return draws;

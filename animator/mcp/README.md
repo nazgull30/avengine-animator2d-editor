@@ -80,7 +80,7 @@ host sets these; no tool argument chooses the executable or the root.
 | `image-labels.mjs` | PNG reader/writer, 5x7 label font and the caption bands a storyboard cell or a comparison sheet composes around artwork, plus the crop and onion detail renderers |
 | `image-alpha.mjs` | Independent PNG alpha coverage for standalone conversion: header bounds, row-major decoding with `node:zlib`, explicit-region checks and the conversion cap |
 | `assets.mjs` | Standalone `animator_assets`: project-relative listing, binding, byte replacement, region checks, unbinding and alpha-extracted image-to-mesh conversion over the shared project guards |
-| `atlas.mjs` | Standalone `animator_atlas`: bounded summaries, region pages, search, one labelled PNG preview and version-safe region authoring (`create`, `crop`, `rename`, `adjust`, `import`) over project atlas records and their document attachments, with the shared project guards, trim and quarter-turn reconstruction, measured alpha, an in-memory state-by-state record journal that keeps `animator_undo`, `animator_redo` and a paired `animator_checkpoint` restore in step, and `lock`/`unlock` of attachment authoring locks in the same batch |
+| `atlas.mjs` | Standalone `animator_atlas`: bounded summaries, region pages, search, one labelled PNG preview, a read-only bidirectional region-to-attachment join across skins, and version-safe region authoring (`create`, `crop`, `rename`, `adjust`, `import`) over project atlas records and their document attachments, with the shared project guards, trim and quarter-turn reconstruction, measured alpha, an in-memory state-by-state record journal that keeps `animator_undo`, `animator_redo` and a paired `animator_checkpoint` restore in step, and `lock`/`unlock` of attachment authoring locks in the same batch |
 | `frame-selection.mjs` | Representative frame selection for `animator_storyboard`: category mapping over summary peaks, motion-report findings and contact windows, an even-context reservation and a bounded cell budget |
 | `tools.json` | The single copy of the twenty-two `tools/list` definitions |
 | `tests/` | Node test suites, including the optional external-oracle parity check |
@@ -3588,9 +3588,11 @@ editor downloads that pair from the Project menu; standalone `animator_atlas`
 reads the same record from project files, under the same
 `AVENGINE_ANIMATOR_MCP_PROJECT_ROOT` guard and the same relative-path rules as
 `animator_project` and `animator_assets`. `pages`, `regions` and `preview` are
-read-only: no document is opened and no revision moves. `apply` authors one
-record and, when `placements` name attachments, writes them through the shared
-command layer at the caller's `base_revision`.
+read-only: no document is opened, no revision moves, and no rig snapshot is
+returned. `links` reads the already-open document with one read-only
+`animator_inspect` snapshot and never writes a revision either. `apply` authors
+one record and, when `placements` name attachments, writes them through the
+shared command layer at the caller's `base_revision`.
 
 A region is identified by its asset id inside one sheet, never by a file name,
 index or coordinate, so a region id is `<record path>#<asset>` and survives a
@@ -3622,7 +3624,38 @@ same rectangle; only the asset id tells them apart.
    `r<quarter turns>` and `t<trim w>x<h>` markers. The text envelope repeats
    those labels with each cell's chip rectangle, art size, alpha block and the
    sheet's `width`, `height`, `bytes` and `sha256`; it never carries pixels.
-4. `{"operation":"apply", path, base_revision, preview?, changes, sheet?,
+4. `{"operation":"links", paths, page?, query?, asset?, regions?, slot?,
+   bone?, attachment?, unused?, cursor?, limit?}` joins the records with the
+   open document's skins in both directions. A row carries a compact `region`
+   side (`id`, `page`, `asset`, `x`, `y`, `width`, `height` and the
+   `shared_rect` count of loaded regions at exactly that rectangle) and a
+   compact `usage` side (`id`, `skin`, `slot`, `bone`, `attachment`, `kind`,
+   `asset` and the attachment's declared `region`), plus `match`. One usage id
+   is `<skin>/<slot>#<attachment>`, because an attachment id may repeat across
+   slot groups, and the record's declared `path` bridges a region whose asset
+   id differs from the rig's (`match: "path"`), after the document's own
+   `textures` declaration. Identity is only half of a match: when the usage
+   declares a `region`, only the loaded region at exactly that page rectangle
+   is drawn, so one sheet's 40 rectangles never all answer to each of its 78
+   attachments; a usage without a `region` covers the whole page and matches
+   by identity alone. Without `slot`, `bone` or `attachment` the traversal
+   starts at regions and each selected region reports every attachment that
+   draws it, or one `unused: true` row when nothing does; with one of those
+   filters it starts at usages and each selected attachment reports the
+   regions it draws, or one `unresolved: true` row when no loaded record holds
+   a match. `unused: true` keeps only unused regions and `unused: false` drops
+   them; a geometric attachment draws no region and is never a candidate. The
+   reply adds `direction`, `document.revision`, `summary` (`regions`,
+   `usages`, `matched_regions`, `matched_usages`, `unused_regions` and
+   `unresolved_usages`) and the same `total`, `returned`, `cursor`,
+   `next_cursor` and `truncated` paging fields as `regions`. `limit` defaults
+   to 12 and caps at 32 rows, and a page also stops at 16 KiB of serialized
+   rows, so a 78-attachment rig never returns its full join at once. A
+   `slot`, `bone` or `attachment` filter that selects no image attachment is
+   `not_found`, and `links` without an open document is `not_loaded`.
+
+
+5. `{"operation":"apply", path, base_revision, preview?, changes, sheet?,
    sheet_path?, skin?, placements?, lock?, unlock?}` edits one record in place
    and, when placements are named, the attachments that sample its sheet.
    `changes` is an ordered 1..32 list of `create` (`asset`, `x`, `y`,
@@ -3639,6 +3672,13 @@ same rectangle; only the asset id tells them apart.
    region key and the page `assets` index in step. `lock` and `unlock` name up
    to 32 attachment ids each to authoring-lock or unlock in the same batch, so
    one call can unlock, edit and re-lock without leaving a window open.
+
+The advertised `limit` property keeps one schema range, 1..64, so a client that
+validates its own arguments against `tools/list` still reaches every operation.
+The schema description and each reply's `limits` block state the operation's
+own default and cap (`default_link_limit` 12, `max_link_limit` 32 and
+`max_link_page_bytes` 16 KiB for `links`), and `links` refuses 33 with
+`invalid_argument` instead of silently clamping it.
 
 Trim and rotation are reconstructed from the record alone: `rotated` quarter
 turns are undone counter-clockwise, then `trim` is cropped from the
@@ -3717,10 +3757,11 @@ a legacy record round-trips member for member. Strict scoped editing
 clip.
 
 Bounds, all reported in `limits`: 24 records per call, 8 MiB of metadata and
-16 MiB per sheet, 512 regions per record, 64 region rows and 12 preview cells
-per reply, a preview PNG under 4 718 592 bytes, 32 changes (or none beside a
-`lock` or `unlock`), 32 placements and 32 ids per `lock` or `unlock` in one
-`apply`; a request over a bound is
+16 MiB per sheet, 512 regions per record, 64 region rows, 12 preview cells and
+12 named link regions per reply, 32 link rows within 16 KiB of serialized rows,
+a preview PNG under 4 718 592 bytes, 32 changes (or none beside a `lock` or
+`unlock`), 32 placements and 32 ids per `lock` or `unlock` in one `apply`; a
+request over a bound is
 refused rather than truncated silently. Only PNG sheets are decoded — alpha
 coverage and a preview need pixels, and there is no WebP decoder in Node —
 while a WebP header is still measured for `pages`. The
