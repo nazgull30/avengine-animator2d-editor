@@ -164,6 +164,77 @@ profile and annotate their polish findings with the declared reason and
 `stylization: true`. The key stays outside the review folder, and the run
 starts no model and no paid API, so no image leaves the host.
 
+## Real standalone review run
+
+The same harness runs the metrics-first review from
+[the review workflow](../../reference/review/README.md) on those ten clips:
+`triageFindings` and `planReview` read the same `animator_analyze` report, and
+one bounded storyboard sheet is rendered only where the plan asks for frames.
+Three cases the blinded review left open get one compact follow-up each: one
+160 px row around the disputed interval, under `runs/review-cost-real/followups/`
+with a separate `followups-key.json` outside that folder. Nothing is uploaded.
+
+One run on an Apple M1 over the ten clips and the shared eight sheet times:
+
+| Method | Calls | Images | PNG bytes | Base64 bytes | Text in | Text out |
+| --- | --- | --- | --- | --- | --- | --- |
+| `review` (triage + planned sheet) | 16 | 6 | 138,053 | 184,076 | 2,158 | 26,858 |
+| `followups` (three ambiguous cases) | 3 | 3 | 106,347 | 141,800 | 129 | 249 |
+| `review` plus follow-ups | 19 | 9 | 244,400 | 325,876 | 2,287 | 27,107 |
+| `per_frame` (context) | 250 | 250 | 6,717,904 | 8,957,480 | 5,110 | 15,110 |
+
+- **The review spends text, not images.** Against the 250-call sweep it uses 19
+  calls, 9 images and 96.4% fewer PNG bytes, but 27.1 KB of client text out
+  against 15.1 KB. The saving is image bytes, not provider tokens.
+- **Most clips need no render.** The triage planned a sheet for 6 of 10 clips
+  (one or two 256 px cells each); both clean controls and both accent clips
+  rendered nothing at all.
+- **Follow-ups cover ambiguity only.** Three cases, three 640x160 sheets and
+  106 KB of PNG, kept apart from the key and the main blinded set.
+- **The review stage sees no accent.** It triages against the defect profile, so
+  an intentional accent reads clean and nothing names it; the key's accent
+  evidence comes from the separate polish profile, which is a text read.
+
+## Blinded review score
+
+The review in `runs/blind-sheet-review.json` is scored against the separate
+`answer-key.json` by [`review-cost-real-score.mjs`](tests/review-cost-real-score.mjs),
+which writes `runs/review-cost-real/score.json` and only ever reads the review.
+The criteria separate four failures: a **missed defect** (an expected defect is
+not reported), an **incorrect label** (another defect family is reported, also a
+missed defect), a **false positive** (a clean control or accent is reported as a
+defect) and an **accent** that is preserved but not identified.
+
+One scoring of the ten sheets:
+
+| Measure | Result |
+| --- | --- |
+| Labels matching or preserving the key | 8/10 cases; 80% label accuracy (6 exact matches) |
+| Defect recall | 83.3% (5 of 6 expected defects detected) |
+| Defect precision | 71.4% (5 of 7 reported defects were expected) |
+| Missed defects | 1 (`case-10` timing seam) |
+| Incorrect labels | 1 (`case-10` reported a contact slide) |
+| False positives | 1 (`case-09` clean control read as a silhouette break) |
+| Accents preserved / identified | 2 of 2 preserved; 0 identified |
+
+Both accent cases were reported as "no problem visible": that preserves the
+stylization without naming it. `case-07` named the seam correctly at medium
+confidence and is not charged. The follow-ups target exactly `case-07`,
+`case-09` and `case-10`, so a second pass can test whether the compact evidence
+changes those three answers.
+
+Known limits of the numbers:
+
+- **No paired provider run.** Nothing is sent to a provider, so there are no
+  billed or token counts for either method. Text figures are measured bytes and
+  `bytes / 4` estimates only; no token saving is claimed from byte totals.
+- **Images stay local.** The blinded sheets and follow-ups are prepared for a
+  vision reader, but this harness uploads none of them.
+- **One reviewer, one pass.** The score reflects a single reading of ten sheets;
+  a second reviewer may split the ambiguous cases differently.
+- **The review stage reads the defect profile.** Accent identification therefore
+  depends on the separate polish read, not on the triage below.
+
 ## Regression budgets
 
 Each budget is the measurement with a tenth plus 256 bytes of headroom for
@@ -197,7 +268,8 @@ receipt.
   the intentional accent are still measurable; it does not run a reviewing model
   and cannot claim a reviewer would notice them. The blinded samples prepared
   for Astra review are the hand-off for that comparison; final workflow
-  integration, which needs a provider run, is still pending.
+  integration, which needs a provider run, is still pending. The local score in
+  `score.json` judges one review of those samples, not a provider comparison.
 - **Synthetic artwork in the budgets.** The budget suite stays synthetic so a
   clean clone needs no GPU; its numbers measure accounting. The scratch-rig
   harness covers real renderer compression, but its receipts stay under

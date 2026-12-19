@@ -72,6 +72,31 @@ test("real artwork: both methods share timestamps, the sheet saves PNG bytes", a
   assert.equal(receipt.provider.billed_tokens, null);
   assert.equal(receipt.estimates.image_tokens, null);
 
+  // The metrics-first review reads one report per clip and renders one bounded
+  // sheet only where the triage found an interval to look at.
+  const { review, followups } = receipt;
+  assert.equal(review.clips, receipt.brief.clips.length);
+  assert.equal(review.calls, review.clips + review.planned_sheet_calls);
+  assert.ok(review.planned_sheet_calls > 0 && review.planned_sheet_calls <= review.clips);
+  assert.equal(review.images, review.planned_sheet_calls);
+  assert.ok(review.png_bytes > 0 && review.text_out_bytes > 0);
+  for (const [id, clip] of Object.entries(receipt.per_clip)) {
+    assert.equal(clip.review.calls, 1 + (clip.review.planned_cells > 0 ? 1 : 0), `${id}: triage then sheet`);
+    assert.equal(clip.review.images, clip.review.planned_cells > 0 ? 1 : 0, `${id}: images follow the plan`);
+    assert.ok(["clean", "ambiguous", "defect"].includes(clip.review.verdict));
+  }
+
+  // Follow-ups exist only for the cases the blinded review left open, and they
+  // are compact: a single row of 160 px cells per disputed interval.
+  assert.equal(followups.count, 3);
+  assert.equal(followups.calls, followups.count);
+  assert.equal(followups.images, followups.count);
+  assert.equal(followups.cell_px, 160);
+  assert.ok(followups.png_bytes > 0 && followups.wire_bytes > followups.png_bytes);
+  assert.equal(followups.key_separate, true);
+  assert.ok(!followups.key.startsWith(`${followups.dir}/`), "the follow-up key stays outside its inputs");
+  assert.ok(followups.png_bytes < receipt.totals.storyboard.png_bytes, "follow-ups stay compact");
+
   t.diagnostic(summarize(receipt));
 });
 
@@ -133,5 +158,34 @@ test("real artwork: blinded samples and the answer key stay separate", async (t)
         assert.ok(entry.analyzer.kinds.includes(kind), `${entry.id}: ${kind} detected`);
       }
     }
+  }
+
+  // Follow-up inputs stay blinded and carry only the disputed times.
+  const followupDir = path.resolve(receipt.followups.dir);
+  const followupKeyPath = path.resolve(receipt.followups.key);
+  assert.ok(!followupKeyPath.startsWith(`${followupDir}${path.sep}`));
+  const followupFiles = (await readdir(followupDir)).filter((name) => name.endsWith(".png"));
+  assert.equal(followupFiles.length, receipt.followups.count);
+  const followupManifest = JSON.parse(
+    await readFile(path.join(followupDir, "manifest.json"), "utf8"),
+  );
+  assert.equal(followupManifest.cases.length, receipt.followups.count);
+  for (const sample of followupManifest.cases) {
+    assert.deepEqual(
+      Object.keys(sample).sort(),
+      ["file", "id", "pixel_size", "png_bytes", "times_s"],
+      `${sample.id}: the follow-up manifest stays category-free`,
+    );
+    assert.ok(followupFiles.includes(sample.file));
+    assert.equal(sample.pixel_size, `${sample.times_s.length * 160}x160`);
+  }
+  assert.ok(!(await readdir(followupDir)).some((name) => name.includes("key")));
+  const followupKey = JSON.parse(await readFile(followupKeyPath, "utf8"));
+  const keyClips = new Map(key.cases.map((entry) => [entry.id, entry.clip]));
+  assert.equal(followupKey.cases.length, receipt.followups.count);
+  for (const entry of followupKey.cases) {
+    assert.equal(keyClips.get(entry.id), entry.clip, `${entry.id}: follow-up key agrees with the key`);
+    assert.equal(entry.category, key.cases.find((item) => item.id === entry.id).category);
+    assert.equal(typeof entry.reason, "string");
   }
 });

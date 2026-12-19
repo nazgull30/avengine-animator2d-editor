@@ -27,6 +27,7 @@ import { composeTargets } from "../server.mjs";
 import { createStandalone } from "../standalone.mjs";
 import { composeNativePreview, NATIVE_PREVIEW_BIN_ENV, NATIVE_PREVIEW_ROOT_ENV } from "../native-preview.mjs";
 import { composeStoryboard, STORYBOARD_TOOL } from "../storyboard.mjs";
+import { planReview, triageFindings } from "../../../reference/review/workflow.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.resolve(HERE, "../../..");
@@ -172,6 +173,47 @@ export const SCRATCH_CLIPS = Object.freeze([
   },
 ]);
 
+/**
+ * Compact follow-up evidence, only for the cases the blinded review left open.
+ *
+ * The review in `runs/blind-sheet-review.json` answered eight cases with high or
+ * medium confidence and left these three unsettled: case-07 named the seam but
+ * was unsure, case-09 reported a silhouette break on a clean control, and
+ * case-10 guessed a contact slide on a clip the key calls a seam. Each follow-up
+ * is one small sheet around the disputed interval at the same 24 fps, so a
+ * reviewer sees the wrap or the false positive without a second full sweep.
+ *
+ * The case ids come from the deterministic shuffle in this file; the run fails
+ * loudly if the shuffle ever renumbers them instead of silently retargeting.
+ */
+export const FOLLOWUP_CASES = Object.freeze([
+  Object.freeze({
+    case_id: "case-07",
+    clip: "timing_seam_chest",
+    reason: "medium confidence on a correct timing seam; the wrap needs a nearer look",
+    frames: Object.freeze([22, 23, 0, 1]),
+  }),
+  Object.freeze({
+    case_id: "case-09",
+    clip: "clean_sway",
+    reason: "clean control reported as a silhouette break; the overlap interval needs context",
+    frames: Object.freeze([4, 5, 6, 7]),
+  }),
+  Object.freeze({
+    case_id: "case-10",
+    clip: "timing_seam_body",
+    reason: "low confidence and a mislabel; the wrap is the disputed interval",
+    frames: Object.freeze([22, 23, 0, 1]),
+  }),
+]);
+
+/** Follow-up cells are 160 px so one disputed interval stays a small image. */
+export const FOLLOWUP_CELL_PX = 160;
+/** Analyze sampling for the review stage, matching the committed brief. */
+export const REVIEW_SAMPLE_COUNT = 65;
+/** Bounded planned sheet for the metrics-first review. */
+export const REVIEW_PLAN_CELLS = 4;
+
 /** Review reports the key records next to each sample. */
 const DEFECT_THRESHOLDS = Object.freeze({
   joint_break_units: 0.5,
@@ -301,6 +343,194 @@ function measured(name, args, result, started_at) {
 
 function sumRows(rows, key) {
   return rows.reduce((total, row) => total + (row[key] ?? 0), 0);
+}
+
+/** The report request the review stage triages; thresholds match the key. */
+function reviewProfile(spec) {
+  const request = {
+    clip: spec.id,
+    skin: REAL_BRIEF.skin,
+    sample_count: REVIEW_SAMPLE_COUNT,
+    mode: "report",
+    report: { frame_rate: REAL_BRIEF.fps },
+  };
+  if (spec.category === "timing") request.thresholds = { ...TIMING_THRESHOLDS };
+  else if (spec.category === "contact") {
+    request.thresholds = { ...CONTACT_THRESHOLDS };
+    request.contact_windows = [{ ...spec.contact }];
+  } else if (spec.category === "silhouette") {
+    request.thresholds = { ...SILHOUETTE_THRESHOLDS, ground_nodes: [...spec.ground_nodes] };
+  } else request.thresholds = { ...DEFECT_THRESHOLDS };
+  return request;
+}
+
+/**
+ * Run the real metrics-first review on one clip: triage the report, plan a
+ * bounded sheet over the ambiguous intervals only, and render it when the plan
+ * asks for frames. Returns measured client calls and bytes.
+ */
+async function runReviewStage({ recorder, storyboard, spec }) {
+  const request = reviewProfile(spec);
+  const rows = [];
+  const started = performance.now();
+  const report = await recorder.call("animator_analyze", request);
+  rows.push(measured("animator_analyze", request, report, started));
+  const body = envelopeOf(report);
+  if (body?.ok !== true) throw new Error(`review analyze refused for ${spec.id}`);
+  const triage = triageFindings({
+    findings: body.report.findings ?? [],
+    duration_s: 1,
+    sample_dt_s: 1 / REAL_BRIEF.fps,
+  });
+  const plan = planReview({
+    triage,
+    duration_s: 1,
+    looping: spec.looping,
+    sample_count: REVIEW_PLAN_CELLS,
+    contact_windows: spec.contact ? [{ ...spec.contact }] : [],
+  });
+  if (plan.times.length > 0) {
+    const layout = {
+      columns: Math.min(REAL_BRIEF.columns, plan.times.length),
+      cell_width: REAL_BRIEF.cell_px,
+      cell_height: REAL_BRIEF.cell_px,
+    };
+    const sheetStarted = performance.now();
+    const sheet = await storyboard.call(STORYBOARD_TOOL, {
+      project: REAL_BRIEF.project,
+      clip: spec.id,
+      skin: REAL_BRIEF.skin,
+      times_s: plan.times,
+      layout,
+    });
+    const row = measured(STORYBOARD_TOOL, { times_s: plan.times }, sheet, sheetStarted);
+    if (row.ok !== true || row.image_count !== 1) {
+      throw new Error(`${spec.id}: review sheet failed: ${textOf(sheet).slice(0, 200)}`);
+    }
+    rows.push(row);
+  }
+  return {
+    verdict: triage.verdict,
+    findings: triage.counts.total,
+    defects: triage.counts.defects,
+    ambiguous: triage.counts.ambiguous,
+    planned_times_s: plan.times,
+    planned_cells: plan.times.length,
+    calls: rows.length,
+    images: sumRows(rows, "image_count"),
+    png_bytes: sumRows(rows, "image_png_bytes"),
+    wire_bytes: sumRows(rows, "image_wire_bytes"),
+    text_in_bytes: sumRows(rows, "args_bytes"),
+    text_out_bytes: sumRows(rows, "text_out_bytes"),
+    duration_ms: sumRows(rows, "duration_ms"),
+  };
+}
+
+/**
+ * Render one compact sheet for each ambiguous case, write it under a blinded
+ * folder, and keep the clip mapping in a key outside that folder. Returns the
+ * measured follow-up cost.
+ */
+async function renderFollowups({ native, order }) {
+  const dir = path.join(WORK, "followups");
+  await rm(dir, { recursive: true, force: true });
+  await mkdir(dir, { recursive: true });
+  const rows = [];
+  const manifest = [];
+  const keyCases = [];
+  for (const follow of FOLLOWUP_CASES) {
+    const spec = SCRATCH_CLIPS.find((entry) => entry.id === follow.clip);
+    if (spec === undefined) throw new Error(`follow-up names unknown clip ${follow.clip}`);
+    const index = order.findIndex((entry) => entry.id === follow.clip);
+    const caseId = `case-${String(index + 1).padStart(2, "0")}`;
+    if (caseId !== follow.case_id) {
+      throw new Error(`follow-up ${follow.case_id} now maps to ${caseId}; the shuffle changed`);
+    }
+    const times = frameTimes(follow.frames);
+    const started = performance.now();
+    const result = await native.call("animator_native_preview", {
+      project: REAL_BRIEF.project,
+      clip: spec.id,
+      skin: REAL_BRIEF.skin,
+      times_s: times,
+      cell_width: FOLLOWUP_CELL_PX,
+      cell_height: FOLLOWUP_CELL_PX,
+      columns: times.length,
+    });
+    const row = measured("animator_native_preview", { times_s: times }, result, started);
+    if (row.ok !== true || row.image_count !== 1) {
+      throw new Error(`${spec.id}: follow-up failed: ${textOf(result).slice(0, 200)}`);
+    }
+    const image = imageOf(result);
+    if (image === null) throw new Error(`${spec.id}: follow-up had no PNG`);
+    const bytes = Buffer.from(image.data, "base64");
+    const file = `${caseId}.png`;
+    await writeFile(path.join(dir, file), bytes);
+    rows.push(row);
+    manifest.push({
+      id: caseId,
+      file,
+      times_s: times,
+      png_bytes: bytes.length,
+      pixel_size: `${times.length * FOLLOWUP_CELL_PX}x${FOLLOWUP_CELL_PX}`,
+    });
+    keyCases.push({
+      id: caseId,
+      file,
+      clip: spec.id,
+      clip_name: spec.name,
+      category: spec.category,
+      reason: follow.reason,
+      disputed_times_s: times,
+      png_size: row.png_size,
+    });
+  }
+  await writeFile(
+    path.join(dir, "manifest.json"),
+    `${JSON.stringify(
+      {
+        note:
+          "Blinded follow-up inputs for ambiguous cases only. Ids, files and times; " +
+          "the clip, category and reason are in followups-key.json outside this folder.",
+        prompt:
+          "Re-read only these disputed intervals: does the extra evidence change the " +
+          "earlier label, and on which cells?",
+        cases: manifest,
+      },
+      null,
+      2,
+    )}\n`,
+  );
+  const keyPath = path.join(WORK, "followups-key.json");
+  await writeFile(
+    keyPath,
+    `${JSON.stringify(
+      {
+        note:
+          "Key for the follow-up evidence in followups/. Keep it away from the review " +
+          "inputs. No model, provider call or image upload is involved.",
+        generated_from: "animator/mcp/tests/review-cost-real-artwork.mjs",
+        selected_because: "the blinded review left these cases at medium or low confidence, or wrong",
+        cases: keyCases,
+      },
+      null,
+      2,
+    )}\n`,
+  );
+  return {
+    dir: path.relative(REPO, dir),
+    key: path.relative(REPO, keyPath),
+    key_separate: !path.resolve(keyPath).startsWith(`${path.resolve(dir)}${path.sep}`),
+    count: rows.length,
+    cell_px: FOLLOWUP_CELL_PX,
+    calls: rows.length,
+    images: sumRows(rows, "image_count"),
+    png_bytes: sumRows(rows, "image_png_bytes"),
+    wire_bytes: sumRows(rows, "image_wire_bytes"),
+    text_in_bytes: sumRows(rows, "args_bytes"),
+    text_out_bytes: sumRows(rows, "text_out_bytes"),
+    duration_ms: sumRows(rows, "duration_ms"),
+  };
 }
 
 /** Resolve the sidecar the host configured, or report the gap instead of guessing. */
@@ -489,6 +719,7 @@ export async function runRealArtworkBenchmark({ env = process.env } = {}) {
     const sheetTimes = frameTimes(REAL_BRIEF.sheet_frames);
 
     const perClip = {};
+    const order = shuffle(SCRATCH_CLIPS, 20260601);
     for (const spec of SCRATCH_CLIPS) {
       // Method 1: one preview per frame on the shared grid.
       const sweep = [];
@@ -566,7 +797,32 @@ export async function runRealArtworkBenchmark({ env = process.env } = {}) {
           duration_ms: sheetRow.duration_ms,
         },
       };
+      perClip[spec.id].review = await runReviewStage({ recorder, storyboard, spec });
     }
+
+    const followups = await renderFollowups({ native, order });
+    const review = {};
+    for (const key of [
+      "calls",
+      "images",
+      "png_bytes",
+      "wire_bytes",
+      "text_in_bytes",
+      "text_out_bytes",
+      "duration_ms",
+    ]) {
+      review[key] = sumRows(
+        Object.values(perClip).map((clip) => clip.review),
+        key,
+      );
+    }
+    review.clips = Object.keys(perClip).length;
+    review.planned_sheet_calls = Object.values(perClip).filter(
+      (clip) => clip.review.planned_cells > 0,
+    ).length;
+    review.verdicts = Object.fromEntries(
+      Object.entries(perClip).map(([id, clip]) => [id, clip.review.verdict]),
+    );
 
     const ids = Object.keys(perClip);
     const totals = {
@@ -605,7 +861,6 @@ export async function runRealArtworkBenchmark({ env = process.env } = {}) {
     };
 
     // Review samples: same eight times, one sheet per clip, shuffled ids.
-    const order = shuffle(SCRATCH_CLIPS, 20260601);
     const cases = [];
     const keyCases = [];
     for (let index = 0; index < order.length; index += 1) {
@@ -649,6 +904,7 @@ export async function runRealArtworkBenchmark({ env = process.env } = {}) {
         verdict_ok: verdict.ok,
       });
     }
+    // Follow-up evidence: ambiguous cases only, compact cells, key outside.
     await writeFile(
       path.join(blinded, "manifest.json"),
       `${JSON.stringify(
@@ -706,6 +962,8 @@ export async function runRealArtworkBenchmark({ env = process.env } = {}) {
       per_clip: perClip,
       totals,
       savings,
+      review,
+      followups,
       provider: {
         measured: false,
         provider_calls: 0,
