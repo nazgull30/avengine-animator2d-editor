@@ -4,7 +4,8 @@ import type { AnimDocument } from "./session/types";
 import {
   EMPTY_KEY_CLIPBOARD, EMPTY_KEY_SELECTION, applyKeyBatch, clipKeyIds, copyKeys,
   keyId, keySelection, laneKeyIds, parseKeyId, planDeleteKeys, planMoveKeys,
-  planPasteKeys, planRescaleKeys, planSnapKeys, rangeKeys, toggleKey, writtenKeyIds,
+  planPasteKeys, planRescaleKeys, planSnapKeys, rangeKeys, selectKeys, toggleKey,
+  writtenKeyIds,
   type KeyBatchPlan, type KeyBatchTarget, type KeySelection, type TransformChannel,
 } from "./keyBatch";
 import { resolveShortcut } from "./shortcuts";
@@ -65,6 +66,25 @@ export function useMultiKeys({
       setPicked({ clip, revision, selection: toggleKey(selection, id) });
     } else if (!ids.includes(id)) single(channel, time);
   }
+  // A track summary dot addresses every channel keyed at that exact time.
+  function pickTime(
+    target: string,
+    time: number,
+    e?: Pick<MouseEvent, "ctrlKey" | "metaKey">,
+  ) {
+    const time_s = Number(time);
+    if (!Number.isFinite(time_s)) return;
+    const found = clipKeyIds(doc, clip).filter((id) => {
+      const ref = parseKeyId(id);
+      return !!ref && ref.node === target && ref.time_s === time_s;
+    });
+    if (!found.length) return;
+    const add = !!e && (e.ctrlKey || e.metaKey);
+    const merged = add
+      ? selectKeys(selection, found, "add")
+      : keySelection(found, found[found.length - 1]);
+    setPicked({ clip, revision, selection: merged });
+  }
   function commit(build: () => KeyBatchPlan) {
     mutate(() => {
       const plan = build();
@@ -112,8 +132,8 @@ export function useMultiKeys({
     run();
     return true;
   }
-  return { count: ids.length, copied: clipboard.keys.length, byNode, single, pick, has,
-    shift, scale, snap, remove, copy, paste, clear, shortcut };
+  return { count: ids.length, copied: clipboard.keys.length, byNode, single, pick,
+    pickTime, has, shift, scale, snap, remove, copy, paste, clear, shortcut };
 }
 
 export type MultiKeys = ReturnType<typeof useMultiKeys>;
