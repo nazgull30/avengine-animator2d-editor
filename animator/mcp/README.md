@@ -3835,6 +3835,35 @@ rate, and an enabled target stack needs `target_stack` (`live` or `suppress`),
 exactly as in the bridged tool. Both cases report `retarget_error` with the
 runtime's own `kind` when the caller leaves them out.
 
+The end-to-end cross-rig acceptance is `tests/standalone-cross-rig.mjs`. It
+spawns the real stdio server with a temporary `AVENGINE_ANIMATOR_MCP_PROJECT_ROOT`,
+regenerates the parametric preset and walk intent on three uniform scales, saves a
+generated clip, retargets it with `animator_motion_library.apply`, checks
+contacts, the authored knee limit, translation scaling and the refusal cases,
+then runs one measured `motion_repair` and undoes it. Its uniform control
+scales bone lengths, rest translations, sprite pivots and sizes, and authored
+contact points together, and the walk request alternates its legs, so a joint
+seam or a support foot off the ground in a sheet is a motion defect rather than
+a fixture artefact. Uniform scaling is also the control that proves the confound:
+the 0.7x, 1x and 1.4x sheets are byte-identical because the sidecar fits one
+camera per project and rescales the only difference away, while the documents,
+keys and sampled contacts differ in units. The same file therefore builds
+proportion rigs that trade leg length for torso length at one figure height,
+derive every sprite from its own bone, and hold one rest ankle height, one
+constant arm length and one absolute step, so their fitted zoom and centre
+coincide (asserted to 0.2 percent and a quarter of a unit, then measured from
+pixels) and their sheets must differ. A nonuniform transfer onto the long-legs
+rig goes through an explicit `node_map`, keeps every mapped rotation and takes
+the target rest plus the unscaled source delta as its documented translation
+rule. Representative native sheets are written under `runs/cross-rig-native/`
+with an index of clips, times, byte counts, SHA-256 values, the fitted camera and
+the painted box of every cell for separate visual review. No browser, bridge or
+direct WebAssembly import is involved:
+
+```sh
+node --test animator/mcp/tests/standalone-cross-rig.mjs
+```
+
 Check discovery, the override and the live capability of one host without
 rendering a frame or reading a project:
 
@@ -4134,6 +4163,7 @@ node --test animator/mcp/tests/standalone.mjs         # standalone tool surface
 node --test animator/mcp/tests/standalone-validation.mjs # malformed requests and stale revisions over the JSON-RPC loop
 node --test animator/mcp/tests/standalone-checkpoint.mjs # checkpoint save, restore, compare, isolation over real WASM
 node --test animator/mcp/tests/standalone-motion-library.mjs # snapshots, collisions, partial transfer, shared-store serialisation and reopen
+node --test animator/mcp/tests/standalone-cross-rig.mjs      # regeneration, proportions, retarget, limits, repair and native sheets
 node --test animator/mcp/tests/standalone-variants.mjs # two-proposal sample comparison over real WASM
 node --test animator/mcp/tests/standalone-mesh-weights.mjs  # mesh weight commands over real WASM
 node --test animator/mcp/tests/standalone-mesh-correctives.mjs # corrective shapes over real WASM
