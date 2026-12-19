@@ -483,8 +483,8 @@ impl Geometry {
     ///
     /// A quad with a non-positive size, a mesh with fewer than three
     /// vertices or no triangle, or a mesh whose triangles are all collinear
-    /// cannot add a pixel and is rejected rather than drawn as a degenerate
-    /// triangle.
+    /// cannot add a pixel and is left out of the draw list by
+    /// [`DrawList::from_sample`] rather than drawn as a degenerate triangle.
     #[must_use]
     pub fn is_degenerate(&self) -> bool {
         match self {
@@ -719,6 +719,11 @@ impl DrawList {
     ///
     /// Returns [`BuildError`] for a non-finite transform, a polygon that cannot
     /// be triangulated, and a mesh whose supplied topology is inconsistent.
+    /// A drawable whose transform collapses it to no area - the ordinary way a
+    /// rig hides an element, such as the tank's muzzle smoke resting at a zero
+    /// bone scale - is omitted from the list instead of failing the frame,
+    /// because it cannot contribute a pixel. A zero-size or zero-radius
+    /// attachment and an untriangulable polygon stay validation errors.
     pub fn from_sample(
         sample: &Sample,
         meshes: &[MeshDraw],
@@ -814,8 +819,14 @@ impl DrawList {
                     )?,
                 ),
             };
-            if !geometry.is_finite() || geometry.is_degenerate() {
+            if !geometry.is_finite() {
                 return Err(BuildError::NonFiniteGeometry { slot, attachment });
+            }
+            if geometry.is_degenerate() {
+                // The transform collapsed this drawable to no area, so it adds no
+                // pixel. Hidden-by-zero-scale is ordinary authoring and the rest
+                // of the frame still has to present: skip the item, do not fail.
+                continue;
             }
             items.push(DrawItem {
                 slot,

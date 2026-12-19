@@ -871,12 +871,19 @@ layout.
   explicit/inferred/ambiguous/unpaired resolution; WASM exposes the same
   inspection as `symmetry_json` and the commands through `apply_command_json`.
   `animator_inspect { mode: "rig" }` and `rig_summary_json` compose existing
-  annotation roles, explicit pairs and kinematic chains into one bounded
-  deterministic rig summary with unannotated skeleton nodes listed as unknown.
+  annotation roles, explicit pairs, kinematic chains, authored contact points
+  and the editor's joint vocabulary into one bounded deterministic rig summary
+  with unannotated skeleton nodes listed as unknown, derived role hints that
+  never override an annotation, and ambiguous hints reported instead of chosen.
   Inferred candidates come from a caller-supplied suffix vocabulary and/or
   explicit references, are filtered to existing objects, and are reported in
   deterministic `ObjectRef` order, with ties marked ambiguous instead of
-  chosen. No new MCP tool, UI surface or document field is added.
+  chosen. `animator_inspect { mode: "contact_windows", clip }` is the separate
+  temporal read for one clip: authored `foot_lock` intervals stay explicit and
+  stationary authored contact or support points become bounded inferred
+  windows in seconds, while entries without evidence are reported as
+  unsupported instead of a guessed interval. No new MCP tool, UI surface or
+  document field is added.
 - Limitations: pairs carry no mirror axis, sign, weight or per-role override;
   there is no transitive or group symmetry, no inference from annotations and
   no constraint that mirrored objects share a parent or kind. Mirroring a

@@ -381,6 +381,13 @@ export type ContactPointsEnvelope =
     } & import("./types").ContactPointsResult)
   | FailureEnvelope;
 
+export type ContactWindowsEnvelope =
+  | ({
+      ok: true;
+      revision: number;
+    } & import("./types").ContactWindowsResult)
+  | FailureEnvelope;
+
 export type SampleEnvelope =
   | { ok: true; revision: number; sample: import("./types").Sample }
   | FailureEnvelope;

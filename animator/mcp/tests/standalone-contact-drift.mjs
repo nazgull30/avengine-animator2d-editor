@@ -332,4 +332,119 @@ describe("standalone persistent contact drift correction", () => {
     assert.equal(stale.revision, 2);
     assert.deepEqual(await snapshot(), beforeStale);
   });
+
+  // Regression: a second correction over the same window recomputes the bridge
+  // key from the first one and used to write a duplicate time, so the committed
+  // clip failed every later validation with InvalidKeys.
+  test("repeated corrections keep the clip valid for later writes, save and undo", async () => {
+    await authorPoint();
+    const window = { ...correction, start_s: 0.1, end_s: 0.4 };
+    const lockedKey = { clip: "plant", node: "foot", channel: "rotation", time_s: 1.0 };
+    const locked = envelopeOf(
+      await tools.call("animator_apply", {
+        base_revision: 1,
+        command: { type: "set_locked_keys", keys: [lockedKey] },
+      }),
+    );
+    assert.equal(locked.revision, 2);
+
+    const footTimes = async () => {
+      const current = await snapshot();
+      return current.document.clips[0].transform_tracks
+        .find((track) => track.node === "foot")
+        .translation.map((key) => key.time_s);
+    };
+    const assertIncreasing = (times) => {
+      for (let index = 1; index < times.length; index += 1) {
+        assert.ok(
+          times[index] > times[index - 1],
+          `key times must stay strictly increasing: ${times[index]} after ${times[index - 1]}`,
+        );
+      }
+    };
+
+    const first = envelopeOf(
+      await tools.call("animator_apply", { base_revision: 2, command: window }),
+    );
+    assert.equal(first.revision, 3);
+    assertIncreasing(await footTimes());
+
+    const second = envelopeOf(
+      await tools.call("animator_apply", { base_revision: 3, command: window }),
+    );
+    assert.equal(second.revision, 4);
+    const corrected = await footTimes();
+    assertIncreasing(corrected);
+    assert.ok(corrected.length > 2);
+
+    // The lock list survived both corrections: its key still refuses an edit.
+    const lockedWrite = failureOf(
+      await tools.call("animator_apply", {
+        base_revision: 4,
+        command: {
+          type: "set_keyframe",
+          clip: "plant",
+          node: "foot",
+          channel: "rotation",
+          time_s: 1.0,
+          value: 0.25,
+          interpolation: { mode: "linear" },
+        },
+      }),
+    );
+    assert.equal(lockedWrite.ok, false);
+    assert.match(lockedWrite.error.message, /is locked/);
+
+    const later = envelopeOf(
+      await tools.call("animator_apply", {
+        base_revision: 4,
+        command: {
+          type: "set_keyframe",
+          clip: "plant",
+          node: "foot",
+          channel: "rotation",
+          time_s: 0.95,
+          value: 0.25,
+          interpolation: { mode: "linear" },
+        },
+      }),
+    );
+    assert.equal(later.revision, 5);
+    const written = await snapshot();
+
+    const undone = envelopeOf(await tools.call("animator_undo", { base_revision: 5 }));
+    assert.equal(undone.revision, 6);
+    assert.deepEqual(await footTimes(), corrected);
+    const redone = envelopeOf(await tools.call("animator_redo", { base_revision: 6 }));
+    assert.equal(redone.revision, 7);
+    const replayed = await snapshot();
+    assert.deepEqual(replayed.document, written.document);
+
+    const saved = envelopeOf(await tools.call("animator_export", { format: "ron" }));
+    const reopened = envelopeOf(
+      await tools.call("animator_open", { content: saved.document }),
+    );
+    assert.equal(reopened.revision, 0);
+    assert.deepEqual(
+      (await snapshot()).document.clips[0].transform_tracks
+        .find((track) => track.node === "foot")
+        .translation.map((key) => key.time_s),
+      corrected,
+    );
+    const edited = envelopeOf(
+      await tools.call("animator_apply", {
+        base_revision: 0,
+        command: {
+          type: "set_keyframe",
+          clip: "plant",
+          node: "foot",
+          channel: "rotation",
+          time_s: 0.5,
+          value: 0.125,
+          interpolation: { mode: "linear" },
+        },
+      }),
+    );
+    assert.equal(edited.revision, 1);
+  });
 });

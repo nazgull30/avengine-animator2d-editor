@@ -6,6 +6,7 @@ import type {
   BreathingRequest,
   Command,
   ContactPointsEnvelope,
+  ContactWindowsEnvelope,
   CrossfadeRequest,
   ExportEnvelope,
   FailureEnvelope,
@@ -71,6 +72,8 @@ import type {
   ConstraintEvaluationOrder,
   ContactPointsRequest,
   ContactPointsResult,
+  ContactWindowsRequest,
+  ContactWindowsResult,
 } from "./types";
 
 // Companion file only; never included in an AnimDocument or its history.
@@ -444,8 +447,10 @@ export class AnimatorSession {
 
   /**
    * Compact deterministic rig summary: sorted role assignments, explicit
-   * symmetric pairs, kinematic chains and unannotated skeleton nodes, each
-   * bounded by `limit`. Read-only; reuses the WASM adapter's ordering.
+   * symmetric pairs, kinematic chains, secondary chains, contact intervals,
+   * derived role hints with ambiguous ones reported separately, and
+   * unannotated skeleton nodes, each bounded by `limit`. Read-only; reuses the
+   * WASM adapter's ordering.
    */
   rigSummary(request: RigSummaryRequest = {}): RigSummary {
     const backend = this.alive();
@@ -461,10 +466,35 @@ export class AnimatorSession {
       total_symmetric_pairs: response.total_symmetric_pairs,
       chains: response.chains,
       total_chains: response.total_chains,
+      secondary_chains: response.secondary_chains,
+      total_secondary_chains: response.total_secondary_chains,
+      contact_chains: response.contact_chains,
+      total_contact_chains: response.total_contact_chains,
+      role_hints: response.role_hints,
+      total_role_hints: response.total_role_hints,
+      ambiguous_role_hints: response.ambiguous_role_hints,
+      total_ambiguous_role_hints: response.total_ambiguous_role_hints,
       unknown: response.unknown,
       total_unknown: response.total_unknown,
       truncated: response.truncated,
     };
+  }
+
+  /**
+   * Bounded temporal contact windows for one clip: authored `foot_lock`
+   * intervals stay explicit and stationary authored contact/support points
+   * become inferred windows, while entries without evidence are reported as
+   * unsupported. Read-only; revision and history never change.
+   */
+  contactWindows(request: ContactWindowsRequest): ContactWindowsResult {
+    const backend = this.alive();
+    const response = parseEnvelope<ContactWindowsEnvelope>(
+      backend.contact_windows_json(JSON.stringify(request)),
+      this.revisionOrZero(),
+    );
+    if (!response.ok) throw fromFailure(response);
+    const { ok: _ok, revision: _revision, ...result } = response;
+    return result;
   }
 
   /** Sample the current document; never mutates the store or revision. */

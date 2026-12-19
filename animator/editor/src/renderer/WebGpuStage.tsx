@@ -51,10 +51,12 @@ import { keepStageHost, takeStageHost } from "./stageHost";
 import { uploadBytes } from "./textures";
 import type { DecodedImage } from "../decodedImage";
 import { pickDrawable } from "./pick";
+import { boneHitAt, boneHits } from "./overlays/bones";
 import {
   boundedBackingRatio,
   presentationOf,
   screenToWorld,
+  overlayTransform,
   stageView,
   zoomBy,
   type Camera,
@@ -117,6 +119,13 @@ export type WebGpuStageProps = {
   draftRon?: string;
   /** Editor revision this stage presents, exposed for browser checks. */
   revision?: number;
+  /** Authored lengths, so a bone the stage cannot name is still hit-testable. */
+  skeleton?: readonly { id: string; length?: number | null }[];
+  /**
+   * Let the drawn skeleton take the pointer before the artwork. The setup
+   * select tool sets this; a pose drag and preview leave it off.
+   */
+  boneTargets?: boolean;
   select(id: string): void;
   setCamera(camera: Camera): void;
   onStatus(status: RendererStatus): void;
@@ -147,6 +156,15 @@ export function WebGpuStage(props: WebGpuStageProps) {
   const present = React.useRef<() => void>(() => {});
   /** Take artwork that decoded after the generation opened. */
   const refreshAssets = React.useRef<() => void>(() => {});
+  /**
+   * Stop the presentation with the renderer's own message.
+   *
+   * Document, plan and draft reloads report a rejection here instead of
+   * handing a bare "exception" to the status line: the message reaches the
+   * dataset and the banner, and a dead device still rebuilds rather than
+   * ending the presentation.
+   */
+  const report = React.useRef<(error: unknown) => void>(() => {});
   const props_ = React.useRef(props);
   props_.current = props;
   const paints = React.useRef(0);
@@ -242,6 +260,18 @@ export function WebGpuStage(props: WebGpuStageProps) {
       detach?.();
       detach = undefined;
       props_.current.onFallback(failure, detail);
+    };
+
+    report.current = (error: unknown) => {
+      const generation = active.current;
+      if (!generation || !alive()) return;
+      // A device destroyed between the plan and the draw throws here too, and
+      // the loss still owns the path: replace the device instead of stopping.
+      if (generation.renderer.device_is_lost) {
+        recoverDevice();
+        return;
+      }
+      fail("exception", error instanceof Error ? error.message : String(error));
     };
 
     // One decoded image per asset feeds the GPU upload directly, so this path
@@ -592,6 +622,7 @@ export function WebGpuStage(props: WebGpuStageProps) {
       detach?.();
       detach = undefined;
       present.current = () => {};
+      report.current = () => {};
       life.current?.dispose();
       life.current = null;
     };
@@ -637,14 +668,17 @@ export function WebGpuStage(props: WebGpuStageProps) {
           try {
             current.renderer.set_plan(props_.current.plan);
           } catch (error) {
-            props_.current.onFallback("exception", String(error));
+            report.current(error);
             return;
           }
           if (host.current) host.current.dataset.plan = props_.current.plan;
           present.current();
-        });
+        })
+        // A texture the device refused, or a plan that no longer matches the
+        // document, must name itself instead of leaving the stage silent.
+        .catch((error: unknown) => report.current(error));
     } catch (error) {
-      props.onFallback("exception", String(error));
+      report.current(error);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [props.ron]);
@@ -657,7 +691,7 @@ export function WebGpuStage(props: WebGpuStageProps) {
     try {
       current.renderer.set_plan(props.plan);
     } catch (error) {
-      props.onFallback("exception", String(error));
+      report.current(error);
       return;
     }
     // Expose which plan is loaded so a browser check can wait for the edit
@@ -680,7 +714,7 @@ export function WebGpuStage(props: WebGpuStageProps) {
       if (props.draftRon) current.renderer.preview_ron(props.draftRon);
       else current.renderer.clear_preview();
     } catch (error) {
-      props.onFallback("exception", String(error));
+      report.current(error);
       return;
     }
     if (host.current) host.current.dataset.draft = props.draftRon ? "1" : "0";
@@ -729,6 +763,16 @@ export function WebGpuStage(props: WebGpuStageProps) {
     const shared = view();
     const world = screenToWorld(shared, at);
     const hit = pickDrawable(props.sample, world);
+    // Setup has no pose gizmo, so a joint has to be reachable from the stage
+    // itself: the nearest bone the skeletal layer draws wins over the artwork,
+    // which cannot name a joint without a slot and cannot name the joint under
+    // an overlapping sprite at all.
+    const bone = props.boneTargets
+      ? boneHitAt(
+          boneHits(props.skeleton, props.sample.nodes, overlayTransform(shared)),
+          at,
+        )
+      : null;
     if (host.current) {
       host.current.dataset.pick = JSON.stringify({
         bone: hit?.slot.bone ?? "",
@@ -739,8 +783,12 @@ export function WebGpuStage(props: WebGpuStageProps) {
         y: at.y,
         world: [world.x, world.y],
       });
+      // What the pointer resolved, for browser checks: the bone the stage
+      // selected, or the drawn skeleton's own verdict when it took the click.
+      host.current.dataset.pickBone = bone || (hit?.slot.bone ?? "");
     }
-    if (hit?.slot.bone) props.select(hit.slot.bone);
+    const target = bone ?? hit?.slot.bone;
+    if (target) props.select(target);
   };
 
   return (

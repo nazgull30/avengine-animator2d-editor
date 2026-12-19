@@ -57,10 +57,12 @@
         "caption": "The outlined diamond marks the selected Chest rotation key. The playhead lines up with it at frame 6.",
         "steps": [
           "Expand a joint row and click the diamond on the channel you want.",
+          "Or click a summary diamond on a collapsed joint row to select that joint and every channel keyed at the same time.",
           "Or press Tab until the diamond has focus and press Enter.",
           "Read the exact time in seconds beside the nearest frame when the key is off grid."
         ],
         "paragraphs": [
+          "A joint row draws one summary diamond per time that any of its channels keys, so the row shows where animation exists while the channels stay collapsed. The summary diamond selects the joint and samples that time; the channel diamonds below are the individual keys you drag, delete or edit.",
           "Off grid keys are real. A key can sit between two frames, and the inspector then shows seconds beside the frame number rather than pretending the time is a whole frame."
         ]
       },

@@ -6,6 +6,7 @@ export const animator_advance_events_json: (a: number, b: number, c: number) => 
 export const animator_apply_command_json: (a: number, b: number, c: number) => [number, number];
 export const animator_balance_json: (a: number, b: number, c: number) => [number, number];
 export const animator_contact_points_json: (a: number, b: number, c: number) => [number, number];
+export const animator_contact_windows_json: (a: number, b: number, c: number) => [number, number];
 export const animator_crossfade_json: (a: number, b: number, c: number) => [number, number];
 export const animator_diagnose_mesh_triangles_json: (a: number, b: number, c: number) => [number, number];
 export const animator_diagnose_motion_json: (a: number, b: number, c: number) => [number, number];

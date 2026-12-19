@@ -1388,6 +1388,29 @@ scale, mirrored scale, inheritance flags and clip tracks all apply. `clip` and
 `time_s` must be supplied together; omitting both resolves the authored base
 pose, and the document, revision and history stay unchanged.
 
+`animator_inspect { mode: "contact_windows", clip, sample_count?,
+max_slide_units?, limit? }` reports bounded temporal contact windows in clip
+seconds for one requested clip. It reuses only existing metadata and analysis:
+an `explicit` window is one authored `foot_lock` interval that lies inside the
+clip and carries `constraint`, `node`, `enabled` and the authored `points` on
+that node; an `inferred` window is a maximal run of at least two uniform
+samples in which one authored contact or support point stays within
+`max_slide_units` (default `0.0`, exact stationarity) of its run anchor. Points
+are resolved through the same authored `sample_skeleton` and
+`contact_points_in` path as `contact_points`, so no hidden skin or constraint
+is applied. `sample_count` is `3..=4096` and defaults to `64`; `limit` bounds
+`windows` and `unsupported` separately to `1..=256` and defaults to `64`.
+
+A node carrying an authored `foot_lock` keeps only explicit windows, so its
+points never double-report; those point ids appear in the window's `points`.
+An entry that cannot produce a window is listed in `unsupported` as
+`{ constraint?, point?, node, reason }` with `reason` `out_of_clip_range` or
+`no_evidence`, never as a guessed interval. The reply is `{ ok, revision, clip,
+duration_s, sample_count, max_slide_units, windows, total_windows, unsupported,
+total_unsupported, truncated }`; totals stay complete when a list is cut. The
+read is deterministic, preserves every annotation and contact point, and leaves
+the document, revision and history unchanged.
+
 ## Slot blend modes
 
 A slot may combine its source pixels with the framebuffer using `normal`
@@ -1585,13 +1608,17 @@ ordinary `apply_command_json` path.
 `animator_inspect { mode: "rig" }` reads one unfamiliar rig without returning
 the document body. The adapter reuses the existing schema and document
 semantics: object annotation roles, explicit `symmetric_pairs`, maximal
-root-to-leaf kinematic chains from parent references, and the typed `ObjectRef`
-vocabulary for unknown nodes. No new tool, document field or role vocabulary is
-added, and the read never changes the document, revision or history.
+root-to-leaf kinematic chains from parent references, authored contact and
+support points, and the typed `ObjectRef` vocabulary for unknown nodes. Role
+hints reuse the editor's own joint vocabulary from
+`animator/editor/src/jointMap.ts` without writing it into the document, so no
+new tool or document field is added, and the read never changes the document,
+revision or history.
 
 The request is closed to `{ mode: "rig", limit? }`; `limit` bounds each returned
-list to `1..=256` entries and defaults to `64`. The reply carries four lists,
-each sorted deterministically and each accompanied by its complete total:
+list to `1..=256` entries and defaults to `64`. The reply carries every list
+below, each sorted deterministically and each accompanied by its complete
+total:
 
 - `roles` is every role assignment from `annotations`, sorted by role label then
   `ObjectRef`; a target carrying several roles appears once under each role, and
@@ -1601,11 +1628,35 @@ each sorted deterministically and each accompanied by its complete total:
 - `chains` is the maximal root-to-leaf node-id chains in depth-first sibling
   order from the skeleton's `nodes` array, independent of node names or ids.
   `total_chains` counts every chain.
+- `secondary_chains` is the subset of `chains` whose nodes carry no authored
+  contact or support point, so follow-through appendages separate from the
+  load-bearing limbs; a rig without contact points therefore reports every
+  chain as secondary. `total_secondary_chains` counts them all.
+- `contact_chains` has one entry per `contact_points` entry in document order:
+  `{ point, node, kind, chain, depth }`, where `chain` is the unique structural
+  root-to-node chain that carries the point and `depth` its length minus one.
+  `total_contact_chains` counts every point. These are rig-structure chains, not
+  clip time windows: the read never samples and never reads a clip. Temporal
+  windows for one clip are a separate read, described under
+  [Contact and support points over MCP](#contact-and-support-points-over-mcp).
+- `role_hints` suggests `{ node, role, side, rank, basis, confidence }` for
+  every skeleton node without an annotation role, in skeleton array order. The
+  id is tried before the name (`basis: "id"` or `"name"`), and adjacent tokens
+  before single tokens, matching the editor's joint mapping. `confidence` is
+  fixed by that basis and pass: `1.0` id two-token, `0.9` id single token,
+  `0.8` name two-token, `0.7` name single token. A hint never replaces an
+  authored annotation. `total_role_hints` counts every hint.
+- `ambiguous_role_hints` reports `{ node, candidates, basis }` for a node whose
+  id or name fits two different roles at the strongest pass. The node is *not*
+  also listed in `role_hints`, so no candidate is chosen silently.
+  `total_ambiguous_role_hints` counts them.
 - `unknown` is the `ObjectRef`s of skeleton nodes with no annotation role, in
-  skeleton array order; a tag-only annotation does not classify a node.
-  `total_unknown` counts every such node.
+  skeleton array order; a tag-only annotation does not classify a node. A node
+  listed here that appears in neither hint list is unsupported, meaning its id
+  and name say nothing the shared vocabulary knows. `total_unknown` counts
+  every such node.
 
-`truncated` is true when any of the four lists was cut by `limit`. For example,
+`truncated` is true when any of these lists was cut by `limit`. For example,
 a rig with a two-role chest, a socket on `upper_arm.L`, one clip role and two
 pairs returns:
 
@@ -1628,6 +1679,19 @@ pairs returns:
  "chains": [["root", "pelvis", "chest", "head"],
             ["root", "pelvis", "chest", "upper_arm.L", "forearm.L"]],
  "total_chains": 5,
+ "secondary_chains": [["root", "pelvis", "chest", "head"],
+                      ["root", "pelvis", "chest", "upper_arm.L", "forearm.L"]],
+ "total_secondary_chains": 5,
+ "contact_chains": [],
+ "total_contact_chains": 0,
+ "role_hints": [
+   {"node": {"kind": "node", "node": "root"}, "role": "root", "side": null,
+    "rank": 0, "basis": "id", "confidence": 0.9},
+   {"node": {"kind": "node", "node": "pelvis"}, "role": "torso", "side": null,
+    "rank": 0, "basis": "id", "confidence": 0.9}],
+ "total_role_hints": 10,
+ "ambiguous_role_hints": [],
+ "total_ambiguous_role_hints": 0,
  "unknown": [{"kind": "node", "node": "root"},
              {"kind": "node", "node": "pelvis"}],
  "total_unknown": 10,
@@ -1636,7 +1700,8 @@ pairs returns:
 
 An empty or partial rig simply returns empty `roles`, `symmetric_pairs` or
 `unknown` lists as applicable; an unnamed branching skeleton still enumerates
-chains from its parent links. Unknown request fields, cross-mode fields,
+chains from its parent links and its hints from the ids alone. Unknown request
+fields, cross-mode fields,
 non-integer or out-of-range `limit` values and extra members fail as
 `parse_error` or `invalid_argument` without writing. In WASM the same
 inspection is `rig_summary_json(request)` with the same closed request and
@@ -2856,7 +2921,8 @@ node --test animator/mcp/tests/standalone-rig-from-annotations.mjs # anchor/link
 node --test animator/mcp/tests/standalone-parameter-driver.mjs # parameter driver constraint over real WASM
 node --test animator/mcp/tests/standalone-constraint-order.mjs # constraint order, influence, drivers over real WASM
 node --test animator/mcp/tests/standalone-symmetry.mjs # pairing commands and bounded symmetry inspection over real WASM
-node --test animator/mcp/tests/standalone-rig-summary.mjs # bounded rig summary roles, pairs, chains and unknown nodes over real WASM
+node --test animator/mcp/tests/standalone-rig-summary.mjs # bounded rig summary roles, pairs, contact chains and unknown nodes over real WASM
+node --test animator/mcp/tests/standalone-contact-windows.mjs # explicit, inferred and unsupported contact windows over real WASM
 node --test animator/mcp/tests/standalone-preview-rollback.mjs # documented inspect, preview, commit and rollback round trip
 node --test animator/mcp/tests/standalone-native-preview.mjs # native preview arguments, containment, failures, immutable store and stdio dispatch
 node --test animator/mcp/tests/standalone-export-json.mjs # JSON export reopens with the same sampled poses
@@ -3003,6 +3069,10 @@ carry the merged lists with 1016 B and 2008 B of headroom. When
 binary, it keeps the advertised definitions byte-for-byte identical to the
 previous server. The end-to-end editor
 clients live in [`../editor/tests`](../editor/README.md#local-mcp-connection).
+
+A measured audit of one private stdio session on a biped, a nonhuman and a
+mechanical rig — step timings, response bytes, token estimates and the gaps it
+found — is in [the motion authoring baseline](../../docs/motion-mcp-baseline.md).
 
 ## Rebuilding the Rust reference
 
