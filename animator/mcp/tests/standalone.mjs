@@ -1822,7 +1822,7 @@ describe("standalone mesh triangle diagnostics", () => {
 
     const badTarget = await call({ clip: "healthy", skin: "default", sample_count: 2, target: "soft" });
     assert.equal(badTarget.error.code, "parse_error");
-    assert.match(badTarget.error.message, /unknown variant `soft`, expected `motion` or `mesh`/);
+    assert.match(badTarget.error.message, /unknown variant `soft`, expected `motion`, `mesh` or `pose`/);
 
     const stale = await call({ clip: "healthy", skin: "default", sample_count: 2, target: "mesh", base_revision: 9 });
     assert.equal(stale.error.code, "stale_revision");

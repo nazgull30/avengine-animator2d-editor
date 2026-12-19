@@ -804,6 +804,14 @@ export function WebGpuStage(props: WebGpuStageProps) {
       className={"stage webgpuStage" + (props.pan ? " hand" : "") + (props.place ? " placing" : "")}
       ref={host}
       data-renderer="webgpu"
+      data-camera={JSON.stringify({
+        x: props.camera.x,
+        y: props.camera.y,
+        zoom: props.camera.zoom,
+        center: props.camera.center ?? null,
+        pixelsPerUnit: props.pixels_per_unit,
+        mirrored: !!props.mirrored,
+      })}
       data-draft="0"
       data-placing={props.place ? "1" : "0"}
       role="img"
