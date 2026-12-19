@@ -79,8 +79,12 @@ export const LAUNCHER_FILES = [
  * `psd.mjs` decodes a layered PSD without a browser and replaces the document
  * as one revision. `atlas.mjs` reads, links, previews and authors atlas
  * records, and `atlas-segmentation.mjs` is the shared deterministic alpha
- * segmentation it proposes regions with; the evaluation-only
- * `atlas-region-eval.mjs` stays out because no shipped module imports it.
+ * segmentation it proposes regions with. The evaluation-only
+ * `atlas-region-eval.mjs` is listed and shipped too, even though no server
+ * module imports it: it compares a blind suggestion against an authored
+ * rectangle list from a receipt script, and the packer refuses every `.mjs`
+ * below `animator/mcp` that the allowlist omits, so leaving it out would
+ * mean either a hole in that guard or an archive that cannot be packed.
  * Every `.mjs` a shipped module imports statically must be listed below: the
  * packer reads this list and refuses a folder that is missing one.
  */
@@ -101,6 +105,7 @@ export const MCP_FILES = [
   "psd.mjs",
   "atlas.mjs",
   "atlas-segmentation.mjs",
+  "atlas-region-eval.mjs",
   "image-alpha.mjs",
   "parametric-motion.mjs",
   "storyboard.mjs",

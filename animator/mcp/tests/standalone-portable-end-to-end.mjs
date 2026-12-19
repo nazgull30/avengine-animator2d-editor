@@ -725,8 +725,11 @@ describe("extracted portable package end to end", () => {
       );
       const conflict = failureOf(await second.call("animator_project", { operation: "save", base_revision: 0 }));
       assert.equal(conflict.code, "revision_conflict");
-      assert.equal(conflict.expected, 1);
-      assert.equal(conflict.actual, 0);
+      // Every guarded write reports the caller's base_revision as `expected`
+      // and the live project revision as `actual`, so this stale save names
+      // 0 against 1 rather than the other way round.
+      assert.equal(conflict.expected, 0);
+      assert.equal(conflict.actual, 1);
       okOf(await second.call("animator_project", { operation: "save", base_revision: 1 }));
     } finally {
       await first.close();
