@@ -1133,6 +1133,7 @@ test('the symmetric pair commands and inspect symmetry mode stay closed and comp
     'contact_points',
     'symmetry',
     'rig',
+    'contact_windows',
     'clip_notes',
   ]);
   assert.equal(

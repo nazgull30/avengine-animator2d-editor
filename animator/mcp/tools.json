@@ -17,7 +17,7 @@
   },
   {
     "name": "animator_inspect",
-    "description": "Inspect: summary, snapshot, order, limits, symmetric pairs, contact points, a bounded clip-note page or bounded rig summary.",
+    "description": "Inspect: summary, snapshot, order, limits, symmetric pairs, contact points, bounded temporal contact windows, a bounded clip-note page or bounded rig summary.",
     "inputSchema": {
       "additionalProperties": false,
       "$defs": {
@@ -233,6 +233,7 @@
             "contact_points",
             "symmetry",
             "rig",
+            "contact_windows",
             "clip_notes"
           ],
           "type": "string"
@@ -251,6 +252,12 @@
           ]
         },
         "time_s": {
+          "type": "number"
+        },
+        "sample_count": {
+          "type": "integer"
+        },
+        "max_slide_units": {
           "type": "number"
         },
         "rotation_rad": {
