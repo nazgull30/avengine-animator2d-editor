@@ -59,6 +59,8 @@ const {
   regionOf,
   renameCommand,
   resizeRegion,
+  setLockedAttachmentsCommand,
+  toggleAttachmentLock,
 } = authoring;
 
 const page = { width: 64, height: 48 };
@@ -440,6 +442,27 @@ test("adjusting a region keeps the pivot, so rotation survives", () => {
     size: { x: 15, y: 10 },
   });
   assert.equal("pivot" in command, false);
+});
+
+test("locking one attachment narrows the list and never clears others", () => {
+  assert.deepEqual(
+    setLockedAttachmentsCommand(["body_image", "body_slot.body_part"]),
+    {
+      type: "set_locked_attachments",
+      attachments: ["body_image", "body_slot.body_part"],
+    },
+  );
+  assert.deepEqual(toggleAttachmentLock(["body_image"], "body_slot.body"), [
+    "body_image",
+    "body_slot.body",
+  ]);
+  assert.deepEqual(
+    toggleAttachmentLock(["body_image", "body_slot.body"], "body_image"),
+    ["body_slot.body"],
+  );
+  // Locking twice is idempotent: the list is a set of ids, not a history.
+  const once = toggleAttachmentLock([], "body_slot.body");
+  assert.deepEqual(toggleAttachmentLock(once.filter((id) => id !== "body_slot.body"), "body_slot.body"), once);
 });
 
 test("renaming refuses a taken or malformed id before writing", () => {

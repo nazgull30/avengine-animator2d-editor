@@ -1334,8 +1334,21 @@ export function AtlasViewer({
                   onNewSlot={setNewSlot}
                   onNewSize={setNewSize}
                   onCommand={run}
-                  onUndo={edit.undo}
-                  onRedo={edit.redo}
+                  onUndo={() => {
+                    // A history step replaces the document, so a draft drawn
+                    // against the old one is dropped; the selection, the page
+                    // and an opened record file stay.
+                    setDraft(null);
+                    setError(null);
+                    setMessage(null);
+                    edit.undo();
+                  }}
+                  onRedo={() => {
+                    setDraft(null);
+                    setError(null);
+                    setMessage(null);
+                    edit.redo();
+                  }}
                 />
               ) : null}
             </aside>

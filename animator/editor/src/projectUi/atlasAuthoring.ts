@@ -652,6 +652,33 @@ export function importCommand(
   };
 }
 
+/**
+ * Replace the list of attachments the document locks against authoring.
+ *
+ * The list is the whole lock set, so unlocking passes the list without that
+ * id. A lock covers an attachment's name, pivot and every member of its kind,
+ * including the image region, the drawn size and the sampled asset, and it is
+ * narrow: other attachments of the same slot, skin or sheet stay editable.
+ */
+export function setLockedAttachmentsCommand(
+  attachments: readonly string[],
+): {
+  type: "set_locked_attachments";
+  attachments: AttachmentId[];
+} {
+  return { type: "set_locked_attachments", attachments: [...attachments] };
+}
+
+/** The lock list with one attachment toggled, ready for the store. */
+export function toggleAttachmentLock(
+  locked: readonly string[],
+  attachment: string,
+): string[] {
+  return locked.includes(attachment)
+    ? locked.filter((id) => id !== attachment)
+    : [...locked, attachment];
+}
+
 /** Rename one asset id, refusing an invalid or taken target before writing. */
 export function renameCommand(
   from: AssetId,

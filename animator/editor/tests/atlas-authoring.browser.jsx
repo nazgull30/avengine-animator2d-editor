@@ -20,6 +20,7 @@ let viewerRoot;
 let session;
 let history = { undo: 0, redo: 0 };
 const hosts = new Map();
+const lockRequests = [];
 
 function host(name) {
   let element = hosts.get(name);
@@ -47,6 +48,9 @@ const pageWidth = 64;
 const pageHeight = 48;
 
 window.fixture = {
+  get lockRequests() {
+    return lockRequests;
+  },
   get images() {
     return images;
   },
@@ -82,8 +86,23 @@ window.fixture = {
     });
     history = { undo: 0, redo: 0 };
   },
-  /** The same apply/undo pair ProjectFiles lends the viewer. */
+  /** Every command the surface emitted, in order. */
+  commands: [],
+  /**
+   * The same apply/undo pair ProjectFiles lends the viewer.
+   *
+   * `set_locked_attachments` is recorded instead of applied: the tracked
+   * browser package does not carry attachment locks yet, and this fixture is
+   * about what the editor sends and how it reports a refusal. Dropping the
+   * interception makes the same assertions run against the store unchanged
+   * once the package is rebuilt.
+   */
   apply(command) {
+    this.commands.push(command);
+    if (command.type === "set_locked_attachments") {
+      window.fixture.lockRequests.push([...command.attachments]);
+      return { ok: true };
+    }
     try {
       session.apply(session.revision, command);
     } catch (failure) {
@@ -167,6 +186,10 @@ window.fixture = {
   },
   revision() {
     return session.revision;
+  },
+  /** Exact document bytes, so "nothing was written" is provable. */
+  documentJson() {
+    return session.exportJson().document;
   },
   /** Every attachment of the default skin, flattened with its geometry. */
   attachments() {

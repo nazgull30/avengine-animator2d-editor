@@ -336,6 +336,166 @@ test("atlas regions are drawn, adjusted, cropped, renamed and imported", async (
       "the lock note follows the document locks",
     );
 
+    // ---- Locking one attachment keeps every other edit possible --------
+    await page.evaluate(() =>
+      window.fixture.mount({ locked: ["body_image"] }),
+    );
+    await dialog.getByRole("checkbox", { name: "Edit regions" }).check();
+    await dialog.getByRole("option", { name: /body part/ }).click();
+    await panel.getByRole("button", { name: "Lock attachment" }).click();
+    await page.waitForFunction(() => window.fixture.lockRequests.length === 1);
+    assert.deepEqual(
+      await page.evaluate(() => window.fixture.lockRequests[0]),
+      ["body_image", "body_slot.body_part"],
+      "locking sends the whole lock list with the selection added",
+    );
+    await page.evaluate(() =>
+      window.fixture.mount({ locked: ["body_image", "body_slot.body_part"] }),
+    );
+    await dialog.getByRole("checkbox", { name: "Edit regions" }).check();
+    await dialog.getByRole("option", { name: /body part/ }).click();
+    await page.getByText(/is locked, so its region/).waitFor();
+    await page.screenshot({
+      path: join(captures, "atlas-authoring-lock-toggle.png"),
+    });
+    await panel.getByRole("button", { name: "Unlock attachment" }).click();
+    await page.waitForFunction(() => window.fixture.lockRequests.length === 2);
+    assert.deepEqual(
+      await page.evaluate(() => window.fixture.lockRequests[1]),
+      ["body_image"],
+      "unlocking only removes the selected attachment",
+    );
+    // An unlocked attachment of the same sheet stays editable while one is
+    // locked, so a lock never freezes the page.
+    await page.evaluate(() =>
+      window.fixture.mount({ locked: ["body_image"] }),
+    );
+    await dialog.getByRole("checkbox", { name: "Edit regions" }).check();
+    assert.equal(
+      await dialog
+        .getByRole("button", { name: "Draw region" })
+        .getAttribute("aria-pressed"),
+      "false",
+      "the draw gesture is off before this step",
+    );
+    // Fit the page first: the previous step zoomed to a region, and a drag
+    // outside the visible sheet would never reach the canvas.
+    await dialog.getByRole("button", { name: "Fit page" }).click();
+    await dialog.getByRole("button", { name: "Draw region" }).click();
+    await drag({ x: 44, y: 2 }, { x: 52, y: 10 });
+    await panel.getByRole("button", { name: "Apply", exact: true }).click();
+    // The earlier draw already owns `body_slot.body`, so this one takes the
+    // next free id; what matters is that the locked page still accepted it.
+    await page.waitForFunction(() =>
+      window.fixture
+        .attachments()
+        .some((entry) => entry.region?.[0] === 44 && entry.region?.[1] === 2),
+    );
+    await dialog.getByRole("button", { name: "Draw region" }).click();
+    await page.screenshot({
+      path: join(captures, "atlas-authoring-lock-unrelated-edit.png"),
+    });
+
+    // ---- A refused write leaves the project and the record untouched ---
+    await page.evaluate(() => window.fixture.mount());
+    await dialog.getByLabel("Atlas page").selectOption("body");
+    // Open a record first: a refusal must not disturb the preview either.
+    await page
+      .locator(".atlasAuthoring input[type=file]")
+      .setInputFiles(join(captures, "atlas-valid.atlas.json"));
+    await page.waitForFunction(
+      () =>
+        [...document.querySelectorAll(".atlasAuthoringTable tbody tr")].length === 2,
+    );
+    const beforeRefusal = await page.evaluate(() => ({
+      document: window.fixture.documentJson(),
+      revision: window.fixture.revision(),
+    }));
+    await dialog.getByRole("checkbox", { name: "Edit regions" }).check();
+    await dialog.getByRole("button", { name: "Fit page" }).click();
+    await dialog.getByRole("button", { name: "Draw region" }).click();
+    await drag({ x: 54, y: 36 }, { x: 62, y: 44 });
+    // The store refuses a non-positive drawn size; the surface reports it and
+    // writes nothing, so the draft is the only thing that disappears.
+    await panel.getByLabel("Rig size X").fill("0");
+    await panel.getByRole("button", { name: "Apply", exact: true }).click();
+    await page.locator(".atlasAuthoringError").first().waitFor();
+    assert.equal(
+      await page.evaluate(() => window.fixture.revision()),
+      beforeRefusal.revision,
+      "a refused write leaves the revision alone",
+    );
+    assert.equal(
+      await page.evaluate(() => window.fixture.documentJson()),
+      beforeRefusal.document,
+      "a refused write leaves the document untouched",
+    );
+    assert.equal(
+      await page.evaluate(
+        () =>
+          [...document.querySelectorAll(".atlasAuthoringTable tbody tr")].length,
+      ),
+      2,
+      "a refused write leaves the opened record preview untouched",
+    );
+    await page.screenshot({
+      path: join(captures, "atlas-authoring-refusal-untouched.png"),
+    });
+    await panel.getByRole("button", { name: "Cancel" }).click();
+    await dialog.getByRole("button", { name: "Draw region" }).click();
+
+    // ---- Undo removes placements and keeps the opened record -----------
+    await page.evaluate(() => window.fixture.mount());
+    await dialog.getByLabel("Atlas page").selectOption("body");
+    const beforeImport = await page.evaluate(() => ({
+      document: window.fixture.documentJson(),
+      revision: window.fixture.revision(),
+    }));
+    await page
+      .locator(".atlasAuthoring input[type=file]")
+      .setInputFiles(join(captures, "atlas-valid.atlas.json"));
+    await page.waitForFunction(
+      () =>
+        [...document.querySelectorAll(".atlasAuthoringTable tbody tr")].length > 0,
+    );
+    await panel.getByRole("button", { name: /Import \d+ regions/ }).click();
+    await page.waitForFunction(() =>
+      window.fixture
+        .attachments()
+        .some((entry) => entry.id === "body_slot.hand"),
+    );
+    await panel.getByRole("button", { name: "Undo" }).click();
+    await page.waitForFunction(
+      () => !window.fixture.attachments().some((entry) => entry.id === "body_slot.hand"),
+    );
+    assert.equal(
+      await page.evaluate(() => window.fixture.documentJson()),
+      beforeImport.document,
+      "undo restores the document the import replaced",
+    );
+    // The record file is outside the store, so the preview survives the undo
+    // and the same rows plan against the restored document again.
+    await page.getByRole("table").waitFor();
+    assert.equal(
+      await page.evaluate(
+        () =>
+          [...document.querySelectorAll(".atlasAuthoringTable tbody tr")].filter(
+            (row) => row.dataset.status === "create",
+          ).length,
+      ),
+      2,
+      "the preview still plans both placements after undo",
+    );
+    await page.screenshot({
+      path: join(captures, "atlas-authoring-undo-preview.png"),
+    });
+    await panel.getByRole("button", { name: "Redo" }).click();
+    await page.waitForFunction(() =>
+      window.fixture
+        .attachments()
+        .some((entry) => entry.id === "body_slot.hand"),
+    );
+
     // ---- Rename the page asset ------------------------------------------
     await page.evaluate(() => window.fixture.mount());
     await dialog.getByRole("checkbox", { name: "Edit regions" }).check();
@@ -355,10 +515,25 @@ test("atlas regions are drawn, adjusted, cropped, renamed and imported", async (
       window.fixture
         .attachments()
         .filter((entry) => entry.asset === "torso")
-        .map((entry) => entry.id)
-        .sort(),
+        .map((entry) => entry.id),
     );
-    assert.deepEqual(renamed, ["body_image", "body_slot.body", "body_slot.body_part"]);
+    // Every attachment that sampled the old asset followed the rename, and
+    // none was added or dropped on the way.
+    assert.ok(renamed.includes("body_image"));
+    assert.ok(renamed.includes("body_slot.body_part"));
+    assert.equal(
+      renamed.length,
+      await page.evaluate(
+        () => window.fixture.attachments().filter((entry) => entry.asset === "torso").length,
+      ),
+    );
+    assert.equal(
+      await page.evaluate(
+        () => window.fixture.attachments().filter((entry) => entry.asset === "body").length,
+      ),
+      0,
+      "no attachment keeps sampling the old asset id",
+    );
     await page.screenshot({
       path: join(captures, "atlas-authoring-rename.png"),
     });

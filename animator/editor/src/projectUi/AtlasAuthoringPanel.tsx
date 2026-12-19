@@ -27,6 +27,8 @@ import type { AtlasPageRegion } from "./atlasPages";
 import {
   cropCommand,
   importCommand,
+  setLockedAttachmentsCommand,
+  toggleAttachmentLock,
   importPlan,
   parseAtlasMetadata,
   rectProblem,
@@ -112,6 +114,20 @@ const COPY = {
   lockedAttachment: {
     en: "This attachment is locked, so its region, size, pivot and asset stay untouched. Unlock it to edit.",
     ru: "Вложение заблокировано, поэтому его область, размер, пивот и ассет не меняются. Снимите блокировку для правки.",
+  },
+  lock: { en: "Lock attachment", ru: "Заблокировать вложение" },
+  unlock: { en: "Unlock attachment", ru: "Снять блокировку" },
+  lockHint: {
+    en: "A lock covers this attachment only: its name, pivot, region, size and sampled asset. Other attachments of the same sheet stay editable.",
+    ru: "Блокировка касается только этого вложения: имя, пивот, область, размер и ассет. Другие вложения того же листа остаются доступны.",
+  },
+  lockedRows: {
+    en: "Unlock the locked attachments before importing.",
+    ru: "Перед импортом снимите блокировку с вложений.",
+  },
+  recordOutside: {
+    en: "The packed record stays a file you opened: the document stores the placed regions, not the sheet record, so undo removes the placements and the preview file stays here to re-apply.",
+    ru: "Упакованная запись остаётся открытым файлом: документ хранит размещённые области, а не запись листа, поэтому отмена убирает размещения, а файл остаётся здесь для повторного применения.",
   },
   import: { en: "Import metadata", ru: "Импорт метаданных" },
   importHint: {
@@ -518,6 +534,26 @@ export function AtlasAuthoringPanel(props: AtlasAuthoringPanelProps) {
                   {text.lockedAttachment}
                 </p>
               )}
+              <p className="atlasAuthoringNote">{text.lockHint}</p>
+              <div className="atlasAuthoringButtons">
+                <button
+                  type="button"
+                  aria-pressed={selectedLocked}
+                  disabled={!writable || busy}
+                  onClick={() =>
+                    onCommand(
+                      setLockedAttachmentsCommand(
+                        toggleAttachmentLock(
+                          props.lockedAttachments,
+                          selected.attachment,
+                        ),
+                      ),
+                    )
+                  }
+                >
+                  {selectedLocked ? text.unlock : text.lock}
+                </button>
+              </div>
               {selected.kind !== "image" && (
                 <p className="atlasAuthoringNote">{text.lockedKind}</p>
               )}
@@ -643,6 +679,7 @@ export function AtlasAuthoringPanel(props: AtlasAuthoringPanelProps) {
           <Download size={12} aria-hidden="true" /> {text.import}
         </h3>
         <p className="atlasAuthoringNote">{text.importHint}</p>
+        <p className="atlasAuthoringNote">{text.recordOutside}</p>
         <input
           type="file"
           accept=".json,application/json"
@@ -793,6 +830,11 @@ export function AtlasAuthoringPanel(props: AtlasAuthoringPanelProps) {
                 {invalidRows.length > 0 && (
                   <p className="atlasAuthoringError" role="alert">
                     {text.importBad}
+                  </p>
+                )}
+                {invalidRows.some((row) => /locked/.test(row.reason ?? "")) && (
+                  <p className="atlasAuthoringNote" role="status">
+                    {text.lockedRows}
                   </p>
                 )}
                 <div className="atlasAuthoringButtons">
