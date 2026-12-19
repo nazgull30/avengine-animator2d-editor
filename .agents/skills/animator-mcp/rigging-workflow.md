@@ -108,6 +108,14 @@ copying a `change` into `apply`. A row `id` is a proposal, not a region id:
 `regions` and `preview` speak `<page>#<asset>`, so a proposal is previewable
 only after an `apply` creates it.
 
+A corrected page is still a preview. Replaying `rect`, `split`, `merge`,
+`reject` and `accept` over stdio on a disposable 64x48 sheet, then applying the
+surviving 18x14 proposal as one `create` change, wrote 274 record bytes and left
+the PNG untouched; the record-only commit answered `record.undo:false` with
+`document.applied:false`, and `animator_undo` answered `nothing to undo`. A
+rename of a region the record does not declare was refused with
+`unknown_region` and left the record bytes and the PNG as they were.
+
 ## 2. Place regions as attachments
 
 `placements` needs `sheet` (the texture id) and `skin`; each entry names
@@ -239,10 +247,11 @@ block carries `slot`, `attachment`, `linked`, `source`, `vertex_count`,
 `bone_count`, `locked_cell_count` and `next_cursor`, with per-vertex
 `{index, weights:[{bone, weight, locked}]}`. The page is narrowed to fit 8192
 cells (vertices times influences) and a 64 KiB reply budget, so a wide
-influence set returns more pages rather than a larger reply; the shipped
-examples top out at 800 cells, answered in 48 KB, so that narrowing is
-documented but not yet observed on production art. After
-that:
+influence set returns more pages rather than a larger reply. The shipped
+examples top out at 800 cells, answered in 48 KB; on a disposable copy of the
+mesh-defect fixture given 700 extra joints a `limit:512` page returned 11 of
+15 vertices, 11 × 702 = 7722 cells, with `next_cursor:11`, so the narrowing is
+observable but still not on production art. After that:
 
 - `animator_mesh {operation:"correct", mode:"smooth", iterations:2, strength:0.5}`
   smooths and normalizes while `locked_cells` stays 1;
@@ -436,13 +445,17 @@ refusal comes from `animator_apply`, `animator_rig` or a project save.
   `sample_count`, where 1 is `t = 0` only. `mode:"issues"` needs
   `target:"motion"` or `target:"pose"`; the mesh target refuses it with
   `mode issues applies only to target "motion" or "pose"`. A findings page has
-  no cursor, so 64 is the retained page beside untruncated summary counts: on
-  disposable copies of the shipped Spineboy project the `death`, `idle`,
-  `jump`, `walk` and `run` clips answered `finding_count:64,
+  no cursor and accepts no `cursor` member (`parse arguments: unknown field
+  cursor`), and `limit` above 64 is refused with `limit must be an integer in
+  1..=64`, so the retained 64 cannot be paged past: the summary's kind counts are
+  the only totals. On disposable copies of the shipped Spineboy project the
+  `death`, `idle`, `jump`, `walk` and `run` clips answered `finding_count:64,
   findings_truncated:true` from the pose summary over `sample_count:3`, while
-  `clipping_count` ran 1208 to 1368 and `inverted_triangle_count` 0 to 4. A
-  motion `issues` page on those clips answers `issue_count:0` until thresholds
-  are given. Report the counts a summary gives, never 64 as a total.
+  `clipping_count` ran 1208 to 1368 and `inverted_triangle_count` 0 to 4, and the
+  mesh-defect fixture's `extreme_pose` retained 64 rows (60 clipping, 4
+  inverted) against 60 clipping and 7 inverted in all. A motion `issues` page on
+  those clips answers `issue_count:0` until thresholds are given. Report the
+  counts a summary gives, never 64 as a total.
 - A subtle quarter turn is the hardest thing to verify from a preview: the
   upscale ceiling of 4 leaves a 1 px notch as 4 px, and the label band takes
   29 px of the sheet. Zoom or measure the saved cell before claiming a
@@ -466,9 +479,10 @@ refusal comes from `animator_apply`, `animator_rig` or a project save.
   pages, `locks`, `paint`, `correct` and the undo of each). Sections 8 to 11 ran
   on the committed `mesh-defects` RON fixture in a fresh scratch root; the
   contact sheet used the built `consumers/native-preview` sidecar and read only
-  PNG header sizes. Not yet verified here: the `suggest` correction entries
-  (`merge`, `split`, `rect`, `accept`, `reject`), a `two_bone_ik` constraint
-  through `animator_rig`, the 8192-cell weight page narrowing (no shipped mesh
-  reaches it), and a handoff where the person edits through the editor instead
-  of the file. Re-check the 64-finding page and the twist measurements against
-  a real production rig.
+  PNG header sizes. The `suggest` correction entries (`merge`, `split`, `rect`,
+  `accept`, `reject`) and the 8192-cell weight page narrowing were re-checked
+  over stdio on disposable copies of the alpha and mesh-defect fixtures, not on
+  shipped art. Not yet verified here: a `two_bone_ik` constraint through
+  `animator_rig`, and a handoff where the person edits through the editor
+  instead of the file. Re-check the 64-finding page and the twist measurements
+  against a real production rig.
