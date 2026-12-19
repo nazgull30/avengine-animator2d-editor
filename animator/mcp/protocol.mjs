@@ -203,7 +203,7 @@ export function redactSecrets(text, secrets = []) {
 /**
  * Tool definitions advertised for one mode.
  *
- * `tools.json` lists all twenty-four tools in ten blocks: the nine legacy
+ * `tools.json` lists every advertised tool in ten blocks: the nine legacy
  * standalone names, the two additive target tools, the checkpoint tool, the
  * additive reach tool, the additive motion-variant preview tool, the
  * standalone-only native preview, the standalone-only parametric motion tool,

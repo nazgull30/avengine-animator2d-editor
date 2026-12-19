@@ -26,13 +26,14 @@
 
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { access, mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { after, before, describe, test } from "node:test";
 
 import { decodePng, paintMetrics } from "../../editor/tests/png-metrics.mjs";
 import { contrastRatio, readLabelText } from "../image-labels.mjs";
+import { resolveSidecar } from "../native-preview-discovery.mjs";
 import { composeNativePreview } from "../native-preview.mjs";
 import { createStandalone } from "../standalone.mjs";
 import { composeStoryboard, STORYBOARD_TOOL, TIMELINE_FPS } from "../storyboard.mjs";
@@ -41,22 +42,18 @@ import { composeTargets } from "../server.mjs";
 const here = dirname(fileURLToPath(import.meta.url));
 const root = resolve(here, "../../..");
 const examplesRoot = join(root, "examples");
-const sidecar =
-  process.env.AVENGINE_ANIMATOR_NATIVE_PREVIEW ??
-  join(root, "runs/target/debug/avengine-animator-native-preview");
-const captureDir = join(root, "runs/storyboard-native");
-const SIDECAR_TTL_MS = 1_000;
-
-try {
-  await access(sidecar);
-} catch {
-  console.log(`skip: the native preview sidecar is not built at ${sidecar}`);
+const discovered = await resolveSidecar();
+if (!discovered.ok) {
+  console.log(`skip: ${discovered.message}`);
   console.log(
     'build it with: CARGO_TARGET_DIR="$PWD/runs/target" cargo build --offline ' +
       "--manifest-path consumers/native-preview/Cargo.toml",
   );
   process.exit(0);
 }
+const sidecar = discovered.binary;
+const captureDir = join(root, "runs/storyboard-native");
+const SIDECAR_TTL_MS = 1_000;
 
 const document = await readFile(join(examplesRoot, "orbit/animator.ron"), "utf8");
 const textBytes = (result) => Buffer.byteLength(result.content[0].text, "utf8");

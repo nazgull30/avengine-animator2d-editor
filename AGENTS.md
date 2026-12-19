@@ -14,7 +14,7 @@ This repository contains a local browser editor for skeletal animation, a Rust w
 | [.agents/skills/animator-mcp/](.agents/skills/animator-mcp/SKILL.md) | Skill for driving the editor through its local MCP tools |
 | [.agents/skills/codegraph/](.agents/skills/codegraph/SKILL.md) | Skill for navigating the Rust and Node source with the optional CodeGraph CLI |
 | [examples/](examples/README.md) | Orbit project folder and matching ZIP |
-| [reference/](reference/README.md) | Chain, humanoid and mechanical reference poses with text metrics for visual regression |
+| [reference/](reference/README.md) | Chain, humanoid and mechanical reference poses with text metrics for visual regression, plus the measured visual review workflow |
 
 ## Workflow
 
@@ -62,7 +62,10 @@ node --test animator/mcp/tests/parametric-motion.mjs
 node --test animator/mcp/tests/standalone-variants.mjs
 node --test animator/mcp/tests/bridge-simulated-peer.mjs
 node --test reference/projects.test.mjs
+node --test reference/review.test.mjs
 node --test animator/mcp/tests/standalone-native-preview.mjs
+node --test animator/mcp/tests/standalone-review-cost.mjs
+node --test animator/mcp/tests/standalone-review-cost-real.mjs
 export CARGO_TARGET_DIR="$PWD/runs/animator/target"
 cargo test --locked --manifest-path animator/Cargo.toml
 cargo test --offline --manifest-path consumers/native-preview/Cargo.toml

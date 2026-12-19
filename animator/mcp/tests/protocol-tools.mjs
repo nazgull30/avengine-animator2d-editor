@@ -101,9 +101,8 @@ function initializeRequest(id) {
   };
 }
 
-test('declares twenty-four tools: nine legacy, two additive, one checkpoint, one reach, one variant, two standalone-only, one storyboard, one comparison and six bridge-only last', () => {
+test('declares the advertised tools in stable mode order: nine legacy, two additive, one checkpoint, one reach, one variant, one standalone-only, one parametric motion, one storyboard, one comparison and six bridge-only last', () => {
   assert.ok(Array.isArray(tools), 'tools.json must be a JSON array');
-  assert.equal(tools.length, 24);
   const names = tools.map((tool) => tool.name);
   assert.deepEqual(names, [
     ...STANDALONE_TOOL_NAMES,

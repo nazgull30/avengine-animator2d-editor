@@ -5,10 +5,12 @@
 //! a project file the request did not name, and the bounded refusals run before
 //! any adapter is requested.
 
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use avengine_animator_native_preview::{
-    PreviewError, PreviewRequest, decode_png, fitted_camera, preview, preview_with_backends,
+    MAX_COLUMNS, MAX_SAMPLES, MAX_SHEET_PIXELS, PreviewError, PreviewRequest, SIDECAR_NAME,
+    SIDECAR_PROTOCOL, decode_png, fitted_camera, preview, preview_with_backends, probe_from_json,
 };
 use avengine_animator_schema::{AnimDocument, ClipId};
 
@@ -272,5 +274,80 @@ fn an_unknown_framing_is_refused() {
     assert!(
         matches!(&error, PreviewError::InvalidRequest(message) if message.contains("framing")),
         "{error:?}"
+    );
+}
+
+#[test]
+fn a_capability_probe_reports_the_bounded_contract_without_rendering() {
+    let probe = probe_from_json(r#"{"capabilities":true}"#)
+        .expect("probe request")
+        .expect("a probe, not a render");
+    assert_eq!(probe.name, SIDECAR_NAME);
+    assert_eq!(probe.protocol, SIDECAR_PROTOCOL);
+    assert_eq!(probe.png, "8-bit RGBA");
+    assert_eq!(probe.framings, ["clip", "document"]);
+    assert_eq!(probe.limits.max_samples, MAX_SAMPLES);
+    assert_eq!(probe.limits.max_columns, MAX_COLUMNS);
+    assert_eq!(probe.limits.max_sheet_pixels, MAX_SHEET_PIXELS);
+    assert!(
+        matches!(
+            probe.backend,
+            "metal" | "primary" | "vulkan" | "dx12" | "gl"
+        ),
+        "{}",
+        probe.backend
+    );
+    for adapter in &probe.adapters {
+        assert!(!adapter.name.is_empty(), "an adapter has a name");
+        assert!(!adapter.device_type.is_empty(), "an adapter has a class");
+    }
+
+    // An ordinary request is never mistaken for a probe.
+    let (root, document) = project("examples/fabric");
+    let ordinary = serde_json::to_string(&request(&root, document, "breeze", &[0.3], 128))
+        .expect("serialize request");
+    assert!(probe_from_json(&ordinary).expect("not a probe").is_none());
+    assert!(probe_from_json("not json").expect("not a probe").is_none());
+
+    // A body that shaped a probe but asked for something else is refused.
+    let refused = probe_from_json(r#"{"capabilities":false}"#).expect_err("false probe");
+    assert!(
+        matches!(&refused, PreviewError::InvalidRequest(message) if message.contains("capabilities")),
+        "{refused:?}"
+    );
+    let unknown = probe_from_json(r#"{"capabilities":true,"project_root":"/"}"#)
+        .expect_err("unknown probe field");
+    assert!(
+        matches!(unknown, PreviewError::InvalidRequest(_)),
+        "{unknown:?}"
+    );
+}
+
+#[test]
+fn a_capability_probe_over_stdio_reports_json() {
+    let mut child =
+        std::process::Command::new(env!("CARGO_BIN_EXE_avengine-animator-native-preview"))
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .expect("spawn sidecar");
+    {
+        let mut stdin = child.stdin.take().expect("stdin");
+        stdin
+            .write_all(br#"{"capabilities":true}"#)
+            .expect("write probe");
+    }
+    let output = child.wait_with_output().expect("probe output");
+    assert!(output.status.success(), "{output:?}");
+    let body: serde_json::Value = serde_json::from_slice(&output.stdout).expect("probe json");
+    assert_eq!(body["ok"], serde_json::Value::Bool(true));
+    assert_eq!(
+        body["capabilities"]["name"],
+        serde_json::json!(SIDECAR_NAME)
+    );
+    assert_eq!(
+        body["capabilities"]["protocol"],
+        serde_json::json!(SIDECAR_PROTOCOL)
     );
 }

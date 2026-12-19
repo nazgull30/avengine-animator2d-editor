@@ -13,7 +13,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { cp, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -32,6 +32,7 @@ import {
   portablePackageJson,
 } from "./portable-layout.mjs";
 import { main as packMain, parseArgs } from "./pack-editor.mjs";
+import { resolveSidecar } from "../animator/mcp/native-preview-discovery.mjs";
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const TMP_ROOT = process.env.TMPDIR || os.tmpdir();
@@ -502,14 +503,108 @@ test("archive extracts under a path with spaces and the standalone MCP answers",
         { jsonrpc: "2.0", id: 2, method: "tools/list", params: {} },
       ]);
       assert.equal(answer[0].result.serverInfo.name, "avengine-animator-mcp");
-      // Standalone mode advertises the nine document tools, the two additive
-      // target tools, the three shared checkpoint, reach and variant tools and
-      // the standalone native preview; the six bridge-only tools belong to the
-      // live-browser transport.
-      assert.equal(answer[1].result.tools.length, 15);
+      // Standalone mode advertises the document, target, checkpoint, reach and
+      // variant tools, the standalone-only native preview and parametric motion,
+      // and the storyboard and comparison tools; the bridge-only names belong
+      // to the live-browser transport. Assert by name instead of by count so a
+      // new tool does not need this fixture updated.
+      const discovered = answer[1].result.tools.map((tool) => tool.name);
+      assert.ok(discovered.includes("animator_motion"));
+      assert.ok(discovered.includes("animator_native_preview"));
+      assert.ok(discovered.includes("animator_storyboard"));
+      assert.ok(discovered.includes("animator_compare"));
+      for (const bridgeOnly of ["animator_view", "animator_assets", "animator_library", "animator_screenshot"]) {
+        assert.ok(!discovered.includes(bridgeOnly));
+      }
+      assert.equal(new Set(discovered).size, discovered.length, "tool names must be unique");
     } finally {
       await rm(plainParent, { recursive: true, force: true });
     }
+  } finally {
+    await rm(root, { recursive: true, force: true });
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
+test("extracted portable package generates a pose preset, previews it natively and undoes without a browser", async (t) => {
+  const sidecar = await resolveSidecar({ env: {}, roots: [REPO_ROOT] });
+  if (!sidecar.ok) {
+    t.skip(`native preview sidecar not built: ${sidecar.message}`);
+    return;
+  }
+  const root = await makeFixture();
+  const workspace = await tempDir("portable-native-");
+  const folder = path.join(workspace, "extracted package");
+  try {
+    const { buffer } = await buildPortableArchive({ root });
+    for (const entry of readZip(buffer)) {
+      const target = path.join(folder, ...entry.name.split("/"));
+      await mkdir(path.dirname(target), { recursive: true });
+      await writeFile(target, entry.data);
+    }
+    const portableRoot = path.join(folder, PORTABLE_FOLDER);
+    const serverPath = path.join(portableRoot, "animator/mcp/server.mjs");
+    const rigText = await readFile(path.join(REPO_ROOT, "reference/humanoid/animator.ron"), "utf8");
+    const env = {
+      ...process.env,
+      AVENGINE_ANIMATOR_NATIVE_PREVIEW: sidecar.binary,
+      AVENGINE_ANIMATOR_NATIVE_PREVIEW_ROOT: REPO_ROOT,
+    };
+
+    const discovery = spawnSync(
+      process.execPath,
+      [path.join(portableRoot, "animator/mcp/native-preview-discovery.mjs")],
+      { env, encoding: "utf8" },
+    );
+    assert.equal(discovery.status, 0, discovery.stderr);
+    const report = JSON.parse(discovery.stdout);
+    assert.equal(report.ok, true, "the extracted package finds its configured sidecar");
+    assert.equal(report.sidecar.source, "override");
+    assert.equal(report.capabilities.protocol, 1);
+
+    const answer = await callStdio(
+      serverPath,
+      [
+        {
+          jsonrpc: "2.0",
+          id: 1,
+          method: "initialize",
+          params: { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "portable-native", version: "1" } },
+        },
+        { jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "animator_open", arguments: { content: rigText } } },
+        { jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "animator_motion", arguments: { operation: "catalogue" } } },
+        {
+          jsonrpc: "2.0",
+          id: 4,
+          method: "tools/call",
+          params: { name: "animator_motion", arguments: { operation: "apply", base_revision: 0, preset: "neutral" } },
+        },
+        {
+          jsonrpc: "2.0",
+          id: 5,
+          method: "tools/call",
+          params: {
+            name: "animator_native_preview",
+            arguments: { project: "reference/humanoid", times_s: [0], cell_width: 128, cell_height: 128, columns: 1, framing: "document" },
+          },
+        },
+        { jsonrpc: "2.0", id: 6, method: "tools/call", params: { name: "animator_undo", arguments: { base_revision: 1 } } },
+      ],
+      env,
+    );
+
+    const body = (index) => JSON.parse(answer[index].result.content[0].text);
+    assert.equal(body(1).ok, true, JSON.stringify(body(1)));
+    assert.equal(body(1).revision, 0, "opening the rig starts at revision zero");
+    assert.ok(Array.isArray(body(2).templates) && body(2).templates.length > 0);
+    assert.equal(body(3).ok, true, JSON.stringify(body(3)));
+    assert.equal(body(3).revision, 1, "one pose preset writes one revision");
+    assert.notEqual(answer[4].result.isError, true, JSON.stringify(answer[4].result));
+    const image = answer[4].result.content.find((part) => part.type === "image");
+    assert.ok(image, "native preview returns a PNG block");
+    assert.deepEqual([...Buffer.from(image.data, "base64").subarray(0, 8)], [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    assert.equal(body(5).ok, true, JSON.stringify(body(5)));
+    assert.equal(body(5).revision, 2, "undo restores the pre-preset document");
   } finally {
     await rm(root, { recursive: true, force: true });
     await rm(workspace, { recursive: true, force: true });
@@ -683,8 +778,8 @@ test(
 );
 
 /** Send JSON-RPC lines to a stdio MCP server and collect the answers. */
-async function callStdio(serverPath, requests) {
-  const child = spawn(process.execPath, [serverPath], { stdio: ["pipe", "pipe", "pipe"] });
+async function callStdio(serverPath, requests, env = process.env) {
+  const child = spawn(process.execPath, [serverPath], { stdio: ["pipe", "pipe", "pipe"], env });
   let stdout = "";
   let stderr = "";
   child.stdout.setEncoding("utf8");

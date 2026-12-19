@@ -203,6 +203,184 @@ pub fn backend_from_env() -> wgpu::Backends {
     }
 }
 
+/// Protocol revision answered by one capability probe.
+pub const SIDECAR_PROTOCOL: u32 = 1;
+
+/// Binary name discovery looks for when no override is configured.
+pub const SIDECAR_NAME: &str = "avengine-animator-native-preview";
+
+/// One adapter the configured backend family enumerates.
+#[derive(Clone, Debug, Serialize)]
+pub struct AdapterReport {
+    /// Backend family that reported the adapter.
+    pub backend: String,
+    /// Adapter name as the driver reports it.
+    pub name: String,
+    /// Adapter class such as `integrated-gpu` or `discrete-gpu`.
+    pub device_type: String,
+}
+
+/// The bounded request contract, repeated so a client can check its own inputs.
+#[derive(Clone, Debug, Serialize)]
+pub struct SidecarLimits {
+    /// Largest accepted request body.
+    pub max_request_bytes: u64,
+    /// Largest accepted PNG response.
+    pub max_png_bytes: usize,
+    /// Smallest accepted cell side.
+    pub min_cell_px: u32,
+    /// Largest accepted cell side.
+    pub max_cell_px: u32,
+    /// Largest accepted number of samples.
+    pub max_samples: usize,
+    /// Largest accepted number of grid columns.
+    pub max_columns: u32,
+    /// Largest accepted sheet pixel count.
+    pub max_sheet_pixels: u64,
+    /// Frame rate the `frames` argument is expressed in.
+    pub timeline_fps: f64,
+}
+
+/// Static bounds and live adapter availability for one trusted host probe.
+#[derive(Clone, Debug, Serialize)]
+pub struct SidecarCapabilities {
+    /// Sidecar binary name discovery looks for.
+    pub name: &'static str,
+    /// Probe protocol revision.
+    pub protocol: u32,
+    /// Backend family this host is configured to use.
+    pub backend: &'static str,
+    /// Adapters the configured family enumerates without creating a device.
+    pub adapters: Vec<AdapterReport>,
+    /// The bounded request contract.
+    pub limits: SidecarLimits,
+    /// Accepted framing values.
+    pub framings: [&'static str; 2],
+    /// Encoded response format.
+    pub png: &'static str,
+}
+
+/// The backend family name the host environment selects.
+///
+/// It mirrors [`backend_from_env`] so a probe can report the choice without
+/// duplicating the parsing rules.
+#[must_use]
+pub fn configured_backend() -> &'static str {
+    let raw = std::env::var("AVENGINE_ANIMATOR_NATIVE_PREVIEW_BACKEND").unwrap_or_default();
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "primary" => "primary",
+        "vulkan" => "vulkan",
+        "dx12" => "dx12",
+        "gl" | "gles" => "gl",
+        _ => "metal",
+    }
+}
+
+fn backend_name(backend: wgpu::Backend) -> String {
+    match backend {
+        wgpu::Backend::Metal => "metal",
+        wgpu::Backend::Vulkan => "vulkan",
+        wgpu::Backend::Dx12 => "dx12",
+        wgpu::Backend::Gl => "gl",
+        wgpu::Backend::BrowserWebGpu => "webgpu",
+        _ => "other",
+    }
+    .to_owned()
+}
+
+fn device_type_name(device_type: wgpu::DeviceType) -> String {
+    match device_type {
+        wgpu::DeviceType::IntegratedGpu => "integrated-gpu",
+        wgpu::DeviceType::DiscreteGpu => "discrete-gpu",
+        wgpu::DeviceType::VirtualGpu => "virtual-gpu",
+        wgpu::DeviceType::Cpu => "cpu",
+        _ => "other",
+    }
+    .to_owned()
+}
+
+/// Probe the trusted host configuration without rendering or reading a project.
+///
+/// The adapters are enumerated without a device, so a host can report whether
+/// a backend family resolves before asking for a render.
+#[must_use]
+pub fn probe_capabilities(backends: wgpu::Backends) -> SidecarCapabilities {
+    let instance = instance(backends);
+    let adapters = pollster(instance.enumerate_adapters(backends))
+        .into_iter()
+        .map(|adapter| {
+            let info = adapter.get_info();
+            AdapterReport {
+                backend: backend_name(info.backend),
+                name: info.name,
+                device_type: device_type_name(info.device_type),
+            }
+        })
+        .collect();
+    SidecarCapabilities {
+        name: SIDECAR_NAME,
+        protocol: SIDECAR_PROTOCOL,
+        backend: configured_backend(),
+        adapters,
+        limits: SidecarLimits {
+            max_request_bytes: MAX_REQUEST_BYTES,
+            max_png_bytes: MAX_PNG_BYTES,
+            min_cell_px: MIN_CELL_PX,
+            max_cell_px: MAX_CELL_PX,
+            max_samples: MAX_SAMPLES,
+            max_columns: MAX_COLUMNS,
+            max_sheet_pixels: MAX_SHEET_PIXELS,
+            timeline_fps: TIMELINE_FPS,
+        },
+        framings: ["clip", "document"],
+        png: "8-bit RGBA",
+    }
+}
+
+/// One capability probe body: exactly `{"capabilities": true}`.
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CapabilityProbe {
+    capabilities: bool,
+}
+
+/// Parse one optional capability probe from a request body.
+///
+/// `Ok(None)` means the body is an ordinary preview request, including a body
+/// this crate cannot parse; the render path reports that error itself. `Ok(Some(_))`
+/// answers a probe. `Err` refuses a body that shaped a probe but asked for
+/// something else.
+///
+/// # Errors
+///
+/// Returns [`PreviewError::InvalidRequest`] for an oversized body or a probe
+/// that is not exactly `{"capabilities": true}`.
+pub fn probe_from_json(input: &str) -> Result<Option<SidecarCapabilities>, PreviewError> {
+    if input.len() as u64 > MAX_REQUEST_BYTES {
+        return Err(PreviewError::InvalidRequest(format!(
+            "request is longer than {MAX_REQUEST_BYTES} bytes"
+        )));
+    }
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(input) else {
+        return Ok(None);
+    };
+    let Some(object) = value.as_object() else {
+        return Ok(None);
+    };
+    if !object.contains_key("capabilities") {
+        return Ok(None);
+    }
+    let probe: CapabilityProbe = serde_json::from_value(value).map_err(|error| {
+        PreviewError::InvalidRequest(format!("parse capability probe: {error}"))
+    })?;
+    if !probe.capabilities {
+        return Err(PreviewError::InvalidRequest(
+            "capability probe needs capabilities: true".to_owned(),
+        ));
+    }
+    Ok(Some(probe_capabilities(backend_from_env())))
+}
+
 fn validate_request(request: &PreviewRequest) -> Result<(), PreviewError> {
     if !(MIN_CELL_PX..=MAX_CELL_PX).contains(&request.cell_width) {
         return Err(PreviewError::InvalidRequest(format!(
@@ -1147,14 +1325,25 @@ pub fn run_sidecar() -> std::process::ExitCode {
             "request is longer than {MAX_REQUEST_BYTES} bytes"
         )));
     }
-    match preview_from_json(&request) {
-        Ok(preview) => {
+    match probe_from_json(&request) {
+        Ok(Some(capabilities)) => {
+            let body = serde_json::json!({ "ok": true, "capabilities": capabilities });
             let mut stdout = std::io::stdout().lock();
-            if let Err(error) = stdout.write_all(&preview.png) {
-                return fail(PreviewError::Render(format!("write png: {error}")));
+            if let Err(error) = writeln!(stdout, "{body}") {
+                return fail(PreviewError::Render(format!("write capabilities: {error}")));
             }
             std::process::ExitCode::SUCCESS
         }
+        Ok(None) => match preview_from_json(&request) {
+            Ok(preview) => {
+                let mut stdout = std::io::stdout().lock();
+                if let Err(error) = stdout.write_all(&preview.png) {
+                    return fail(PreviewError::Render(format!("write png: {error}")));
+                }
+                std::process::ExitCode::SUCCESS
+            }
+            Err(error) => fail(error),
+        },
         Err(error) => fail(error),
     }
 }
