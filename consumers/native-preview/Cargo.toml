@@ -10,6 +10,7 @@ description = "Isolated native preview sidecar that renders the current animator
 [workspace]
 
 [dependencies]
+avengine-animator-image = { path = "../../animator/crates/image" }
 avengine-animator-render = { path = "../../animator/crates/render", features = ["wgpu"] }
 avengine-animator-runtime = { path = "../../animator/crates/runtime" }
 avengine-animator-schema = { path = "../../animator/crates/schema" }
