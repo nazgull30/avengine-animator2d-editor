@@ -1761,7 +1761,11 @@ export function composeScope(owner, { env = {} } = {}) {
       if (error instanceof ScopeError) return failScope(error, null);
       throw error;
     }
-    if (args.target !== "motion" && args.target !== "pose") {
+    // `target` is documented with a `motion` default and the surface applies
+    // that default to every other mode, so an omitted member means motion here
+    // too instead of a mismatch against the explicit form.
+    const target = args.target === undefined ? "motion" : args.target;
+    if (target !== "motion" && target !== "pose") {
       return failScope(
         new ScopeError(
           "invalid_argument",
@@ -1771,7 +1775,7 @@ export function composeScope(owner, { env = {} } = {}) {
         null,
       );
     }
-    const forwarded = { ...args, mode: "full" };
+    const forwarded = { ...args, mode: "full", target };
     delete forwarded.limit;
     const result = await inner.call("animator_analyze", forwarded);
     const envelope = envelopeOf(result);
@@ -1779,7 +1783,7 @@ export function composeScope(owner, { env = {} } = {}) {
     let page;
     try {
       page =
-        args.target === "pose"
+        target === "pose"
           ? poseFindingPage(envelope.report, { limit, thresholds: args.thresholds })
           : motionIssuePage(envelope.report, { limit, thresholds: args.thresholds });
     } catch (error) {

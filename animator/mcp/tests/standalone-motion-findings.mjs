@@ -149,6 +149,30 @@ describe('standalone motion findings and correction deltas', () => {
     assert.equal(rest.issue_metrics.reason, null);
   });
 
+  test('treats an omitted target as the documented motion default', async () => {
+    const args = { clip: CLIP, skin: SKIN, sample_count: 65, thresholds: THRESHOLDS };
+    const implicit = await issuesPage(tools, args);
+    const explicit = await issuesPage(tools, { ...args, target: 'motion' });
+    assert.deepEqual(implicit, explicit);
+    assert.equal(implicit.detail_base, 'report.issues');
+    assert.ok(implicit.issue_count > 0);
+
+    // A target outside the documented set stays refused instead of falling
+    // back to the default, and the refusal writes nothing.
+    const before = okOf(await tools.call('animator_inspect', { mode: 'snapshot' }));
+    const invalid = refuseOf(
+      await tools.call('animator_analyze', {
+        mode: ANALYZE_ISSUES_MODE,
+        ...args,
+        target: 'skeleton',
+      }),
+    );
+    assert.equal(invalid.error.code, 'invalid_argument');
+    assert.equal(invalid.error.path, 'target');
+    const after = okOf(await tools.call('animator_inspect', { mode: 'snapshot' }));
+    assert.equal(after.revision, before.revision);
+  });
+
   test('reports finding counts as unavailable without thresholds', async () => {
     const page = await issuesPage(tools, {
       clip: CLIP,
