@@ -100,13 +100,13 @@ lockfile, must be pure JavaScript with no native addon, and is shipped from
 
 ## Tools
 
-`tools/list` advertises all twenty-three definitions, every one
+`tools/list` advertises all twenty-four definitions, every one
 of them served by the standalone store: the nine original document tools,
 `animator_select` and `animator_patch`, `animator_checkpoint`,
 `animator_reach`, `animator_variants`, `animator_native_preview`,
 `animator_motion_library`, `animator_motion`, `animator_storyboard`,
 `animator_compare`, `animator_project`, `animator_assets`,
-`animator_atlas` and `animator_psd`.
+`animator_atlas`, `animator_psd` and `animator_rig`.
 The nine
 original tools keep their names, arguments, results and error codes; the
 additions need no protocol revision change and no mode switch. The one additive
@@ -342,6 +342,16 @@ Stable error codes match the document store: `stale_revision`,
   fail before any write, and a stale `base_revision` returns `revision_conflict`
   with `expected`/`actual`. One `animator_undo` removes both the target node and
   the constraint. See [Reaching an IK target](#reaching-an-ik-target).
+- `animator_rig { operation, anchors, links?, slots?, constraints?, locked?,
+  selection?, base_revision? }` — turn confirmed or inferred landmarks into
+  one editable rig plan. `operation: "preview"` returns
+  `{ ok, revision, plan }` and writes nothing; `operation: "apply"` commits
+  the same plan as one revisioned batch at the required `base_revision`, so a
+  stale request writes nothing and one `animator_undo` removes it. A locked
+  node keeps its authored pivot, rest transform and length across a rerun,
+  and an explicit `selection` accepts only the named chains and their
+  descendants. See
+  [Automatic rig from landmarks](#automatic-rig-from-landmarks).
 - Recovery has both paths: the checkpoint tool above, whose snapshots live
   in the MCP process, and the tool-free path where
   tool-free path where `animator_inspect { mode: "snapshot" }` captures the
@@ -2541,6 +2551,88 @@ The annotation is compiled and validated before any operation runs, and the
 whole list still commits or rolls back as one revision and one undo step. A
 stale `base_revision` is refused before any write, as with every patch. The
 full shapes, examples and error list are in [tests/targets.md](tests/targets.md).
+
+## Automatic rig from landmarks
+
+`animator_rig` turns confirmed landmarks into an editable skeleton plan and,
+on request, one undoable rig revision. It is served by the standalone owner
+over the shared document planner behind `rig_from_landmarks_preview_json` and
+`rig_from_landmarks_apply_json` in `crates/wasm`, so nothing in this layer
+decides hierarchy, pivots, lengths, bindings or constraints, and there is no
+browser counterpart.
+
+The request is closed to
+`{ operation, anchors, links?, slots?, constraints?, locked?, selection?, base_revision? }`:
+
+- `anchors` is required and holds 1 to 128 `{ id, x, y, rotation_rad?, scale? }`
+  landmarks in document space. `rotation_rad` defaults to `0` and `scale` to
+  `{ "x": 1, "y": 1 }`. Each anchor id becomes one skeleton node pivoted on the
+  anchor point.
+- `links` holds at most 256 confirmed `{ parent, child }` pairs. When it is
+  omitted or empty, one parent per anchor is inferred from the shared
+  joint-role vocabulary and the document's single root: a hand joins the
+  forearm before the upperarm, a foot the shin before the thigh, and every limb
+  joins the strongest chest or lowest pelvis of its own side. A role that
+  resolves to neither a chain nor a side, and any id outside the vocabulary,
+  falls back to the document root. Inference is deterministic for the same
+  request and is marked per node in `inferred_parent`, so a client can ask for
+  confirmation of inferred parents without ever guessing a different limb.
+- `slots` holds at most 32 `{ slot, bone }` bindings written in the same batch.
+- `constraints` holds at most 32 entries with the same shape `animator_apply`
+  accepts for `add_constraint`, including `two_bone_ik` over a generated chain.
+  A constraint naming a landmark this run does not create, or a node that is
+  neither planned nor in the document, is dropped and reported in `omissions`
+  instead of refused, so an asymmetric rig keeps its surviving IK.
+- `locked` names at most 128 nodes whose authored pivot, rest transform and
+  length a rerun must keep. They are planned with `action: "preserve"` and are
+  never rewritten, so a manual correction survives regeneration.
+- `selection` names at most 128 chain roots. Every selected node and its
+  descendants are written, and everything else is planned but omitted with
+  reason `unselected`. Omit the field to accept every chain; an explicitly
+  empty list is refused with `invalid_argument` and message `selection must
+  name at least one chain when the field is present`.
+
+The reply is `{ ok, revision, plan }`, where `plan` is
+`{ nodes, slot_bindings, constraints, omissions }`:
+
+- `nodes` are parent before child and carry
+  `{ id, name, parent, pivot, rest, length, action, selected, inferred_parent }`.
+  `pivot` is the document-space joint origin, `rest` the transform to author
+  (always equal to the local pose the planner builds), `length` the Euclidean
+  link distance (`null` for a root or a zero-distance link), `action` one of
+  `create`, `update` or `preserve`, and `selected` whether the node lies inside
+  the requested chains.
+- `slot_bindings`, `constraints` (`action: "create" | "update"`) and
+  `omissions` report every write and every dropped entry. An omission is
+  `{ kind: "node" | "slot" | "constraint", id, reason }` with reason
+  `locked`, `unselected`, `missing_landmark`, `unknown_node` or
+  `unknown_slot`.
+
+`operation: "apply"` requires `base_revision` and re-plans against the current
+document, so a preview is never trusted blindly: a mismatched revision returns
+`stale_revision` with `expected` and `actual` and writes nothing. Only selected
+nodes, slot bindings and constraints are written, all of them in one atomic
+batch, so a success is exactly one revision and one `animator_undo` step, and
+every refusal leaves the document, revision and both history stacks unchanged.
+
+```json
+{"operation": "preview",
+ "anchors": [{"id": "torso", "x": 0, "y": 40},
+             {"id": "hand_l", "x": 52, "y": 32}],
+ "links": [{"parent": "root", "child": "torso"},
+           {"parent": "torso", "child": "hand_l"}],
+ "selection": ["hand_l"]}
+```
+
+Malformed arguments are `parse_error` with serde's wording; an oversized list,
+a negative `base_revision` or a non-string id is refused by the same closed
+schema `tools/list` advertises. The planner's own refusals keep their store
+codes: `duplicate_id` for an anchor that collides with an existing node,
+`invalid_argument` for a link cycle or an empty selection, `unknown_id` for a
+selection or slot that names nothing. The committed landmark fixtures under
+[`tests/fixtures/rig-from-landmarks/`](tests/fixtures/rig-from-landmarks/) are
+replayed against the real WebAssembly package and the real stdio server by
+[`tests/standalone-rig-from-landmarks.mjs`](tests/standalone-rig-from-landmarks.mjs).
 
 ## Mesh weight commands
 

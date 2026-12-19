@@ -7214,5 +7214,871 @@
       ],
       "additionalProperties": false
     }
+  },
+  {
+    "name": "animator_rig",
+    "description": "Preview or apply an editable skeleton built from confirmed or inferred landmarks without a browser: parent-first hierarchy, pivots, lengths, slot bindings, optional inverse kinematics and a selected subset of chains, preserving locked manual corrections on a rerun.",
+    "inputSchema": {
+      "$defs": {
+        "coef": {
+          "default": 1,
+          "maximum": 1,
+          "minimum": 0,
+          "type": "number"
+        },
+        "constraint_kind": {
+          "oneOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "chain": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "minItems": 1,
+                  "type": "array"
+                },
+                "iterations": {
+                  "maximum": 1024,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "kind": {
+                  "const": "ik"
+                },
+                "pole": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/$defs/vec2"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "target": {
+                  "type": "string"
+                },
+                "tolerance": {
+                  "exclusiveMinimum": 0,
+                  "type": "number"
+                }
+              },
+              "required": [
+                "kind",
+                "chain",
+                "target",
+                "iterations",
+                "tolerance",
+                "pole"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "const": "transform"
+                },
+                "node": {
+                  "type": "string"
+                },
+                "offset": {
+                  "$ref": "#/$defs/transform2d"
+                },
+                "rotation": {
+                  "type": "boolean"
+                },
+                "scale": {
+                  "type": "boolean"
+                },
+                "target": {
+                  "type": "string"
+                },
+                "translation": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "kind",
+                "node",
+                "target",
+                "translation",
+                "rotation",
+                "scale",
+                "offset"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "const": "look_at"
+                },
+                "max_angle_rad": {
+                  "oneOf": [
+                    {
+                      "exclusiveMinimum": 0,
+                      "type": "number"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "node": {
+                  "type": "string"
+                },
+                "offset_rad": {
+                  "default": 0,
+                  "type": "number"
+                },
+                "target": {
+                  "$ref": "#/$defs/vec2"
+                }
+              },
+              "required": [
+                "kind",
+                "node",
+                "target",
+                "max_angle_rad"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "const": "rotation_limit"
+                },
+                "max_rad": {
+                  "type": "number"
+                },
+                "min_rad": {
+                  "type": "number"
+                },
+                "node": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "node",
+                "min_rad",
+                "max_rad"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "damping": {
+                  "maximum": 1,
+                  "minimum": 0,
+                  "type": "number"
+                },
+                "gravity": {
+                  "$ref": "#/$defs/vec2"
+                },
+                "history": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "capacity": {
+                      "maximum": 256,
+                      "minimum": 1,
+                      "type": "integer"
+                    },
+                    "samples": {
+                      "items": {
+                        "type": "object"
+                      },
+                      "type": "array"
+                    }
+                  },
+                  "required": [
+                    "capacity"
+                  ],
+                  "type": "object"
+                },
+                "kind": {
+                  "const": "spring_bone"
+                },
+                "mass": {
+                  "exclusiveMinimum": 0,
+                  "type": "number"
+                },
+                "max_offset": {
+                  "exclusiveMinimum": 0,
+                  "type": "number"
+                },
+                "node": {
+                  "type": "string"
+                },
+                "stiffness": {
+                  "minimum": 0,
+                  "type": "number"
+                }
+              },
+              "required": [
+                "kind",
+                "node",
+                "stiffness",
+                "damping",
+                "gravity",
+                "max_offset",
+                "history"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "anchor": {
+                  "$ref": "#/$defs/vec2"
+                },
+                "kind": {
+                  "const": "foot_lock"
+                },
+                "node": {
+                  "type": "string"
+                },
+                "windows": {
+                  "items": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "end_s": {
+                        "type": "number"
+                      },
+                      "start_s": {
+                        "type": "number"
+                      }
+                    },
+                    "required": [
+                      "start_s",
+                      "end_s"
+                    ],
+                    "type": "object"
+                  },
+                  "minItems": 1,
+                  "type": "array"
+                }
+              },
+              "required": [
+                "kind",
+                "node",
+                "anchor",
+                "windows"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "const": "two_bone_ik"
+                },
+                "mid": {
+                  "type": "string"
+                },
+                "pole": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/$defs/vec2"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "root": {
+                  "type": "string"
+                },
+                "squash_limit": {
+                  "maximum": 1,
+                  "minimum": 0,
+                  "type": "number"
+                },
+                "stretch_limit": {
+                  "minimum": 0,
+                  "type": "number"
+                },
+                "target": {
+                  "type": "string"
+                },
+                "tip": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "root",
+                "mid",
+                "tip",
+                "target",
+                "pole"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "coefficients": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "rotation": {
+                      "$ref": "#/$defs/coef"
+                    },
+                    "scale_x": {
+                      "$ref": "#/$defs/coef"
+                    },
+                    "scale_y": {
+                      "$ref": "#/$defs/coef"
+                    },
+                    "translation_x": {
+                      "$ref": "#/$defs/coef"
+                    },
+                    "translation_y": {
+                      "$ref": "#/$defs/coef"
+                    }
+                  },
+                  "type": "object"
+                },
+                "kind": {
+                  "const": "copy_transform"
+                },
+                "source": {
+                  "type": "string"
+                },
+                "target": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "source",
+                "target"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "Pin a contiguous chain to an authored path; spacing sets adjacent joint distance and start offsets the first joint.",
+              "properties": {
+                "chain": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "maxItems": 256,
+                  "minItems": 1,
+                  "type": "array"
+                },
+                "kind": {
+                  "const": "bone_path"
+                },
+                "mode": {
+                  "description": "Placement: omitted keeps tangent.",
+                  "enum": [
+                    "tangent",
+                    "chain_scale"
+                  ],
+                  "type": "string"
+                },
+                "path": {
+                  "$ref": "#/$defs/path"
+                },
+                "spacing": {
+                  "exclusiveMinimum": 0,
+                  "type": "number"
+                },
+                "start": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "kind",
+                "chain",
+                "path",
+                "spacing",
+                "start"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "Map one sampled local channel of driver onto target over the clamped linear range; entries run in dependency order before the stack and require schema v3.",
+              "properties": {
+                "driver": {
+                  "type": "string"
+                },
+                "driver_channel": {
+                  "$ref": "#/$defs/parameter_channel"
+                },
+                "driver_from": {
+                  "type": "number"
+                },
+                "driver_to": {
+                  "type": "number"
+                },
+                "kind": {
+                  "const": "parameter_driver"
+                },
+                "target": {
+                  "type": "string"
+                },
+                "target_channel": {
+                  "$ref": "#/$defs/parameter_channel"
+                },
+                "target_from": {
+                  "type": "number"
+                },
+                "target_to": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "kind",
+                "driver",
+                "driver_channel",
+                "driver_from",
+                "driver_to",
+                "target",
+                "target_channel",
+                "target_from",
+                "target_to"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "Seat a contiguous chain on a path whose points are driven by weighted skeleton bones. Requires schema v6.",
+              "properties": {
+                "chain": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "minItems": 1,
+                  "type": "array"
+                },
+                "kind": {
+                  "const": "weighted_path"
+                },
+                "mode": {
+                  "description": "Placement: omitted keeps tangent.",
+                  "enum": [
+                    "tangent",
+                    "chain_scale"
+                  ],
+                  "type": "string"
+                },
+                "path": {
+                  "$ref": "#/$defs/weighted_path"
+                },
+                "spacing": {
+                  "exclusiveMinimum": 0,
+                  "type": "number"
+                },
+                "start": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "kind",
+                "chain",
+                "path",
+                "spacing",
+                "start"
+              ],
+              "type": "object"
+            }
+          ]
+        },
+        "parameter_channel": {
+          "description": "One local transform component; no world-space or derived value is addressable.",
+          "enum": [
+            "translation_x",
+            "translation_y",
+            "rotation",
+            "scale_x",
+            "scale_y"
+          ],
+          "type": "string"
+        },
+        "path": {
+          "additionalProperties": false,
+          "description": "Authored path: a start point, ordered line or cubic segments, and an implicit closing line when closed.",
+          "properties": {
+            "closed": {
+              "default": false,
+              "type": "boolean"
+            },
+            "segments": {
+              "items": {
+                "$ref": "#/$defs/path_segment"
+              },
+              "maxItems": 4096,
+              "minItems": 1,
+              "type": "array"
+            },
+            "start": {
+              "$ref": "#/$defs/vec2"
+            }
+          },
+          "required": [
+            "start",
+            "segments"
+          ],
+          "type": "object"
+        },
+        "path_segment": {
+          "description": "One authored line or cubic path segment.",
+          "oneOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "const": "line"
+                },
+                "to": {
+                  "$ref": "#/$defs/vec2"
+                }
+              },
+              "required": [
+                "kind",
+                "to"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "control1": {
+                  "$ref": "#/$defs/vec2"
+                },
+                "control2": {
+                  "$ref": "#/$defs/vec2"
+                },
+                "kind": {
+                  "const": "cubic"
+                },
+                "to": {
+                  "$ref": "#/$defs/vec2"
+                }
+              },
+              "required": [
+                "kind",
+                "control1",
+                "control2",
+                "to"
+              ],
+              "type": "object"
+            }
+          ]
+        },
+        "transform2d": {
+          "additionalProperties": false,
+          "properties": {
+            "rotation_rad": {
+              "type": "number"
+            },
+            "scale": {
+              "$ref": "#/$defs/vec2"
+            },
+            "shear": {
+              "$ref": "#/$defs/vec2"
+            },
+            "translation": {
+              "$ref": "#/$defs/vec2"
+            }
+          },
+          "required": [
+            "translation",
+            "rotation_rad",
+            "scale"
+          ],
+          "type": "object"
+        },
+        "vec2": {
+          "additionalProperties": false,
+          "properties": {
+            "x": {
+              "type": "number"
+            },
+            "y": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "x",
+            "y"
+          ],
+          "type": "object"
+        },
+        "weighted_influence": {
+          "additionalProperties": false,
+          "properties": {
+            "node": {
+              "type": "string"
+            },
+            "weight": {
+              "exclusiveMinimum": 0,
+              "maximum": 1,
+              "type": "number"
+            }
+          },
+          "required": [
+            "node",
+            "weight"
+          ],
+          "type": "object"
+        },
+        "weighted_path": {
+          "additionalProperties": false,
+          "description": "Path whose start and Bezier points may be driven by weighted skeleton bones.",
+          "properties": {
+            "closed": {
+              "default": false,
+              "type": "boolean"
+            },
+            "segments": {
+              "items": {
+                "$ref": "#/$defs/weighted_path_segment"
+              },
+              "maxItems": 4096,
+              "minItems": 1,
+              "type": "array"
+            },
+            "start": {
+              "$ref": "#/$defs/weighted_point"
+            }
+          },
+          "required": [
+            "start",
+            "segments"
+          ],
+          "type": "object"
+        },
+        "weighted_path_segment": {
+          "description": "One authored weighted line or cubic path segment.",
+          "oneOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "const": "line"
+                },
+                "to": {
+                  "$ref": "#/$defs/weighted_point"
+                }
+              },
+              "required": [
+                "kind",
+                "to"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "control1": {
+                  "$ref": "#/$defs/weighted_point"
+                },
+                "control2": {
+                  "$ref": "#/$defs/weighted_point"
+                },
+                "kind": {
+                  "const": "cubic"
+                },
+                "to": {
+                  "$ref": "#/$defs/weighted_point"
+                }
+              },
+              "required": [
+                "kind",
+                "control1",
+                "control2",
+                "to"
+              ],
+              "type": "object"
+            }
+          ]
+        },
+        "weighted_point": {
+          "additionalProperties": false,
+          "description": "Authored path point; optional driver-bone influences renormalize to one and the bind pose reproduces the point.",
+          "properties": {
+            "influences": {
+              "items": {
+                "$ref": "#/$defs/weighted_influence"
+              },
+              "maxItems": 16,
+              "minItems": 1,
+              "type": "array"
+            },
+            "point": {
+              "$ref": "#/$defs/vec2"
+            }
+          },
+          "required": [
+            "point"
+          ],
+          "type": "object"
+        }
+      },
+      "additionalProperties": false,
+      "properties": {
+        "anchors": {
+          "description": "Confirmed landmarks in document space, at most 128. Each id becomes one skeleton node pivoted on the anchor point.",
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "id": {
+                "pattern": "^[A-Za-z_][A-Za-z0-9_.:-]{0,127}$",
+                "type": "string"
+              },
+              "rotation_rad": {
+                "default": 0,
+                "type": "number"
+              },
+              "scale": {
+                "$ref": "#/$defs/vec2"
+              },
+              "x": {
+                "type": "number"
+              },
+              "y": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "id",
+              "x",
+              "y"
+            ],
+            "type": "object"
+          },
+          "maxItems": 128,
+          "minItems": 1,
+          "type": "array"
+        },
+        "base_revision": {
+          "description": "Required for apply; the revision the preview was based on.",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "constraints": {
+          "description": "Optional inverse kinematics and other constraints, at most 32. A request naming a landmark this run does not create is dropped and reported as an omission instead of refused.",
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "blend": {
+                "$ref": "#/$defs/coef"
+              },
+              "enabled": {
+                "default": true,
+                "type": "boolean"
+              },
+              "id": {
+                "pattern": "^[A-Za-z_][A-Za-z0-9_.:-]{0,127}$",
+                "type": "string"
+              },
+              "kind": {
+                "$ref": "#/$defs/constraint_kind"
+              },
+              "name": {
+                "default": "",
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "kind"
+            ],
+            "type": "object"
+          },
+          "maxItems": 32,
+          "type": "array"
+        },
+        "links": {
+          "description": "Confirmed parent links. Omitted or empty infers them from the shared joint-role vocabulary and the document's single root.",
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "child": {
+                "pattern": "^[A-Za-z_][A-Za-z0-9_.:-]{0,127}$",
+                "type": "string"
+              },
+              "parent": {
+                "pattern": "^[A-Za-z_][A-Za-z0-9_.:-]{0,127}$",
+                "type": "string"
+              }
+            },
+            "required": [
+              "parent",
+              "child"
+            ],
+            "type": "object"
+          },
+          "maxItems": 256,
+          "type": "array"
+        },
+        "locked": {
+          "description": "Node ids whose authored pivots, rest transforms and lengths a rerun must preserve, at most 128.",
+          "items": {
+            "pattern": "^[A-Za-z_][A-Za-z0-9_.:-]{0,127}$",
+            "type": "string"
+          },
+          "maxItems": 128,
+          "type": "array"
+        },
+        "operation": {
+          "description": "preview plans only and writes nothing; apply commits the same plan as one revisioned, undoable batch.",
+          "enum": [
+            "preview",
+            "apply"
+          ],
+          "type": "string"
+        },
+        "selection": {
+          "description": "Accept only these chains and their descendants. Omit it to select every chain; an empty list is refused.",
+          "items": {
+            "pattern": "^[A-Za-z_][A-Za-z0-9_.:-]{0,127}$",
+            "type": "string"
+          },
+          "maxItems": 128,
+          "minItems": 1,
+          "type": "array"
+        },
+        "slots": {
+          "description": "Artwork slot bindings written in the same batch, at most 32.",
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "bone": {
+                "pattern": "^[A-Za-z_][A-Za-z0-9_.:-]{0,127}$",
+                "type": "string"
+              },
+              "slot": {
+                "pattern": "^[A-Za-z_][A-Za-z0-9_.:-]{0,127}$",
+                "type": "string"
+              }
+            },
+            "required": [
+              "slot",
+              "bone"
+            ],
+            "type": "object"
+          },
+          "maxItems": 32,
+          "type": "array"
+        }
+      },
+      "required": [
+        "operation",
+        "anchors"
+      ],
+      "type": "object"
+    }
   }
 ]
