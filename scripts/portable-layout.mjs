@@ -72,8 +72,11 @@ export const LAUNCHER_FILES = [
  * `standalone.mjs` holds the document store, and `scope.mjs` bounds the
  * clip-note read and authorizes the layer-scoped selected edit, while `reach.mjs`
  * and `preview.mjs` hold the composed IK reach and preview helpers,
- * `native-preview.mjs` owns the standalone native sidecar call, and
- * `native-preview-discovery.mjs` finds that sidecar and probes it. `bridge.mjs`
+ * `native-preview.mjs` owns the standalone native sidecar call,
+ * `native-preview-discovery.mjs` finds that sidecar and probes it, and
+ * `storyboard.mjs` with `storyboard-detail.mjs` plans and details one bounded
+ * contact sheet over `frame-selection.mjs`, `image-labels.mjs` and the
+ * `comparison.mjs` report. `bridge.mjs`
  * with its two helper modules is the live-browser transport the launcher
  * starts in bridge mode; `server.mjs` imports it by name, so it is required,
  * not optional.
@@ -89,6 +92,11 @@ export const MCP_FILES = [
   "preview.mjs",
   "native-preview.mjs",
   "native-preview-discovery.mjs",
+  "storyboard.mjs",
+  "storyboard-detail.mjs",
+  "frame-selection.mjs",
+  "image-labels.mjs",
+  "comparison.mjs",
   "bridge.mjs",
   "bridge-protocol.mjs",
   "bridge-validators.mjs",
