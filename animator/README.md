@@ -381,6 +381,47 @@ fields.
     [Linked mesh attachments](#linked-mesh-attachments).
 - Positive dimensions are required for rect/image; positive radius for circle;
   all geometry must be finite.
+- `region` is authored by the document commands
+  [`create_image_attachment`](crates/document/README.md#image-region-authoring-and-atlas-import),
+  `crop_image_attachment_region`, `set_image_attachment_region`,
+  `rename_asset` and `import_atlas_metadata`, which write only v1 fields and so
+  never change `schema_version`.
+
+#### Packed atlas regions
+
+A packed sheet is described by `avengine.texture-atlas`, owned by
+`crates/schema/src/atlas.rs` and shared by the planner, the standalone reader
+and the document commands. Version 1 carries `format`, `version`, `image`,
+`size`, `padding` and `regions[]` of `{ asset, path, x, y, width, height,
+source }`, where `source` always equals `width`/`height`. Version 2 adds only
+optional members, so every v1 record keeps parsing and serializing unchanged:
+
+| Member | Meaning |
+| --- | --- |
+| region `x`, `y`, `width`, `height` | untrimmed cell in page pixels |
+| region `trim` | opaque sub-rectangle measured inside `source` |
+| region `rotated` | clockwise quarter turns applied while packing |
+| region `pivot` | pivot in source pixels from the source top-left |
+| page `assets[]` | one `asset`, `path`, `source` row per declared asset |
+
+A region is identified by its `asset`, never by file name, index or rectangle,
+so the same construction as an attachment: two attachments that sample one
+rectangle stay two records on the document side while the sheet declares the
+rectangle once. Validation refuses a cell outside the sheet, a trim outside the
+source, a rotated region whose cell is not the rotated source shape, a turn that
+is not a quarter turn, a duplicate asset and a newer record version, with the
+stable codes `invalid_atlas`, `unsupported_version`, `region_out_of_bounds`,
+`trim_out_of_bounds`, `rotated_dimensions`, `duplicate_asset` and
+`too_many_regions`. A consumer that does not understand a member falls back to
+the whole untrimmed cell and `rotated: 0`, which is what v1 already describes.
+
+`AtlasMetadata::placement(asset)` resolves one region into the placement a
+document attachment needs: the visible page cell as the source-pixel `region`,
+the visible extent as the displayed `size`, a `pivot.rotation_rad` that undoes
+the packing turn and a `pivot.offset` that re-expresses the record pivot against
+the source centre with the document y flip applied. The offset depends only on
+the untrimmed source and the pivot, so cropping a region moves the sampled cell
+and never moves the drawn artwork.
 
 #### Slot tint and color tracks (v7)
 

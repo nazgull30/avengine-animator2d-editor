@@ -2228,6 +2228,46 @@ distance or normalized parameter, an empty or fully zero-length path, too many
 segments or knots, and a non-finite resolved length. Every variant renders a
 message through `Display`.
 
+## Atlas region preview
+
+`preview_atlas_regions(document, atlas, sheet, query)` answers the three
+questions an authoring surface has before it edits a packed sheet, without
+loading a snapshot: which declared regions no attachment samples, which regions
+several attachments share, and which attachments sample the sheet outside every
+declared region. It reads a validated `AtlasMetadata` record and one document and
+returns `AtlasRegionPreview`:
+
+- `image`, `version`, `size` and `padding` echo the record header;
+- `region_count` counts every declared region, before filtering;
+- `rows` holds at most `MAX_ATLAS_REGION_ROWS` (64) `AtlasRegionRow` values, each
+  carrying the region asset, untrimmed page cell, untrimmed source size, optional
+  trim, quarter turn, pivot, the matching `AtlasRegionAttachmentRow`s (bounded by
+  `MAX_ATLAS_REGION_ATTACHMENTS`) and its `unused` and `shared` flags;
+- `truncated` says whether the query cut rows that exist;
+- `unused_regions`, `shared_regions` and `undeclared_attachments` describe the
+  whole sheet, never just the returned page.
+
+`AtlasRegionQuery { asset, slot, limit }` filters by region asset or by an owning
+slot; `limit` is clamped to the maximum and zero means the maximum. An attachment
+matches a region when its recorded rectangle equals either the untrimmed cell or
+the trimmed visible cell, so a region that gained a trim keeps the attachments
+that sampled it before the trim. Two attachments that record the same rectangle
+stay two rows, because a region is identified by the attachment id, and an unused
+region is reported, never pruned.
+
+`validate_atlas_regions(document, atlas, sheet)` is the blocking half. It refuses
+the first record violation with the record's own code (`invalid_atlas`,
+`unsupported_version`, `too_many_regions`, `duplicate_asset` and the region
+codes), and then refuses an attachment whose explicit region leaves the declared
+sheet (`region_out_of_bounds`) or samples a rectangle the record does not declare
+(`undeclared_region`). An attachment that samples the whole image records no
+region and is skipped, and shared aliases or unused regions are never a
+violation: they are authoring choices, not inconsistencies.
+
+Neither function mutates the document, reads a file or samples a pose, so a host
+can preview and validate before it asks the document layer for one atomic
+import.
+
 ## API
 
 ```rust

@@ -164,6 +164,22 @@ RON:
   unlock path and is never refused by an existing lock, and a batch applies
   its commands in order on one clone, so an unlock, a retime and a re-lock
   commit as one undo step.
+- `create_image_attachment { slot, id, name, asset, region, pivot, size }` —
+  add one `image` attachment at an explicit source-pixel `region` (`None`
+  samples the whole image) with an optional `pivot` and a displayed `size` in
+  rig units. `id` is the caller's stable identity and must be new; see
+  [Image region authoring and atlas import](#image-region-authoring-and-atlas-import).
+- `crop_image_attachment_region { slot, attachment, region }` — crop one image
+  attachment to a sub-rectangle of its current region, recomputing the displayed
+  size and the pivot offset so the sampled pixels keep their size and place.
+- `set_image_attachment_region { slot, attachment, region, pivot, size }` —
+  keep, drop or replace one image attachment's region, and optionally replace
+  its pivot and displayed size.
+- `rename_asset { from, to }` — rename one asset id in `textures` and in every
+  attachment that samples it, leaving every attachment id untouched.
+- `import_atlas_metadata { atlas, sheet, sheet_path, skin, placements }` — apply
+  one packed `avengine.texture-atlas` record as one revision, creating or
+  updating one image attachment per placement.
 - `batch { commands }` — atomic ordered commands committed as one revision and
   one notification; any failure rolls back the whole batch. A committed batch is
   one history step, so a single undo reverts every command it contained and one
@@ -930,6 +946,59 @@ or retarget a link source is `replace_document`. That path is protected by
 validation: a replacement whose source is missing, no longer a concrete mesh or
 owned by another slot is rejected as `invalid_document` and commits nothing, so
 a dangling link cannot be persisted.
+
+### Image region authoring and atlas import
+
+Document regions are source pixels, not sheet metadata: `image`, `mesh` and
+`linked_mesh` attachments all carry `region: Option<[u16; 4]>` and the schema
+only checks that a region has a positive area. Five commands author that field
+through the shared atlas record in `avengine-animator-schema::atlas`:
+
+- `create_image_attachment` adds an `image` attachment with the caller's stable
+  id, name, asset, region, pivot and displayed size. The attachment joins the
+  skin that already places `slot`, or the default skin when no skin references
+  it yet. A taken id, an unknown slot or a non-positive size is refused
+  atomically.
+- `crop_image_attachment_region` shrinks the sampled rectangle without moving
+  the artwork. The displayed size scales with the crop, and the pivot offset
+  follows the crop centre, so source pixel `(x, y)` renders at the same
+  attachment-local point before and after the crop. The rectangle must lie
+  inside the attachment's current region, and an attachment that samples its
+  whole image must record a region first, because a whole-image attachment does
+  not store the decoded source size.
+- `set_image_attachment_region` replaces the region (`keep`, `whole` or an
+  explicit rectangle), the whole pivot and the displayed size, and leaves any
+  member it does not name alone. Clearing a region needs an explicit `size`,
+  since the drawn extent of the whole image is not recorded. A `mesh` or
+  `linked_mesh` attachment is refused as `invalid_argument`: its region follows
+  its UVs and vertices, which this command does not touch.
+- `rename_asset` rewrites the `textures` key and the asset of every attachment
+  that samples it in one revision. Attachment ids, names, pivots, regions, sizes,
+  slot bindings and every track that names an attachment stay byte for byte
+  unchanged, so a rename never renumbers artwork identity. An unknown source
+  asset is `unknown_id`; a target that already exists is `invalid_argument`.
+- `import_atlas_metadata` applies one `AtlasMetadata` record. `sheet` becomes
+  the asset every placement samples and `sheet_path`, when present, adds or
+  replaces that asset's `textures` entry. Each `AtlasPlacement { attachment,
+  name, slot, asset, pivot?, size? }` names one attachment id and one region key
+  of the record. The record is validated first; a region resolves to its
+  visible page cell (the trimmed sub-rectangle when the record trims it),
+  its size in source pixels and an attachment rotation that undoes the packing
+  quarter turn, so a trimmed or rotated region draws exactly where the
+  untrimmed source would. A placement whose id already exists in that slot on
+  the same sheet is updated in place, so re-importing a corrected sheet keeps
+  every id; a mismatched attachment, a duplicate placement, an undeclared
+  region, an unknown slot and an unreadable record are all refused atomically.
+
+Two placements may share one region and a region no placement names stays
+unused and untouched, because a region is never identified by its rectangle,
+slot or file name: on the document side identity is the attachment id, and on
+the sheet side it is the region asset. Every one of these commands is a single
+revision and a single undo step, and a refusal leaves the document, revision and
+both history stacks untouched. No lock kind covers image-side state, so each
+write is guarded by the `base_revision` check, atomic refusal and the schema's
+region bounds check instead of by an authoring lock.
+
 ### Mesh vertex and diagonal editing
 
 Four commands edit the geometry of an existing `mesh` attachment. `slot` and
@@ -1126,6 +1195,12 @@ and are never downgraded:
   because a keyed path position or spacing is the only v8 construct.
   `remove_path_key` leaves the document at v8, and undo restores the previous
   version exactly.
+- `create_image_attachment`, `crop_image_attachment_region`,
+  `set_image_attachment_region`, `rename_asset` and `import_atlas_metadata`
+  write only v1 fields (`region`, `pivot`, `size`, `textures` keys and asset
+  ids), so they never change `schema_version`. An atlas import into a v1 project
+  therefore keeps `schema_version: 1`, and undo restores the previous version and
+  bytes exactly like every other command.
 - `replace_document` never auto-upgrades: a replacement document declares its
   own version, so a v1 replacement carrying v2 or v3 content fails with
   `invalid_document` / `VersionRestricted`.
