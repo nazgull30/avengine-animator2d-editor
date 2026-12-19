@@ -55,9 +55,10 @@ host sets these; no tool argument chooses the executable or the root.
 | `reach.mjs` | Closed argument, document and sample helpers for the additive `animator_reach` tool |
 | `preview.mjs` | Bounded document diff for `animator_apply { preview: true }` and the two-proposal sample comparison |
 | `native-preview.mjs` | Standalone-only `animator_native_preview`: strict arguments, allowed-root containment and the prebuilt Rust sidecar |
+| `storyboard.mjs` | `animator_storyboard`: pure frame-map planning, image budget and the revision-bound handle over either preview owner |
 | `bridge.mjs` | Loopback WebSocket client transport; `createBridge()` |
 | `bridge-protocol.mjs`, `bridge-validators.mjs` | Bridge wire types, framing, auth and argument/result validation |
-| `tools.json` | The single copy of the twenty-one `tools/list` definitions, mode-only tools last |
+| `tools.json` | The single copy of the twenty-two `tools/list` definitions, mode-only tools last |
 | `tests/` | Node test suites, including the optional external-oracle parity check |
 
 Both owner factories resolve to `{ call(name, args), close() }`, where
@@ -74,15 +75,15 @@ must be pure JavaScript with no native addon, and is shipped from
 
 ## Tools
 
-`tools/list` advertises all twenty-one definitions. Standalone mode filters the
-six bridge-only names and advertises the fifteen tools it can actually serve,
+`tools/list` advertises all twenty-two definitions. Standalone mode filters the
+six bridge-only names and advertises the sixteen tools it can actually serve,
 including `animator_native_preview`; bridge mode filters that native name and
-advertises the other twenty, including `animator_preview`,
+advertises the other twenty-one, including `animator_preview`,
 `animator_export_video`, `animator_view`, `animator_assets`, `animator_library`
 and `animator_screenshot`. The nine standalone tools keep their names, arguments,
 results and error codes; the additive names, `animator_checkpoint`,
-`animator_variants` and `animator_native_preview` are the only additions — no
-protocol revision changes. `animator_native_preview` is a standalone-only name
+`animator_variants`, `animator_native_preview` and `animator_storyboard` are the
+only additions — no protocol revision changes. `animator_native_preview` is a standalone-only name
 because a connected editor already serves `animator_preview` from its live
 stage. The one additive argument is
 `animator_apply`'s optional `preview` switch, together with the `variants` and
@@ -455,6 +456,74 @@ Stable error codes match the document store: `stale_revision`,
   Optional/defaulted fields match the runtime serde types: `name` is optional
   with default `""` in both requests, and `bindings.torso` is an optional
   nullable node id. Every other listed request field is required.
+
+## Storyboarding a clip
+
+`animator_storyboard` plans one clip's contact sheet and returns it with the
+frame map that names every cell. It adds no renderer: the resolved times and
+layout go to the preview tool the live mode already owns, `animator_preview` in
+a connected editor and `animator_native_preview` over the private store, so
+neither preview schema changes and both renders stay local.
+
+```sh
+# Four equal intervals over a 5.23 s looping clip.
+animator_storyboard { "project": "owl", "clip": "blink" }
+# One bounded window at two explicit times, 128 px cells in one column.
+animator_storyboard { "project": "owl", "clip": "blink", "start_s": 0.5, "end_s": 1.5,
+                      "times_s": [0.5, 1.5], "layout": { "columns": 1, "cell_width": 128 } }
+# Sample the clip's own events, or the peaks the motion analysis reports.
+animator_storyboard { "project": "owl", "clip": "blink", "mode": "events" }
+animator_storyboard { "project": "owl", "clip": "blink", "sample_count": 3, "mode": "issues" }
+```
+
+Sampling modes are `times` (the default equal-interval plan), `events` (the
+clip's authored event times, merged into an interval plan by `include_events`)
+and `issues` (the velocity, acceleration, jerk and path-turn peak times of the
+motion summary, with a documented interval fallback when the clip reports no
+peak). `times_s` replaces the plan with explicit times, wraps a time past a
+looping clip's duration and is refused past a one-shot duration. A looping clip
+sampled over its whole duration uses `duration / count`, because its last frame
+is its first, so no cell repeats the loop start; a non-looping range keeps its
+end frame and a one-sample request is one cell. Any interval that is not the
+plan's nominal step is marked `irregular` on the cell and listed with its gap,
+which is what makes event and issue sampling legible instead of looking like a
+uniform grid.
+
+The result is one bounded image plus a compact text envelope: `revision`,
+`duration_s`, `looping`, `range`, `sampling`, `nominal_s`, `regular`,
+`irregular`, `layout`, `image` (`bytes`, `max_bytes`, `local_only`), the
+metadata tools it read in `discovery`, and one `frames` entry per cell with
+`index`, `cell`, `frame` at 24 fps, `time_s`, a readable `label` (`#18 0.750s`)
+and its `kind` or `wrapped`/`irregular` flags. `image_budget { max_pixels,
+max_bytes }` shrinks the cells and then the columns until the sheet fits, refuses
+a budget that cannot hold the smallest accepted sheet (`image_budget_exceeded`),
+and refuses a render that encodes above `max_bytes` with the measured size.
+
+The envelope also carries a `handle` of the form `sb-<revision>-<token>`.
+Passing `{ "handle": ... }` replays the stored frame map without a second render;
+the handle names the revision it was built from and expires after 120 s, so a
+replay against an edited document answers `handle_stale` and an expired or
+evicted one answers `handle_expired`. One process keeps at most sixteen maps.
+
+Discovery is bounded: the planner reads `animator_analyze` summary once for
+duration, looping and peaks, `animator_inspect` summary once when the caller
+omits `skin`, and `animator_select` once per event plan. No snapshot is read, no
+document is written and no history entry is created.
+
+### Measured overhead
+
+Apple Silicon macOS, Node 24, the committed WebAssembly package and a stub
+renderer, so render time is excluded and only metadata discovery is counted:
+
+```text
+owl / blink:      inspect 6.6 ms 667 B, analyze 9.9 ms 999 B, 4 cells, loop end
+spineboy / idle:  inspect 42.4 ms 1499 B, analyze 7.4 ms 1206 B, 4 cells, loop end
+issues:           owl falls back to intervals, spineboy samples 3 peak times
+handle replay:    one inspect summary read, no render, no analyze
+```
+
+So planning costs one to two bounded reads between 1.7 KB and 2.7 KB, against
+the 1.26 MB snapshot the same clip metadata would otherwise cost on the biped.
 
 ## Previewing and baking motion variants
 
@@ -2859,6 +2928,7 @@ node --test animator/mcp/tests/standalone-symmetry.mjs # pairing commands and bo
 node --test animator/mcp/tests/standalone-rig-summary.mjs # bounded rig summary roles, pairs, chains and unknown nodes over real WASM
 node --test animator/mcp/tests/standalone-preview-rollback.mjs # documented inspect, preview, commit and rollback round trip
 node --test animator/mcp/tests/standalone-native-preview.mjs # native preview arguments, containment, failures, immutable store and stdio dispatch
+node --test animator/mcp/tests/standalone-storyboard.mjs # storyboard frames, budgets, event/issue sampling and handle expiry
 node --test animator/mcp/tests/standalone-export-json.mjs # JSON export reopens with the same sampled poses
 node --test animator/mcp/tests/targets-select-mesh.test.mjs # mesh weight pages through select
 node --test animator/mcp/tests/bridge-simulated-peer.mjs  # bridge wire and peer

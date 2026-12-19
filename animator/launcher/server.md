@@ -205,8 +205,8 @@ reply. The CLI also bounds stdin to the same figure, so an oversized argument
 document read with `-` fails as a usage error instead of being buffered whole.
 
 A reply frame is bounded at 8 MiB + 64 KiB, the same bound as one bridge frame,
-because `animator_preview` and `animator_screenshot` answer with a base64 PNG
-next to their text envelope and the launcher passes that raw result through
+because `animator_preview`, `animator_screenshot` and `animator_storyboard` answer
+with a base64 PNG next to their text envelope and the launcher passes that raw result through
 unchanged:
 
 - `{"op":"ping"}` → `{"ok":true,"result":{"pid","url","bridge"}}`
@@ -251,8 +251,9 @@ Exit codes: `0` success, `1` tool-level failure (`isError` / `"ok": false`),
 read-only towards the install: it never starts or stops a launcher, and it
 writes a file only where `--out` names one.
 
-`animator_export_video`, `animator_preview` and `animator_screenshot` answer
-with bytes. Video requires `--out`; a capture takes it optionally. Either way
+`animator_export_video`, `animator_preview`, `animator_screenshot` and
+`animator_storyboard` answer with bytes. Video requires `--out`; a capture takes
+it optionally. Either way
 the CLI keeps those bytes out of its own stdout, which is what an agent reads:
 
 ```sh
@@ -266,6 +267,7 @@ node animator/launcher/call.mjs animator_export_video \
   --out reel.webm
 # one PNG capture of the connected stage
 node animator/launcher/call.mjs animator_screenshot '{}' --out stage.png
+node animator/launcher/call.mjs animator_storyboard '{"project":"orbit","clip":"idle"}' --out board.png
 # one PNG contact sheet of several times
 node animator/launcher/call.mjs animator_preview \
   '{"clip":"orbit","times_s":[0,0.5,1],"cell_width":128,"cell_height":128}' \

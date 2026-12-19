@@ -1425,7 +1425,11 @@ test("PNG tool names and out paths are validated", () => {
   assert.equal(isPngTool("animator_preview"), true);
   assert.equal(isPngTool("animator_screenshot"), true);
   assert.equal(isPngTool(EXPORT_TOOL), false);
-  assert.deepEqual([...PNG_TOOLS], ["animator_preview", "animator_screenshot"]);
+  assert.deepEqual([...PNG_TOOLS], [
+    "animator_preview",
+    "animator_screenshot",
+    "animator_storyboard",
+  ]);
   assert.equal(PNG_MAX_BASE64_CHARS, 6 * 1024 * 1024);
 
   assert.equal(pngOutPath("stage.png"), path.resolve("stage.png"));

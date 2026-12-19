@@ -44,6 +44,7 @@ import { runStdio } from './protocol-stdio.mjs';
 import { TargetsError, patchTargets, selectTargets } from './targets.mjs';
 import { composeScope } from './scope.mjs';
 import { composeNativePreview } from './native-preview.mjs';
+import { composeStoryboard } from './storyboard.mjs';
 
 /** Advertised tool definitions, with mode-only entries last. */
 export const tools = JSON.parse(readFileSync(new URL('./tools.json', import.meta.url), 'utf8'));
@@ -523,6 +524,10 @@ export async function main({
     // The standalone native preview is composed above the private store: bridge
     // mode passes through so the connected editor keeps `animator_preview`.
     owner = composeNativePreview(owner, { mode, env });
+    // The storyboard planner sits above both preview owners: it reads clip
+    // metadata through the tools underneath, then forwards the resolved times
+    // and layout to whichever preview tool this mode already owns.
+    owner = composeStoryboard(owner, { mode });
     const session = createSession({
       tools,
       call: (name, args) => owner.call(name, args),
