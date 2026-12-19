@@ -25,7 +25,7 @@ import { fileURLToPath } from "node:url";
 
 import { Peer, TEST_ORIGIN, TEST_SECRET } from "./bridge-peer.mjs";
 import { createBridge } from "../bridge.mjs";
-import { CHECKPOINT_TOOL_NAMES, REACH_TOOL_NAMES, SERVER_NAME, STANDALONE_ONLY_TOOL_NAMES, STANDALONE_TOOL_NAMES, TARGET_TOOL_NAMES, VARIANT_TOOL_NAMES } from "../protocol.mjs";
+import { CHECKPOINT_TOOL_NAMES, COMPARISON_TOOL_NAMES, REACH_TOOL_NAMES, SERVER_NAME, STANDALONE_ONLY_TOOL_NAMES, STANDALONE_TOOL_NAMES, STORYBOARD_TOOL_NAMES, TARGET_TOOL_NAMES, VARIANT_TOOL_NAMES } from "../protocol.mjs";
 import { composeTargets } from "../server.mjs";
 import { createStandalone } from "../standalone.mjs";
 
@@ -331,6 +331,8 @@ test("the real stdio process advertises reach and returns a solved target", asyn
       ...REACH_TOOL_NAMES,
       ...VARIANT_TOOL_NAMES,
       ...STANDALONE_ONLY_TOOL_NAMES,
+      ...STORYBOARD_TOOL_NAMES,
+      ...COMPARISON_TOOL_NAMES,
     ],
   );
   const reached = JSON.parse(replies.get(4).result.content[0].text);

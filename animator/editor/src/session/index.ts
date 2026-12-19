@@ -35,6 +35,7 @@ export {
 } from "./preview";
 export type {
   AdvanceEventsRequest,
+  AnticipationRequest,
   ApplyRequest,
   BalanceEnvelope,
   BalanceRequest,
@@ -48,6 +49,7 @@ export type {
   ErrorCode,
   ExportEnvelope,
   FailureEnvelope,
+  FollowThroughRequest,
   GeneratedClipResult,
   KeyframeEdit,
   KeyframeTarget,

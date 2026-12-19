@@ -3711,7 +3711,7 @@
   },
   {
     "name": "animator_generate",
-    "description": "Generate a looping breathing or walk-cycle clip.",
+    "description": "Generate a breathing, walk-cycle, anticipation or follow-through clip.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -3722,7 +3722,9 @@
         "kind": {
           "enum": [
             "breathing",
-            "walk_cycle"
+            "walk_cycle",
+            "anticipation",
+            "follow_through"
           ],
           "type": "string"
         },
@@ -3849,6 +3851,90 @@
                 "torso_bob_units",
                 "phases",
                 "easing"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "clip": {
+                  "type": "string"
+                },
+                "duration_s": {
+                  "type": "number"
+                },
+                "easing": {
+                  "$ref": "#/$defs/easing"
+                },
+                "name": {
+                  "default": "",
+                  "type": "string"
+                },
+                "node": {
+                  "type": "string"
+                },
+                "rotation_rad": {
+                  "type": "number"
+                },
+                "translation_units": {
+                  "$ref": "#/$defs/vec2"
+                }
+              },
+              "required": [
+                "clip",
+                "duration_s",
+                "easing",
+                "node",
+                "rotation_rad",
+                "translation_units"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "clip": {
+                  "type": "string"
+                },
+                "damping": {
+                  "type": "number"
+                },
+                "duration_s": {
+                  "type": "number"
+                },
+                "easing": {
+                  "$ref": "#/$defs/easing"
+                },
+                "lead_stop_s": {
+                  "type": "number"
+                },
+                "name": {
+                  "default": "",
+                  "type": "string"
+                },
+                "node": {
+                  "type": "string"
+                },
+                "oscillations": {
+                  "type": "integer"
+                },
+                "rotation_rad": {
+                  "type": "number"
+                },
+                "translation_units": {
+                  "$ref": "#/$defs/vec2"
+                }
+              },
+              "required": [
+                "clip",
+                "damping",
+                "duration_s",
+                "easing",
+                "lead_stop_s",
+                "node",
+                "oscillations",
+                "rotation_rad",
+                "translation_units"
               ],
               "type": "object"
             }

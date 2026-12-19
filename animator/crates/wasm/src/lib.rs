@@ -12,9 +12,9 @@ use avengine_animator_document::{
 use std::collections::{BTreeMap, BTreeSet};
 
 use avengine_animator_runtime::{
-    AngleModifierPreset, BalanceError, BreathingRequest, ConstraintEvaluationOrder,
+    AngleModifierPreset, AnticipationRequest, BalanceError, BreathingRequest, ConstraintEvaluationOrder,
     ContactPointError, ContactWindow, CrossfadeRequest, CubicEasing, DiscreteTrackPolicy,
-    EventBatch, JointAngleLimit, MAX_MOTION_SAMPLES, MIN_MOTION_SAMPLES, MeshDeformOverride,
+    EventBatch, FollowThroughRequest, JointAngleLimit, MAX_MOTION_SAMPLES, MIN_MOTION_SAMPLES, MeshDeformOverride,
     MeshSelfIntersectionOptions, MeshTriangleDiagnosticsError, MeshTriangleDiagnosticsReport,
     MeshTriangleDiagnosticsRequest as RuntimeMeshTriangleRequest, MeshTriangleThresholds, MixError,
     MixLayer, MixRequest as RuntimeMixRequest, MotionBalanceReport, MotionBalanceSample,
@@ -27,7 +27,8 @@ use avengine_animator_runtime::{
     WalkCyclePhases, WalkCycleRequest, advance_events, aggregate_motion_report, contact_points_at,
     contact_points_in, crossfade, crossfade_with_mesh_deform, diagnose_mesh_triangles,
     diagnose_motion, effective_rotation_limits, effective_rotation_limits_at, evaluate_balance,
-    evaluation_order, generate_breathing_clip, generate_motion_variants, generate_walk_cycle_clip,
+    evaluation_order, generate_anticipation_clip, generate_breathing_clip,
+    generate_follow_through_clip, generate_motion_variants, generate_walk_cycle_clip,
     mesh_drawables_with_deform, mesh_self_intersections, mix, mix_with_mesh_deform,
     required_schema_version, retarget_clip, rotation_limit_accepts, sample, sample_angle_modifier,
     sample_skeleton, start_events,
@@ -704,6 +705,39 @@ struct WalkCycleJsonRequest {
     arm_swing_rad: f64,
     torso_bob_units: Vec2,
     phases: WalkCyclePhases,
+    easing: CubicEasing,
+    #[serde(default)]
+    base_revision: Option<f64>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AnticipationJsonRequest {
+    clip: ClipId,
+    #[serde(default)]
+    name: String,
+    node: NodeId,
+    duration_s: f64,
+    translation_units: Vec2,
+    rotation_rad: f64,
+    easing: CubicEasing,
+    #[serde(default)]
+    base_revision: Option<f64>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FollowThroughJsonRequest {
+    clip: ClipId,
+    #[serde(default)]
+    name: String,
+    node: NodeId,
+    duration_s: f64,
+    lead_stop_s: f64,
+    translation_units: Vec2,
+    rotation_rad: f64,
+    oscillations: u32,
+    damping: f64,
     easing: CubicEasing,
     #[serde(default)]
     base_revision: Option<f64>,
@@ -2606,6 +2640,106 @@ impl AnimatorWasm {
                 clip: &clip,
             })
             .expect("walk cycle generation envelope serializes"),
+            Err(error) => procedural_failure_json(revision, &error),
+        }
+    }
+
+    /// Generate an editable one-shot anticipation (preparatory motion) clip
+    /// for the current session document from `{ clip, name?, node,
+    /// duration_s, translation_units, rotation_rad, easing, base_revision? }`.
+    /// Read-only preview: the store, revision and history are unchanged; the
+    /// returned clip is an editable typed value. Success returns
+    /// `{ ok, revision, clip }`; runtime failures return a `procedural_error`
+    /// envelope with the runtime error `kind` and fields.
+    pub fn generate_anticipation_json(&self, request_json: &str) -> String {
+        let Some(store) = &self.store else {
+            return not_loaded_json();
+        };
+        let revision = store.revision();
+        let request: AnticipationJsonRequest = match serde_json::from_str(request_json) {
+            Ok(request) => request,
+            Err(error) => {
+                return failure_json(
+                    revision,
+                    ErrorCode::ParseError,
+                    format!("parse request: {error}"),
+                    None,
+                );
+            }
+        };
+        if let Some(base_revision) = request.base_revision {
+            if let Err(response) = check_read_revision(revision, base_revision) {
+                return response;
+            }
+        }
+        let runtime_request = AnticipationRequest {
+            clip: request.clip,
+            name: request.name,
+            node: request.node,
+            duration_s: request.duration_s,
+            translation_units: request.translation_units,
+            rotation_rad: request.rotation_rad,
+            easing: request.easing,
+        };
+        match generate_anticipation_clip(store.document(), &runtime_request) {
+            Ok(clip) => serde_json::to_string(&ProceduralSuccess {
+                ok: true,
+                revision,
+                clip: &clip,
+            })
+            .expect("anticipation generation envelope serializes"),
+            Err(error) => procedural_failure_json(revision, &error),
+        }
+    }
+
+    /// Generate an editable one-shot follow-through (damped trailing motion)
+    /// clip for the current session document from `{ clip, name?, node,
+    /// duration_s, lead_stop_s, translation_units, rotation_rad, oscillations,
+    /// damping, easing, base_revision? }`. Read-only preview: the store,
+    /// revision and history are unchanged; the returned clip is an editable
+    /// typed value. Success returns `{ ok, revision, clip }`; runtime failures
+    /// return a `procedural_error` envelope with the runtime error `kind` and
+    /// fields.
+    pub fn generate_follow_through_json(&self, request_json: &str) -> String {
+        let Some(store) = &self.store else {
+            return not_loaded_json();
+        };
+        let revision = store.revision();
+        let request: FollowThroughJsonRequest = match serde_json::from_str(request_json) {
+            Ok(request) => request,
+            Err(error) => {
+                return failure_json(
+                    revision,
+                    ErrorCode::ParseError,
+                    format!("parse request: {error}"),
+                    None,
+                );
+            }
+        };
+        if let Some(base_revision) = request.base_revision {
+            if let Err(response) = check_read_revision(revision, base_revision) {
+                return response;
+            }
+        }
+        let runtime_request = FollowThroughRequest {
+            clip: request.clip,
+            name: request.name,
+            node: request.node,
+            duration_s: request.duration_s,
+            lead_stop_s: request.lead_stop_s,
+            translation_units: request.translation_units,
+            rotation_rad: request.rotation_rad,
+            oscillations: request.oscillations,
+            damping: request.damping,
+            easing: request.easing,
+        };
+        match generate_follow_through_clip(store.document(), &runtime_request) {
+            Ok(clip) => serde_json::to_string(&ProceduralSuccess {
+                ok: true,
+                revision,
+                clip: &clip,
+            })
+            .expect("follow-through generation envelope serializes"),
             Err(error) => procedural_failure_json(revision, &error),
         }
     }

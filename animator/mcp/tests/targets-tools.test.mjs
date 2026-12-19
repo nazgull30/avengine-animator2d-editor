@@ -33,7 +33,9 @@ import {
   LEGACY_TOOL_NAMES,
   SERVER_NAME,
   CHECKPOINT_TOOL_NAMES,
+  COMPARISON_TOOL_NAMES,
   REACH_TOOL_NAMES,
+  STORYBOARD_TOOL_NAMES,
   VARIANT_TOOL_NAMES,
   STANDALONE_ONLY_TOOL_NAMES,
   STANDALONE_TOOL_NAMES,
@@ -374,6 +376,8 @@ test('tools.json carries the additive definitions after the legacy nine', () => 
     ...REACH_TOOL_NAMES,
     ...VARIANT_TOOL_NAMES,
     ...STANDALONE_ONLY_TOOL_NAMES,
+    ...STORYBOARD_TOOL_NAMES,
+    ...COMPARISON_TOOL_NAMES,
     ...BRIDGE_ONLY_TOOL_NAMES,
   ]);
   assert.deepEqual(
@@ -480,7 +484,16 @@ test('the real stdio process advertises and runs the additive tools', async () =
   assert.equal(opened.lines[0].result.serverInfo.name, SERVER_NAME);
   assert.deepEqual(
     opened.lines[1].result.tools.map((tool) => tool.name),
-    [...STANDALONE_TOOL_NAMES, ...TARGET_TOOL_NAMES, ...CHECKPOINT_TOOL_NAMES, ...REACH_TOOL_NAMES, ...VARIANT_TOOL_NAMES, ...STANDALONE_ONLY_TOOL_NAMES],
+    [
+      ...STANDALONE_TOOL_NAMES,
+      ...TARGET_TOOL_NAMES,
+      ...CHECKPOINT_TOOL_NAMES,
+      ...REACH_TOOL_NAMES,
+      ...VARIANT_TOOL_NAMES,
+      ...STANDALONE_ONLY_TOOL_NAMES,
+      ...STORYBOARD_TOOL_NAMES,
+      ...COMPARISON_TOOL_NAMES,
+    ],
   );
 
   const openBody = JSON.parse(opened.lines[2].result.content[0].text);

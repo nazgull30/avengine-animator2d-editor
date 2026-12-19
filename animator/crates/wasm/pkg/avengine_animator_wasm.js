@@ -284,6 +284,31 @@ export class Animator {
         }
     }
     /**
+     * Generate an editable one-shot anticipation (preparatory motion) clip
+     * for the current session document from `{ clip, name?, node,
+     * duration_s, translation_units, rotation_rad, easing, base_revision? }`.
+     * Read-only preview: the store, revision and history are unchanged; the
+     * returned clip is an editable typed value. Success returns
+     * `{ ok, revision, clip }`; runtime failures return a `procedural_error`
+     * envelope with the runtime error `kind` and fields.
+     * @param {string} request_json
+     * @returns {string}
+     */
+    generate_anticipation_json(request_json) {
+        let deferred2_0;
+        let deferred2_1;
+        try {
+            const ptr0 = passStringToWasm0(request_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            const len0 = WASM_VECTOR_LEN;
+            const ret = wasm.animator_generate_anticipation_json(this.__wbg_ptr, ptr0, len0);
+            deferred2_0 = ret[0];
+            deferred2_1 = ret[1];
+            return getStringFromWasm0(ret[0], ret[1]);
+        } finally {
+            wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+        }
+    }
+    /**
      * Generate an editable breathing clip for the current session document
      * from `{ clip, name?, torso, duration_s, torso_translation_units,
      * torso_rotation_rad, easing, base_revision? }`. Read-only preview: the
@@ -301,6 +326,32 @@ export class Animator {
             const ptr0 = passStringToWasm0(request_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
             const len0 = WASM_VECTOR_LEN;
             const ret = wasm.animator_generate_breathing_json(this.__wbg_ptr, ptr0, len0);
+            deferred2_0 = ret[0];
+            deferred2_1 = ret[1];
+            return getStringFromWasm0(ret[0], ret[1]);
+        } finally {
+            wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+        }
+    }
+    /**
+     * Generate an editable one-shot follow-through (damped trailing motion)
+     * clip for the current session document from `{ clip, name?, node,
+     * duration_s, lead_stop_s, translation_units, rotation_rad, oscillations,
+     * damping, easing, base_revision? }`. Read-only preview: the store,
+     * revision and history are unchanged; the returned clip is an editable
+     * typed value. Success returns `{ ok, revision, clip }`; runtime failures
+     * return a `procedural_error` envelope with the runtime error `kind` and
+     * fields.
+     * @param {string} request_json
+     * @returns {string}
+     */
+    generate_follow_through_json(request_json) {
+        let deferred2_0;
+        let deferred2_1;
+        try {
+            const ptr0 = passStringToWasm0(request_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            const len0 = WASM_VECTOR_LEN;
+            const ret = wasm.animator_generate_follow_through_json(this.__wbg_ptr, ptr0, len0);
             deferred2_0 = ret[0];
             deferred2_1 = ret[1];
             return getStringFromWasm0(ret[0], ret[1]);
