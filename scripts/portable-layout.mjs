@@ -72,14 +72,18 @@ export const LAUNCHER_FILES = [
  * `standalone.mjs` holds the document store, and `scope.mjs` bounds the
  * clip-note read and authorizes the layer-scoped selected edit, while `reach.mjs`
  * and `preview.mjs` hold the composed IK reach and preview helpers,
- * `native-preview.mjs` owns the standalone native sidecar call, `project.mjs`
- * owns the opt-in filesystem project root and its atomic save, and the
- * storyboard, comparison and image-label modules compose the sheet planners
- * over either preview owner. `bridge.mjs` with its two helper modules is the
- * live-browser transport the launcher starts in bridge mode; `server.mjs`
- * imports it by name, so it is required, not optional. Every `.mjs` a shipped
- * module imports statically must be listed here: the packer reads this list and
- * refuses a folder that is missing one.
+ * `native-preview.mjs` owns the standalone native sidecar call,
+ * `native-preview-discovery.mjs` finds that sidecar and probes it,
+ * `parametric-motion.mjs` resolves rig roles and builds the standalone
+ * parametric motion and pose-preset payloads, `project.mjs` owns the opt-in
+ * filesystem project root and its atomic save, and `storyboard.mjs` with
+ * `storyboard-detail.mjs` plans and details one bounded contact sheet over
+ * `frame-selection.mjs`, `image-labels.mjs` and the `comparison.mjs` report.
+ * `bridge.mjs` with its two helper modules is the live-browser transport the
+ * launcher starts in bridge mode; `server.mjs` imports it by name, so it is
+ * required, not optional. Every `.mjs` a shipped module imports statically must
+ * be listed below: the packer reads this list and refuses a folder that is
+ * missing one.
  */
 export const MCP_FILES = [
   "server.mjs",
@@ -91,12 +95,14 @@ export const MCP_FILES = [
   "reach.mjs",
   "preview.mjs",
   "native-preview.mjs",
+  "native-preview-discovery.mjs",
+  "parametric-motion.mjs",
   "project.mjs",
   "storyboard.mjs",
   "storyboard-detail.mjs",
   "frame-selection.mjs",
-  "comparison.mjs",
   "image-labels.mjs",
+  "comparison.mjs",
   "bridge.mjs",
   "bridge-protocol.mjs",
   "bridge-validators.mjs",

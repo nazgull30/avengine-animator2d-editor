@@ -34,6 +34,7 @@ import {
   LATEST_PROTOCOL_VERSION,
   CHECKPOINT_TOOL_NAMES,
   PROJECT_TOOL_NAMES,
+  MOTION_TOOL_NAMES,
   STANDALONE_ONLY_TOOL_NAMES,
   createSession,
   redactSecrets,
@@ -108,7 +109,7 @@ function spawnFixture({ env = {}, requests, scenario = 'default' }) {
   });
 }
 
-const MODULE_FILES = ['server.mjs', 'protocol.mjs', 'protocol-stdio.mjs', 'native-preview.mjs', 'storyboard.mjs', 'storyboard-detail.mjs', 'frame-selection.mjs', 'comparison.mjs', 'project.mjs', 'image-labels.mjs', 'reach.mjs', 'scope.mjs', 'targets.mjs', 'tools.json'];
+const MODULE_FILES = ['server.mjs', 'protocol.mjs', 'protocol-stdio.mjs', 'native-preview.mjs', 'native-preview-discovery.mjs', 'storyboard.mjs', 'storyboard-detail.mjs', 'frame-selection.mjs', 'comparison.mjs', 'project.mjs', 'image-labels.mjs', 'reach.mjs', 'scope.mjs', 'targets.mjs', 'tools.json'];
 
 /**
  * Copy the server modules into a scratch tree whose path contains spaces.
@@ -245,7 +246,9 @@ test('tools/list advertises the mode list including the shared checkpoint tool a
     bridge.messages[0].result.tools.map((tool) => tool.name),
     TOOLS.filter(
       (tool) =>
-        !STANDALONE_ONLY_TOOL_NAMES.includes(tool.name) && !PROJECT_TOOL_NAMES.includes(tool.name),
+        !STANDALONE_ONLY_TOOL_NAMES.includes(tool.name) &&
+        !MOTION_TOOL_NAMES.includes(tool.name) &&
+        !PROJECT_TOOL_NAMES.includes(tool.name),
     ).map((tool) => tool.name),
   );
 
@@ -606,7 +609,9 @@ test('bridge mode advertises twenty-two tools and returns image content items', 
     messages[0].result.tools.map((tool) => tool.name),
     TOOLS.filter(
       (tool) =>
-        !STANDALONE_ONLY_TOOL_NAMES.includes(tool.name) && !PROJECT_TOOL_NAMES.includes(tool.name),
+        !STANDALONE_ONLY_TOOL_NAMES.includes(tool.name) &&
+        !MOTION_TOOL_NAMES.includes(tool.name) &&
+        !PROJECT_TOOL_NAMES.includes(tool.name),
     ).map((tool) => tool.name),
   );
   assert.ok(

@@ -25,6 +25,17 @@ import { readFile } from "node:fs/promises";
 
 import { compareVariantSamples, diffDocuments, summarizeDocumentDiff, VARIANT_LIMITS } from "./preview.mjs";
 import { walkCycleFeedback } from "./generate-feedback.mjs";
+import {
+  MOTION_KINDS,
+  MOTION_STYLES,
+  MOTION_TEMPLATES,
+  PARAMETRIC_MOTION_FORMAT,
+  POSE_PRESETS,
+  buildMotion,
+  buildPose,
+  clipOf,
+  resolveRigRoles,
+} from "./parametric-motion.mjs";
 
 // Both files are addressed as file URLs, and the glue is imported by URL. A URL
 // keeps any space or non-ASCII character in the install path intact: converting
@@ -2191,6 +2202,319 @@ export async function createStandalone() {
     return { kind: "object", entries: entries.map(([key, value]) => [key, quoteString(key), value]) };
   }
 
+  // --- animator_motion -----------------------------------------------------
+  //
+  // Bounded discovery and invocation for the parametric motion layer in
+  // `parametric-motion.mjs`. It resolves anatomical roles from the loaded rig
+  // and phrases jumps, actions and gestures as tables of pose presets, so the
+  // caller names a template instead of a clip catalogue.
+  //
+  //   catalogue  discovery only: the closed template and preset tables, and,
+  //              with a document loaded, which templates this rig supports.
+  //   preview    the resolved plan - clip identity, every absolute key time and
+  //              the channels it would key - with no write at all.
+  //   apply      one `replace_document` at `base_revision`: one revision, one
+  //              undo step, and every bone, track, key and time-range lock the
+  //              store already enforces applies to the whole clip.
+  //
+  // An existing clip id is refused rather than replaced, so a generated clip
+  // never rewrites another kind's tracks, and the four procedural generators
+  // keep their own kinds in `animator_generate`.
+
+  const MOTION_OPERATIONS = ["catalogue", "preview", "apply"];
+
+  const motionFailure = (current, error) => detailedFailure(current, sortedTree(plainTree(error)));
+
+  const motionRigTree = (rig) =>
+    object([
+      ["roles", plainTree(rig.roles)],
+      ["lengths", plainTree(rig.lengths)],
+      ["proportions", plainTree(rig.proportions)],
+      ["capabilities", plainTree(rig.capabilities)],
+      ["missing", plainTree(rig.missing)],
+      ["warnings", plainTree(rig.warnings)],
+    ]);
+
+  /// One resolved phase row; `offset_s` is applied so the time is the key time.
+  const motionPhaseTree = (row, offset) =>
+    object([
+      ["fraction", num(row.fraction)],
+      ["time_s", num(Number((row.at + offset).toFixed(6)))],
+      ["preset", rawStr(row.preset)],
+      ["grounded", bool(row.grounded)],
+    ]);
+
+  /// Distinct key times of one built template, in increasing order.
+  const motionKeyTimes = (built) => [...new Set(built.commands.map((command) => command.time_s))];
+
+  /// One entry per keyed channel, in the order the commands were emitted.
+  const motionChannelTrees = (built) => {
+    const counts = new Map();
+    for (const command of built.commands) {
+      const key = `${command.node}\u0000${command.channel}`;
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+    }
+    return [...counts].map(([key, keys]) => {
+      const [node, channel] = key.split("\u0000");
+      return object([["node", rawStr(node)], ["channel", rawStr(channel)], ["keys", num(keys)]]);
+    });
+  };
+
+  function toolMotion(args) {
+    let parsed;
+    try {
+      rejectUnknownFields(requireObject(args, "MotionArgs"), [
+        "operation",
+        "base_revision",
+        "template",
+        "preset",
+        "controls",
+        "amplitude",
+        "bend",
+      ]);
+      parsed = {
+        operation: expectVariant(requireField(args, "operation"), MOTION_OPERATIONS),
+        ...(Object.hasOwn(args, "base_revision") ? { base_revision: expectU64(args.base_revision) } : {}),
+        ...(Object.hasOwn(args, "template") ? { template: expectString(args.template) } : {}),
+        ...(Object.hasOwn(args, "preset") ? { preset: expectString(args.preset) } : {}),
+        ...(Object.hasOwn(args, "controls") ? { controls: args.controls } : {}),
+        ...(Object.hasOwn(args, "amplitude") ? { amplitude: expectF64(args.amplitude) } : {}),
+        ...(Object.hasOwn(args, "bend") ? { bend: expectF64(args.bend) } : {}),
+      };
+    } catch (error) {
+      if (!(error instanceof ArgumentError)) throw error;
+      return toolText(
+        commandFailure(revision(), simpleError("parse_error", `parse arguments: ${error.message}`)),
+        true,
+      );
+    }
+
+    const current = revision();
+    const document = isLoaded() ? JSON.parse(animator.snapshot_json()).document : undefined;
+    if (parsed.operation === "catalogue") return motionCatalogue(document);
+    if (document === undefined) return toolText(NOT_LOADED(), true);
+
+    const subjects = [parsed.template, parsed.preset].filter((value) => value !== undefined);
+    if (subjects.length !== 1) {
+      return toolText(
+        commandFailure(current, simpleError("invalid_argument", "exactly one of template or preset is required")),
+        true,
+      );
+    }
+    if (parsed.operation === "apply" && parsed.base_revision === undefined) {
+      return toolText(
+        commandFailure(current, simpleError("invalid_argument", "apply requires base_revision")),
+        true,
+      );
+    }
+    if (parsed.operation === "apply" && parsed.base_revision !== current) {
+      const requested = parsed.base_revision;
+      return toolText(
+        commandFailure(current, {
+          code: "stale_revision",
+          message: `base_revision ${requested} does not match current revision ${current}`,
+          expected: requested,
+          actual: current,
+        }),
+        true,
+      );
+    }
+
+    return parsed.template !== undefined
+      ? motionTemplate(parsed, document, current)
+      : motionPreset(parsed, document, current);
+  }
+
+  function motionCatalogue(document) {
+    const rig = document === undefined ? undefined : resolveRigRoles(document);
+    const entries = Object.entries(MOTION_TEMPLATES).map(([id, template]) => {
+      const support = rig?.ok ? buildMotion(document, { template: id, controls: {} }) : undefined;
+      return object([
+        ["id", rawStr(id)],
+        ["kind", rawStr(template.kind)],
+        ["name", str(template.name)],
+        ["summary", str(template.summary)],
+        ["base_duration_s", num(template.base_duration_s)],
+        ["looping", bool(template.looping)],
+        ["requires", array(template.requires.map(rawStr))],
+        ["controls", array(template.controls.map(rawStr))],
+        ...(support === undefined
+          ? []
+          : [
+              ["supported", bool(support.ok)],
+              ...(support.ok ? [] : [["missing", plainTree(support.error.details?.missing ?? [])]]),
+            ]),
+      ]);
+    });
+    return toolText(
+      emitTree(
+        object([
+          ["ok", bool(true)],
+          ["revision", num(revision())],
+          ["operation", rawStr("catalogue")],
+          ["format", num(PARAMETRIC_MOTION_FORMAT)],
+          ["kinds", array(MOTION_KINDS.map(rawStr))],
+          ["styles", array(MOTION_STYLES.map(rawStr))],
+          ["amplitude_range", array([num(0.25), num(2)])],
+          ["bend_range", array([num(0), num(2)])],
+          ["templates", array(entries)],
+          [
+            "presets",
+            array(
+              Object.entries(POSE_PRESETS).map(([id, preset]) =>
+                object([["id", rawStr(id)], ["summary", str(preset.summary)]]),
+              ),
+            ),
+          ],
+          ...(rig?.ok ? [["rig", motionRigTree(rig)]] : []),
+        ]),
+      ),
+      false,
+    );
+  }
+
+  function motionTemplate(parsed, document, current) {
+    const built = buildMotion(document, { template: parsed.template, controls: parsed.controls ?? {} });
+    if (!built.ok) return toolText(motionFailure(current, built.error), true);
+    const clip = clipOf(built);
+    const identity = [
+      ["template", rawStr(built.template)],
+      ["kind", rawStr(built.kind)],
+      ["clip", rawStr(built.clip.id)],
+      ["name", rawStr(built.clip.name)],
+      ["duration_s", num(built.clip.duration_s)],
+      ["looping", bool(built.clip.looping)],
+    ];
+    const counts = [
+      ["track_count", num(clip.transform_tracks.length)],
+      ["key_count", num(built.commands.length)],
+      ["key_times", array(motionKeyTimes(built).map(num))],
+    ];
+
+    if (parsed.operation === "preview") {
+      return toolText(
+        emitTree(
+          object([
+            ["ok", bool(true)],
+            ["operation", rawStr("preview")],
+            ["revision", num(current)],
+            ...identity,
+            ...counts,
+            ["phases", array(built.phases.map((row) => motionPhaseTree(row, built.controls.timing.offset_s)))],
+            ["channels", array(motionChannelTrees(built))],
+            ["controls", plainTree(built.controls)],
+            ["rig", motionRigTree(resolveRigRoles(document))],
+          ]),
+        ),
+        false,
+      );
+    }
+
+    if ((document.clips ?? []).some((entry) => entry.id === built.clip.id)) {
+      return toolText(
+        motionFailure(current, {
+          code: "invalid_argument",
+          message: `clip ${built.clip.id} already exists; pass another controls.clip`,
+        }),
+        true,
+      );
+    }
+
+    // The clip and the annotation that tags it are written as one replaced
+    // document: a refused request leaves the store, the revision and the undo
+    // history untouched.
+    const next = structuredClone(document);
+    next.clips = [...(next.clips ?? []), clip];
+    next.annotations = [
+      ...(next.annotations ?? []),
+      {
+        target: { kind: "clip", clip: built.clip.id },
+        roles: [built.kind],
+        tags: ["parametric", `template:${built.template}`, `style:${built.controls.style}`],
+      },
+    ];
+    const applied = parseTree(
+      animator.apply_command_json(
+        JSON.stringify({
+          base_revision: parsed.base_revision,
+          command: { type: "replace_document", document: next },
+        }),
+      ),
+    );
+    if (booleanValue(field(applied, "ok")) !== true) return toolText(emitTree(applied), true);
+    return toolText(
+      emitTree(
+        object([
+          ["ok", bool(true)],
+          ["operation", rawStr("apply")],
+          ["revision", num(numberValue(field(applied, "revision")) ?? current)],
+          ...identity,
+          ...counts,
+        ]),
+      ),
+      false,
+    );
+  }
+
+  function motionPreset(parsed, document, current) {
+    const built = buildPose(document, {
+      preset: parsed.preset,
+      ...(parsed.amplitude === undefined ? {} : { amplitude: parsed.amplitude }),
+      ...(parsed.bend === undefined ? {} : { bend: parsed.bend }),
+    });
+    if (!built.ok) return toolText(motionFailure(current, built.error), true);
+    const updates = built.ops.map((op) => op.id);
+    if (parsed.operation === "preview") {
+      return toolText(
+        emitTree(
+          object([
+            ["ok", bool(true)],
+            ["operation", rawStr("preview")],
+            ["revision", num(current)],
+            ["preset", rawStr(built.preset)],
+            ["summary", str(built.summary)],
+            ["amplitude", num(built.amplitude)],
+            ["nodes", array(updates.map(rawStr))],
+            ["skipped", array(built.skipped.map(rawStr))],
+            ["pose", plainTree(built.pose)],
+          ]),
+        ),
+        false,
+      );
+    }
+
+    const byId = new Map(built.ops.map((op) => [op.id, op.fields.local]));
+    const next = structuredClone(document);
+    for (const node of next.skeleton.nodes) {
+      const local = byId.get(node.id);
+      if (local !== undefined) node.local = local;
+    }
+    const applied = parseTree(
+      animator.apply_command_json(
+        JSON.stringify({
+          base_revision: parsed.base_revision,
+          command: { type: "replace_document", document: next },
+        }),
+      ),
+    );
+    if (booleanValue(field(applied, "ok")) !== true) return toolText(emitTree(applied), true);
+    return toolText(
+      emitTree(
+        object([
+          ["ok", bool(true)],
+          ["operation", rawStr("apply")],
+          ["revision", num(numberValue(field(applied, "revision")) ?? current)],
+          ["preset", rawStr(built.preset)],
+          ["amplitude", num(built.amplitude)],
+          ["nodes", array(updates.map(rawStr))],
+          ["skipped", array(built.skipped.map(rawStr))],
+        ]),
+      ),
+      false,
+    );
+  }
+
+
   // --- animator_variants ---------------------------------------------------
 
   function toolVariants(args) {
@@ -2478,6 +2802,7 @@ export async function createStandalone() {
     animator_export: toolExport,
     animator_generate: toolGenerate,
     animator_variants: toolVariants,
+    animator_motion: toolMotion,
     animator_checkpoint: toolCheckpoint,
   };
 
