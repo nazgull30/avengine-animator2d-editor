@@ -120,6 +120,22 @@ try {
           requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
         ),
     );
+  /** Labels and selectors that overflow their label or leave the panel. */
+  const clippedControls = () =>
+    panel.evaluate((root) => {
+      const edge = root.getBoundingClientRect();
+      return [...root.querySelectorAll("label, select")]
+        .filter((element) => {
+          const box = element.getBoundingClientRect();
+          if (box.right > edge.right + 1 || box.left < edge.left - 1) return true;
+          const text = [...element.childNodes].find((node) => node.nodeType === 3);
+          if (!text) return element.scrollWidth > element.clientWidth + 1;
+          const range = document.createRange();
+          range.selectNodeContents(text);
+          return range.getBoundingClientRect().width > box.width + 1;
+        })
+        .map((element) => element.getAttribute("name") ?? element.tagName);
+    });
 
   let saved = 0;
   async function save() {
@@ -159,6 +175,7 @@ try {
   assert.equal(await page.evaluate(() => document.documentElement.dataset.helpLanguage), "en");
   await page.screenshot({ path: join(dir, "01-skeleton-en.png"), fullPage: false });
   await panel.screenshot({ path: join(dir, "01-panel-en.png") });
+  assert.deepEqual(await clippedControls(), [], "no skeleton control is clipped in English");
 
   // 1. Typed world placement under an unconstrained parent.
   await chooseJoint("IK Target");
@@ -354,6 +371,13 @@ try {
   assert.equal(await page.evaluate(() => document.documentElement.dataset.helpLanguage), "ru");
   await page.screenshot({ path: join(dir, "04-skeleton-ru.png") });
   await panel.screenshot({ path: join(dir, "04-panel-ru.png") });
+  // The lower controls stay readable in Russian at 1280x720 once scrolled to.
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await settle();
+  await panel.getByRole("heading", { name: "Блокировки", exact: true }).scrollIntoViewIfNeeded();
+  assert.deepEqual(await clippedControls(), [], "no skeleton control is clipped in Russian");
+  await page.screenshot({ path: join(dir, "05-skeleton-ru-lower.png") });
+  await panel.screenshot({ path: join(dir, "05-panel-ru-lower.png") });
   await page.reload();
   await stage.waitFor();
   await open();
