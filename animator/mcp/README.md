@@ -769,7 +769,15 @@ internal reads, text bytes, image bytes, cached replay, retries and discovery â€
 and fixes the measurement as a regression budget that
 `node --test animator/mcp/tests/standalone-review-cost.mjs` enforces. No model or
 paid API is started; provider usage stays unmeasured and separate from the
-text-only token estimates.
+text-only token estimates. The same guide also covers a real-artwork pass over a
+scratch copy of the Orbit project: the native preview sidecar renders ten
+authored clips and the harness weighs one preview per frame against one sheet at
+the same eight timestamps, then writes the blinded Astra review samples and a
+separate answer key under `runs/`. Run it with
+`node animator/mcp/tests/review-cost-real-artwork.mjs` after building
+`consumers/native-preview`; the check
+`node --test animator/mcp/tests/standalone-review-cost-real.mjs` skips cleanly
+when the sidecar is absent.
 
 ## Comparing two sides of one document
 

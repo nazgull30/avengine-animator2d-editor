@@ -44,7 +44,7 @@ real-artwork figures.
 One run on the committed fixtures:
 
 | Workflow | Client calls | Internal reads | Images | PNG bytes | Base64 bytes | Text in | Text out | Estimated tokens | Retries |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | `per_frame` (one preview per frame) | 25 | 0 | 25 | 2,389,073 | 3,185,468 | 3,276 | 1,251 | 1,132 | 0 |
 | `storyboard` (one representative sheet) | 1 | 4 | 1 | 208,081 | 277,444 | 157 | 3,620 | 945 | 0 |
 | `storyboard_replay` (cached handle) | 1 | 1 | 0 | 0 | 0 | 26 | 3,596 | 906 | 0 |
@@ -109,6 +109,61 @@ defect. The fixtures carry no artwork or mesh, so `collisions` and `balance`
 report `unavailable`, never clean; silhouette evidence here is the kinematic
 chain, not posed mesh self-intersection.
 
+## Real artwork on a scratch rig
+
+The budgets above run without a browser, a GPU or textures, so their PNG bytes
+measure the accounting a workflow causes. `review-cost-real-artwork.mjs` measures
+the same two methods with the production native preview sidecar over a scratch
+copy of the committed Orbit project: 11 real PNG parts, 10 authored clips at
+1 s and 24 fps, 256 px cells, the same 25-frame grid, and a sheet over eight of
+those same timestamps. The scratch document keeps the real skeleton, skin and
+textures, drops the two IK helper nodes that rest-relative checks always flag,
+and authors timing, contact, silhouette and accent motion over a static base so
+each clip carries one problem.
+
+Build the sidecar once and measure:
+
+```sh
+export CARGO_TARGET_DIR="$PWD/runs/animator/target" CARGO_BUILD_JOBS=2 CARGO_PROFILE_TEST_DEBUG=0
+cargo build --offline --manifest-path consumers/native-preview/Cargo.toml
+node animator/mcp/tests/review-cost-real-artwork.mjs
+node --test animator/mcp/tests/standalone-review-cost-real.mjs
+```
+
+One run on an Apple M1 over ten clips:
+
+| Method | Calls | Images | PNG bytes | Base64 bytes | Text in | Text out | Internal reads | Internal text |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `per_frame` (25 per clip) | 250 | 250 | 6,717,904 | 8,957,480 | 5,110 | 15,110 | 0 | 0 |
+| `storyboard` (8 cells per clip) | 10 | 10 | 807,937 | 1,077,264 | 530 | 24,475 | 10 | 130,280 |
+
+- **One sheet per clip saves 88% of the real PNG bytes**, 5.9 MB across ten
+  clips; per clip the saving runs from 76% to 94%. The timing-seam sheets are
+  the smallest win because two body positions paint more of the canvas.
+- **The sheet saves 240 of 250 render calls but costs 9.4 KB more client text**
+  (24.5 KB against 15.1 KB): the sheet envelope carries the layout, labels and
+  eight cells, while each per-frame reply is a short envelope around one image.
+- **The planner's metadata reads are internal.** Ten `animator_analyze` summary
+  reads cost 130 KB that the composed tool does not charge to the client, so
+  the text cost of choosing eight cells is real even when it stays hidden.
+- **Timing follows the artwork.** Measured runs took roughly 25-31 s for the
+  sweep (about 1.0-1.2 s per frame including one sidecar spawn) and 4.5-5.4 s
+  for the sheets; wall clock varies with host load, so no time budget is set.
+
+The sheet is 1024×592 including two 40 px caption bands, so it paints 606,208
+pixels against 1,638,400 for the sweep; the byte saving is not a pixel
+trick. Each run also names its own PNG size in `receipt.json`.
+
+The same run writes the blinded review set: ten `case-NN.png` sheets at the
+shared eight timestamps under `runs/review-cost-real/blinded/`, a category-free
+`manifest.json`, and a separate `runs/review-cost-real/answer-key.json` that
+names each case's category, clip, expected findings and analyzer evidence.
+There are two cases per category (timing seam, contact slide, silhouette break,
+intentional accent) and two clean controls; accent cases keep a clean defect
+profile and annotate their polish findings with the declared reason and
+`stylization: true`. The key stays outside the review folder, and the run
+starts no model and no paid API, so no image leaves the host.
+
 ## Regression budgets
 
 Each budget is the measurement with a tenth plus 256 bytes of headroom for
@@ -140,11 +195,13 @@ receipt.
 
 - **Reviewer comparison is deferred.** The harness proves the seeded problems and
   the intentional accent are still measurable; it does not run a reviewing model
-  and cannot claim a reviewer would notice them. That comparison belongs to the
-  final workflow integration, which needs a provider run this benchmark
-  deliberately avoids.
-- **Synthetic artwork.** Image bytes measure the accounting, not a renderer's
-  compression. Real captures are in the storyboard and comparison sections.
+  and cannot claim a reviewer would notice them. The blinded samples prepared
+  for Astra review are the hand-off for that comparison; final workflow
+  integration, which needs a provider run, is still pending.
+- **Synthetic artwork in the budgets.** The budget suite stays synthetic so a
+  clean clone needs no GPU; its numbers measure accounting. The scratch-rig
+  harness covers real renderer compression, but its receipts stay under
+  `runs/` and are regenerated rather than committed.
 - **Standalone only.** The bridge owner has its own capture path and its own
   measured overhead; timing and browser bytes are not compared here, and no
   wall-clock budget is asserted because host load varies.
