@@ -4085,3 +4085,97 @@ fn slot_default_attachment_contract_reaches_the_adapter() {
     assert_eq!(undo_next(&mut animator)["ok"], true);
     assert_eq!(parse(&animator.snapshot_json())["document"], empty);
 }
+
+/// Fixture shared with the runtime regression, so the adapter parity check
+/// measures the same pose defects as the shared layer.
+const POSE_DEFECT_RON: &str =
+    include_str!("../../../mcp/tests/fixtures/mesh-defects/defect_mesh.ron");
+
+#[test]
+fn pose_diagnostics_are_read_only_typed_and_match_the_shared_runtime() {
+    let mut animator = AnimatorWasm::new();
+    assert_eq!(parse(&animator.load_ron(POSE_DEFECT_RON))["ok"], true);
+    let before = parse(&animator.snapshot_json());
+
+    let request = serde_json::json!({
+        "clip": "gap_open",
+        "pose": null,
+        "skin": "default",
+        "sample_count": 3,
+        "clipping": true,
+    });
+    let observed = parse(&animator.pose_diagnostics_json(&request.to_string()));
+    assert_eq!(observed["ok"], true, "{observed}");
+    assert_eq!(observed["revision"], 0);
+    assert_eq!(observed["report"]["clip"], "gap_open");
+    assert_eq!(observed["report"]["sample_count"], 3);
+    assert_eq!(observed["report"]["samples_evaluated"], 3);
+
+    // Parity: the adapter report is exactly the shared runtime report for the
+    // same serialized request, so the adapter adds no geometry of its own.
+    let document = AnimDocument::from_ron(POSE_DEFECT_RON).expect("fixture parses");
+    let runtime_request: avengine_animator_runtime::PoseDiagnosticRequest =
+        serde_json::from_value(request).expect("request deserializes");
+    let expected = avengine_animator_runtime::diagnose_pose_defects(&document, &runtime_request)
+        .expect("runtime diagnostics run");
+    assert_eq!(
+        observed["report"],
+        serde_json::to_value(&expected).expect("report serializes")
+    );
+
+    // Typed runtime failures keep the shared `kind` and its fields.
+    let unknown = parse(&animator.pose_diagnostics_json(
+        r#"{"clip":"missing","pose":null,"skin":"default","sample_count":3}"#,
+    ));
+    assert_eq!(unknown["ok"], false);
+    assert_eq!(unknown["error"]["code"], "pose_error");
+    assert_eq!(unknown["error"]["kind"], "unknown_clip");
+    assert_eq!(unknown["error"]["clip"], "missing");
+
+    let skin = parse(&animator.pose_diagnostics_json(
+        r#"{"clip":"gap_open","pose":null,"skin":"missing","sample_count":3}"#,
+    ));
+    assert_eq!(skin["error"]["kind"], "unknown_skin");
+    let pose = parse(&animator.pose_diagnostics_json(
+        r#"{"clip":"gap_open","pose":"missing","skin":"default","sample_count":3}"#,
+    ));
+    assert_eq!(pose["error"]["kind"], "unknown_pose");
+    let bounds = parse(&animator.pose_diagnostics_json(
+        r#"{"clip":"gap_open","pose":null,"skin":"default","sample_count":0}"#,
+    ));
+    assert_eq!(bounds["error"]["kind"], "invalid_sample_count");
+    assert_eq!(bounds["error"]["min_samples"], 1);
+    assert_eq!(bounds["error"]["max_samples"], 512);
+    let threshold = parse(&animator.pose_diagnostics_json(
+        r#"{"clip":"gap_open","pose":null,"skin":"default","sample_count":3,
+               "thresholds":{"max_gap_units":-1.0}}"#,
+    ));
+    assert_eq!(threshold["error"]["code"], "pose_error");
+    assert_eq!(threshold["error"]["kind"], "invalid_threshold");
+
+    // The request is exactly the runtime one: unknown fields and malformed
+    // input are parse errors, and a call without a document is not_loaded.
+    let unknown_field = parse(&animator.pose_diagnostics_json(
+        r#"{"clip":"gap_open","pose":null,"skin":"default","sample_count":3,"base_revision":0}"#,
+    ));
+    assert_eq!(unknown_field["error"]["code"], "parse_error");
+    let malformed = parse(&animator.pose_diagnostics_json("not json"));
+    assert_eq!(malformed["error"]["code"], "parse_error");
+    let not_loaded = parse(&AnimatorWasm::new().pose_diagnostics_json("{}"));
+    assert_eq!(not_loaded["error"]["code"], "not_loaded");
+
+    // Findings stay bounded by the runtime limit and carry their sample time.
+    let overlap = parse(&animator.pose_diagnostics_json(
+        r#"{"clip":"clip_overlap","pose":null,"skin":"default","sample_count":64}"#,
+    ));
+    assert_eq!(overlap["ok"], true, "{overlap}");
+    let findings = overlap["report"]["findings"]
+        .as_array()
+        .expect("findings array");
+    assert!(!findings.is_empty());
+    assert!(findings.len() <= avengine_animator_runtime::MAX_POSE_DIAGNOSTIC_FINDINGS);
+    assert!(findings.iter().all(|finding| finding["time_s"].is_number()));
+
+    assert_eq!(animator.revision(), 0.0);
+    assert_eq!(parse(&animator.snapshot_json()), before);
+}

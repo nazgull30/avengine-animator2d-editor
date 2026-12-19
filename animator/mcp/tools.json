@@ -3742,9 +3742,31 @@
   },
   {
     "name": "animator_analyze",
-    "description": "Read-only motion or mesh triangle diagnostics; mode=\"full\" or \"issues\" lists findings, \"report\" aggregates checks.",
+    "description": "Read-only motion, mesh triangle or pose defect diagnostics; mode=\"full\" or \"issues\" lists findings, \"report\" aggregates motion checks.",
     "inputSchema": {
       "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "target": {
+                "const": "pose"
+              }
+            },
+            "required": [
+              "target"
+            ]
+          },
+          "then": {
+            "properties": {
+              "sample_count": {
+                "maximum": 512,
+                "minimum": 1
+              }
+            }
+          }
+        }
+      ],
       "properties": {
         "base_revision": {
           "minimum": 0,
@@ -3832,7 +3854,8 @@
           "default": "motion",
           "enum": [
             "motion",
-            "mesh"
+            "mesh",
+            "pose"
           ],
           "type": "string"
         },
@@ -3851,6 +3874,21 @@
                 "number",
                 "null"
               ]
+            },
+            "max_detachment_growth_units": {
+              "type": "number"
+            },
+            "max_gap_units": {
+              "type": "number"
+            },
+            "max_stretch_ratio": {
+              "type": "number"
+            },
+            "max_weight_gradient": {
+              "type": "number"
+            },
+            "min_overlap_area_units2": {
+              "type": "number"
             },
             "joint_break_units": {
               "type": [

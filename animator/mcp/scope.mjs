@@ -374,6 +374,30 @@ export const DEFAULT_ISSUES_LIMIT = 16;
 export const MAX_ISSUES_LIMIT = 64;
 
 /**
+ * Every threshold member a pose diagnostics request accepts.
+ *
+ * All five members carry a runtime default, so a pose run always measures
+ * every configured check; the coverage report states which limits the caller
+ * supplied explicitly and which were left to the runtime default.
+ */
+export const POSE_THRESHOLD_FIELDS = Object.freeze([
+  "max_gap_units",
+  "max_detachment_growth_units",
+  "min_overlap_area_units2",
+  "max_stretch_ratio",
+  "max_weight_gradient",
+]);
+
+/** Unit each pose finding kind is measured in. */
+const POSE_FINDING_UNITS = Object.freeze({
+  gap: "rig_units",
+  detached_part: "rig_units",
+  clipping: "rig_units2",
+  inverted_triangle: "rig_units2",
+  unstable_weights: "fraction",
+});
+
+/**
  * Every opt-in threshold member a motion diagnostics request accepts.
  *
  * The runtime only raises a finding for a limit the caller supplied, so the
@@ -820,6 +844,108 @@ export function motionIssuePage(report, request = {}) {
     truncated,
     detail_base: "report.issues",
     issues: page,
+  };
+}
+
+/**
+ * One bounded page of the pose findings an existing full report holds.
+ *
+ * The runtime orders findings by time, kind and geometry and caps the list at
+ * 64; this page takes a prefix of that order and never re-ranks it, so a
+ * `detail` reference names the same finding in every page size. Each entry
+ * keeps the stable `id`, the sample `time_s` and the slot, attachment and
+ * vertex, island, edge or triangle indices an existing correction command
+ * needs, so a reviewer can page the findings and repair one location without
+ * re-deriving geometry.
+ *
+ * @param {object} report A `PoseDiagnosticReport` from `animator_analyze`.
+ * @param {{limit?: number, thresholds?: object}} [request] Page request.
+ * @returns {object} Threshold coverage, finding counts and the bounded page.
+ */
+export function poseFindingPage(report, request = {}) {
+  if (!isPlainObject(report)) {
+    throw new ScopeError("invalid_document", "no pose diagnostics report is available", {});
+  }
+  const limit = requireInteger(
+    request.limit === undefined ? DEFAULT_ISSUES_LIMIT : request.limit,
+    "limit",
+    1,
+    MAX_ISSUES_LIMIT,
+  );
+  const all = Array.isArray(report.findings) ? report.findings.filter(isPlainObject) : [];
+  const supplied = isPlainObject(request.thresholds) ? request.thresholds : {};
+  const provided = POSE_THRESHOLD_FIELDS.filter((name) => {
+    const value = supplied[name];
+    return value !== undefined && value !== null;
+  });
+  const missing = POSE_THRESHOLD_FIELDS.filter((name) => !provided.includes(name));
+  const page = all.slice(0, limit).map((finding, index) => {
+    const kind = typeof finding.kind === "string" ? finding.kind : "unknown";
+    const entry = {
+      detail: `report.findings[${index}]`,
+      id: finding.id,
+      kind,
+      time_s: finding.time_s,
+      unit: POSE_FINDING_UNITS[kind] ?? "unknown",
+    };
+    if (kind === "gap") {
+      Object.assign(entry, {
+        slot: finding.slot,
+        attachment: finding.attachment,
+        vertices: [finding.first_vertex, finding.second_vertex],
+        rest_distance_units: finding.rest_distance_units,
+        value: finding.posed_distance_units,
+        threshold: finding.threshold_units,
+      });
+    } else if (kind === "detached_part") {
+      Object.assign(entry, {
+        slot: finding.slot,
+        attachment: finding.attachment,
+        islands: [finding.first_island, finding.second_island],
+        rest_separation_units: finding.rest_separation_units,
+        value: finding.posed_separation_units,
+        threshold: finding.threshold_units,
+      });
+    } else if (kind === "clipping") {
+      Object.assign(entry, {
+        triangles: [finding.first, finding.second],
+        region: finding.region,
+        value: finding.overlap_area_units2,
+        threshold: finding.threshold_units2,
+      });
+    } else if (kind === "inverted_triangle") {
+      Object.assign(entry, {
+        slot: finding.slot,
+        attachment: finding.attachment,
+        triangle: finding.triangle,
+        rest_signed_area_units2: finding.rest_signed_area_units2,
+        value: finding.signed_area_units2,
+        threshold: null,
+      });
+    } else if (kind === "unstable_weights") {
+      Object.assign(entry, {
+        slot: finding.slot,
+        attachment: finding.attachment,
+        vertices: [finding.first_vertex, finding.second_vertex],
+        weight_gradient: finding.weight_gradient,
+        value: finding.stretch_ratio,
+        threshold: finding.max_stretch_ratio,
+      });
+    }
+    return entry;
+  });
+  const truncated = page.length < all.length || report.truncated === true;
+  return {
+    thresholds: { provided, missing },
+    finding_metrics: { available: true, reason: null },
+    finding_count: all.length,
+    findings_truncated: report.truncated === true,
+    healthy: report.healthy === true,
+    limit,
+    returned: page.length,
+    truncated,
+    detail_base: "report.findings",
+    findings: page,
   };
 }
 
@@ -1635,11 +1761,11 @@ export function composeScope(owner, { env = {} } = {}) {
       if (error instanceof ScopeError) return failScope(error, null);
       throw error;
     }
-    if (args.target === "mesh") {
+    if (args.target !== "motion" && args.target !== "pose") {
       return failScope(
         new ScopeError(
           "invalid_argument",
-          "mode issues applies only to target \"motion\"",
+          "mode issues applies only to target \"motion\" or \"pose\"",
           { path: "target" },
         ),
         null,
@@ -1652,7 +1778,10 @@ export function composeScope(owner, { env = {} } = {}) {
     if (result?.isError === true || envelope === null || envelope.ok !== true) return result;
     let page;
     try {
-      page = motionIssuePage(envelope.report, { limit, thresholds: args.thresholds });
+      page =
+        args.target === "pose"
+          ? poseFindingPage(envelope.report, { limit, thresholds: args.thresholds })
+          : motionIssuePage(envelope.report, { limit, thresholds: args.thresholds });
     } catch (error) {
       if (error instanceof ScopeError) return failScope(error, envelope.revision);
       throw error;

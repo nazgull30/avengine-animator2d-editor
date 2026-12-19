@@ -70,6 +70,11 @@ Implemented in this slice:
 - read-only triangle defect diagnostics (`diagnose_mesh_triangles`) reporting
   collapsed and inverted triangles in the evaluated mesh draws of one clip with
   bounded findings (see below);
+- shared pose defect diagnostics (`evaluate_pose_defects_at`,
+  `diagnose_pose_defects`) reporting seam gaps, detached islands, posed
+  clipping, inverted triangles and torn hard weight splits from the same
+  evaluated weighted geometry, with stable ids and explicit thresholds (see
+  below);
 - arc-length path sampling (`PathGeometry`) over open and closed line/Bezier
   paths, the `bone_path` and `weighted_path` constraints that place a bone
   chain along one, their keyed `start`/`spacing` placement and their sparse
@@ -392,6 +397,50 @@ with its own override list instead).
 `unknown_clip`, `unknown_skin`, `unknown_pose`, `invalid_duration`,
 `invalid_sample_count`, `invalid_threshold`, `triangle_budget_exceeded`,
 `binding` and `sampling`.
+
+## Pose defect diagnostics
+
+This is the shared layer the editor and the standalone MCP server call for pose
+quality, so neither grows a second geometry path.
+`evaluate_pose_defects_at(&AnimDocument, &Sample, Option<&[MeshDeformOverride]>,
+&PoseDiagnosticOptions) -> Result<PoseSampleDiagnostics, PoseDiagnosticError>`
+evaluates one pose that was already sampled, and
+`diagnose_pose_defects(&AnimDocument, &PoseDiagnosticRequest) ->
+Result<PoseDiagnosticReport, PoseDiagnosticError>` samples one clip on the same
+uniform grid as the motion and mesh diagnostics and evaluates each pose once.
+Nothing in the document is mutated.
+
+Geometry comes from `mesh_drawables_with_deform`, `evaluate_mesh_triangles` and
+`mesh_self_intersections`, so weights, sparse clip deformation, corrective
+shapes and composed `deform` overrides are the renderer's. Five checks run:
+
+| kind | test | default threshold |
+| --- | --- | --- |
+| `gap` | bind-coincident vertices of one attachment (within `POSE_SEAM_EPSILON`) whose posed distance grows | `max_gap_units` 0.5 |
+| `detached_part` | two triangle islands of one attachment whose centroid separation grows over bind | `max_detachment_growth_units` 0.5 |
+| `clipping` | positive-area posed triangle overlap, reusing the permitted-pair options | `min_overlap_area_units2` 0.01 |
+| `inverted_triangle` | posed winding against the skin map's expected winding, so a mirrored slot is never inverted | none |
+| `unstable_weights` | an edge with a hard weight gradient that also tears | `max_weight_gradient` 1.5 **and** `max_stretch_ratio` 2.0 |
+
+Every finding carries a stable string id built from the kind, the canonical
+slot and attachment ids and the affected vertex, island, edge or triangle
+indices, plus the sample `time_s`, the measured value and the threshold it
+crossed. Ids name a defect location, so the same id repeats on each sample
+where that defect holds; pair it with `time_s` for a unique finding.
+`PoseDefectCounts` counts every detection even when the finding list was
+shortened by `MAX_POSE_DIAGNOSTIC_FINDINGS` (64), and `truncated` marks that.
+`healthy` and `PoseDiagnosticReport::healthy` are true only when every
+configured check ran and found nothing, which is how a healthy control pose is
+expressed.
+
+`PoseDiagnosticThresholds` defaults are documented per field and validated as
+finite and non-negative. `PoseDiagnosticError` is serde-tagged by `kind`:
+`unknown_clip`, `unknown_skin`, `unknown_pose`, `invalid_duration`,
+`invalid_sample_count`, `invalid_threshold`, `binding` and `sampling`.
+
+**Regression.** `tests/pose_diagnostics.rs` runs against
+`../mcp/tests/fixtures/mesh-defects/defect_mesh.ron` and pins its measured
+baselines and stable ids, including the healthy controls in the same poses.
 
 ## Playback events
 

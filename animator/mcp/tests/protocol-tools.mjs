@@ -1406,7 +1406,10 @@ test('the advertised list stays inside its size budget', () => {
   // transform and pivot references (2112 B measured on the legacy projection),
   // so the legacy ceiling takes one measured 2 KiB step to 45 KiB (46080 B)
   // instead of dropping a command from discovery.
-  const legacyKiB = 45; // 46080 B; the skeleton commands widened the list
+  // The pose target's 1..=512 sample branch adds one measured conditional arm
+  // (about 400 B), so the legacy ceiling takes one measured 1 KiB step to 46 KiB
+  // (47104 B) instead of hiding a runtime-supported pose budget.
+  const legacyKiB = 46; // 47104 B; the pose sample branch widened the list
   const checkpointKiB = 2; // 2048 B, 191 B of headroom over 1857 B
   const reachKiB = 2; // 2048 B, 953 B of headroom over 1095 B
   const variantKiB = 2; // 2048 B, 381 B of headroom over 1667 B
@@ -1453,13 +1456,13 @@ test('the advertised list stays inside its size budget', () => {
     `the standalone project tool grew to ${project.length} B`,
   );
 });
-test('animator_analyze advertises motion and mesh triangle targets', () => {
+test('animator_analyze advertises motion, mesh triangle and pose targets', () => {
   const analyze = tools.find((tool) => tool.name === 'animator_analyze');
   assert.ok(analyze !== undefined, 'tools.json is missing animator_analyze');
   assert.deepEqual(analyze.inputSchema.required, ['clip', 'skin', 'sample_count']);
   assert.deepEqual(analyze.inputSchema.properties.target, {
     default: 'motion',
-    enum: ['motion', 'mesh'],
+    enum: ['motion', 'mesh', 'pose'],
     type: 'string',
   });
   const thresholds = analyze.inputSchema.properties.thresholds;
@@ -1502,6 +1505,14 @@ test('animator_analyze advertises motion and mesh triangle targets', () => {
   });
   assert.equal(analyze.inputSchema.properties.sample_count.minimum, 3);
   assert.equal(analyze.inputSchema.properties.sample_count.maximum, 4096);
+  // Pose diagnostics accept 1..=512 samples in the runtime, so the pose branch
+  // narrows the shared motion floor without changing the motion or mesh bounds.
+  assert.deepEqual(analyze.inputSchema.allOf, [
+    {
+      if: { properties: { target: { const: 'pose' } }, required: ['target'] },
+      then: { properties: { sample_count: { maximum: 512, minimum: 1 } } },
+    },
+  ]);
 });
 
 test('animator_native_preview is standalone-only, compact and bounded', () => {

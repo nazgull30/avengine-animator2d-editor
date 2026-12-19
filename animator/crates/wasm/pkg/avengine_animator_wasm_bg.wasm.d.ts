@@ -27,6 +27,7 @@ export const animator_mesh_mix_json: (a: number, b: number, c: number) => [numbe
 export const animator_mix_json: (a: number, b: number, c: number) => [number, number];
 export const animator_motion_report_json: (a: number, b: number, c: number) => [number, number];
 export const animator_new: () => number;
+export const animator_pose_diagnostics_json: (a: number, b: number, c: number) => [number, number];
 export const animator_preview_motion_variants_json: (a: number, b: number, c: number) => [number, number];
 export const animator_redo: (a: number, b: number) => [number, number];
 export const animator_retarget_json: (a: number, b: number, c: number) => [number, number];

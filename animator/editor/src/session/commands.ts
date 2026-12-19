@@ -34,6 +34,8 @@ import type {
   PathKeyChannel,
   PathPointOffset,
   PoseId,
+  PoseDiagnosticReport,
+  PoseDiagnosticRequest,
   Sample,
   SkinId,
   SlotId,
@@ -803,6 +805,24 @@ export type MeshTriangleDiagnosticsResult = {
 export type MeshTriangleDiagnosticsEnvelope =
   | { ok: true; revision: number; report: MeshTriangleDiagnosticsReport }
   | FailureEnvelope;
+
+/**
+ * One pose defect diagnostics result.
+ *
+ * The request is the shared runtime `PoseDiagnosticRequest` verbatim, so the
+ * geometry, thresholds and finding ids stay the runtime's; the adapter only
+ * forwards it and parses the envelope.
+ */
+export type PoseDiagnosticsResult = {
+  revision: number;
+  report: PoseDiagnosticReport;
+};
+
+export type PoseDiagnosticsEnvelope =
+  | { ok: true; revision: number; report: PoseDiagnosticReport }
+  | FailureEnvelope;
+
+export type { PoseDiagnosticRequest };
 
 export type ApplyRequest = {
   base_revision: number;
