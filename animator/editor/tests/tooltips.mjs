@@ -71,6 +71,33 @@ try {
   await hidden();
   await page.mouse.move(600, 300);
   assert.match(await help.getAttribute("title"), /F1/);
+  // A hint follows real pointer movement. Hover is also re-targeted when the
+  // page changes under a still pointer (a dialog closing reveals the launcher
+  // beneath it), and that must not raise a hint: next to the stage it paints
+  // over the frame a browser check captures, and the person never asked for it.
+  await help.hover();
+  await check("Help", /F1/);
+  await page.keyboard.press("Escape");
+  await hidden();
+  await help.evaluate((el) =>
+    el.dispatchEvent(
+      new PointerEvent("pointerover", { bubbles: true, pointerType: "mouse" }),
+    ),
+  );
+  const raised = await page
+    .waitForFunction(
+      () => document.getElementById("animator-button-hint") !== null,
+      null,
+      // Longer than the delay a hover hint waits before it appears.
+      { timeout: 900 },
+    )
+    .then(
+      () => true,
+      () => false,
+    );
+  assert.equal(raised, false, "hover without pointer movement raises no hint");
+  await page.mouse.move(600, 300);
+  assert.match(await help.getAttribute("title"), /F1/);
   await button("Undo").focus();
   await page.keyboard.press("Tab");
   await check("Redo", /Shift \+ Z/);

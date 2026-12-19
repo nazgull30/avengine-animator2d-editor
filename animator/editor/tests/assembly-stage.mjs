@@ -39,6 +39,16 @@ const revision = async (page) =>
   Number(await page.locator(".stage").getAttribute("data-revision"));
 
 /**
+ * The playhead the presented frame was painted for, in seconds.
+ *
+ * The stage owns no clock, so this is the time the receipt describes. Every
+ * capture of one paused project must report the same value: a frame painted for
+ * another time is another pose, whatever its revision says.
+ */
+const frameTime = async (page) =>
+  Number(await page.locator(".stage").getAttribute("data-frame-time"));
+
+/**
  * Whether the present stage carries a complete receipt, and for how long.
  *
  * The wait runs inside the page so the receipt it returns and the element it
@@ -72,6 +82,7 @@ const settledStage = (expectation) => {
     items: Number(stage.dataset.items),
     paints: Number(stage.dataset.paints),
     revision: Number(stage.dataset.revision),
+    time: Number(stage.dataset.frameTime),
     backend: stage.dataset.rendererBackend ?? "",
   };
 };
@@ -88,10 +99,17 @@ const stageSettled = async (page) => {
  *
  * The screenshot is written for the visual pass and then decoded inside the
  * page, so the numbers below never depend on an image tool outside the browser.
+ *
+ * The editor's button hint is a popover above the canvas, so a capture taken
+ * under one measures the hint instead of the frame. The hint is reported
+ * around the screenshot rather than waited for with a delay: a capture it
+ * covers is not a frame the check may compare.
  */
 async function stageMask(page, canvas, path) {
+  const hint = await page.locator("#animator-button-hint").count();
   const png = await canvas.screenshot({ path });
-  return page.evaluate(async (data) => {
+  const covered = hint + (await page.locator("#animator-button-hint").count()) > 0;
+  const pixels = await page.evaluate(async (data) => {
     const bitmap = await createImageBitmap(await (await fetch(data)).blob());
     const { width, height } = bitmap;
     const context = new OffscreenCanvas(width, height).getContext("2d");
@@ -112,6 +130,7 @@ async function stageMask(page, canvas, path) {
     }
     return { width, height, painted, mask };
   }, `data:image/png;base64,${png.toString("base64")}`);
+  return { ...pixels, covered };
 }
 
 /** How many sampled pixels the two frames disagree on; 0 is identical. */
@@ -135,7 +154,7 @@ async function frameWhen(page, canvas, path, ok, what) {
   let verdict = "no frame";
   for (;;) {
     const capture = await stageMask(page, canvas, path);
-    verdict = ok(capture);
+    verdict = capture.covered ? "a button hint covers the stage" : ok(capture);
     if (verdict === true) return capture;
     if (Date.now() > deadline) assert.fail(`${what} did not settle: ${verdict}`);
     await new Promise((done) => setTimeout(done, 50));
@@ -205,6 +224,12 @@ test("a placement edit moves the stage, keeps the camera and undoes exactly", as
     const cameraBefore = await camera(page);
     const revisionBefore = await revision(page);
     assert.equal(revisionBefore, presented.revision, "the receipt describes the frame captured");
+    const timeBefore = await frameTime(page);
+    assert.equal(
+      timeBefore,
+      presented.time,
+      "the captured frame is the paused playhead the example settled on",
+    );
 
     // The slot default attachment is the pair the panel names in its warning and
     // the attachment the stage is actually drawing for that slot.
@@ -263,6 +288,7 @@ test("a placement edit moves the stage, keeps the camera and undoes exactly", as
     );
     const cameraAfter = await camera(page);
     assert.deepEqual(cameraAfter, cameraBefore, "the camera did not move with the edit");
+    assert.equal(await frameTime(page), timeBefore, "the edit did not move the playhead");
     const moved = differing(before, after);
     assert.ok(moved > 200, `the placement change moved the stage (${moved} pixels)`);
 
@@ -280,6 +306,7 @@ test("a placement edit moves the stage, keeps the camera and undoes exactly", as
     );
     const cameraUndone = await camera(page);
     assert.deepEqual(cameraUndone, cameraBefore, "undo did not move the camera");
+    assert.equal(await frameTime(page), timeBefore, "undo did not move the playhead");
     assert.equal(differing(before, undone), 0, "undo restores the frame pixel for pixel");
     console.log(
       `assembly stage on ${presented.backend}: ${before.painted} painted, ${moved} changed by the placement edit, ${differing(before, undone)} after undo`
