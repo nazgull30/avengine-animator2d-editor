@@ -65,6 +65,7 @@ node --test reference/projects.test.mjs
 node --test reference/review.test.mjs
 node --test animator/mcp/tests/standalone-native-preview.mjs
 node --test animator/mcp/tests/standalone-motion-library.mjs
+node --test animator/mcp/tests/standalone-mesh-defects.mjs
 node --test animator/mcp/tests/standalone-project.mjs
 node --test animator/mcp/tests/standalone-project-library.mjs
 node --test animator/mcp/tests/standalone-review-cost.mjs

@@ -443,6 +443,15 @@ Stable error codes match the document store: `stale_revision`,
   accept `thresholds.min_area_ratio` and `thresholds.min_area_units2` and
   reject `contact_windows` and `joint_limits`, which are motion-only.
 
+  [`tests/fixtures/mesh-defects/`](tests/fixtures/mesh-defects/) is the weighted
+  regression fixture for these two diagnostics and for the shape of mesh
+  workflow output. One RON document isolates a bend, a twist, an extreme pose,
+  a seam gap, a clipped part, a detached island, a folded triangle and a hard
+  weight split, each with a healthy control in the same pose, and pins stable
+  ids. Its [README](tests/fixtures/mesh-defects/README.md) records the measured
+  baselines and the gaps the existing checks cannot report;
+  `tests/standalone-mesh-defects.mjs` runs them over the committed package.
+
   `mode: "report"` aggregates every check into one ordered, bounded report
   instead of a summary or the raw report. The sampling members are unchanged, so
   `sample_count`, `contact_windows`, `joint_limits` and `thresholds` drive the
