@@ -29,6 +29,7 @@ pub mod mesh_weight_smoothing;
 pub mod mesh_weights;
 pub mod points;
 pub mod proposal;
+mod slot_binding;
 pub mod symmetry;
 mod time_range_lock;
 
@@ -1174,6 +1175,58 @@ pub enum Command {
         skin: SkinId,
         placements: Vec<AtlasPlacement>,
     },
+    /// Place one image attachment from source-space geometry, keeping the
+    /// visible artwork where it is.
+    ///
+    /// `source` is the untrimmed source size in pixels, `pivot` is the pivot in
+    /// source pixels from the source top-left, `turns` is the clockwise quarter
+    /// turn the sheet packing applied and `scale` is rig units per source pixel
+    /// (one when omitted). `region` is the visible page cell after trim and
+    /// turn, or `None` to sample the whole image. The displayed size and the
+    /// pivot offset are derived from the untrimmed source and the pivot, so
+    /// trimming and turning change the region, the size and the rotation but
+    /// never move the visible artwork. The arithmetic matches a whole atlas
+    /// import, so one placed region and a record agree. Refused atomically as
+    /// `unknown_id` for an unknown slot or attachment and as `invalid_argument`
+    /// for a non-image attachment, a non-positive source size or scale, a
+    /// non-finite pivot, a turn that is not a whole quarter, or a visible cell
+    /// larger than the source extent it is cut from.
+    SetImageAttachmentPlacement {
+        slot: SlotId,
+        attachment: AttachmentId,
+        #[serde(default)]
+        region: Option<[u16; 4]>,
+        source: [u32; 2],
+        pivot: [f64; 2],
+        #[serde(default)]
+        turns: u16,
+        #[serde(default)]
+        scale: Option<f64>,
+    },
+    /// Move one existing attachment between two slots of its owning skin.
+    ///
+    /// The record itself — id, name, pivot, region, displayed size and mesh
+    /// geometry — is copied unchanged, so every clip track, annotation, lock
+    /// list and asset binding that names the attachment id keeps working; only
+    /// the owning `SlotSkin` entry changes. Refused atomically as `unknown_id`
+    /// for an unknown source or target slot and for an attachment no skin
+    /// carries, and as `invalid_argument` when `target_slot` equals `slot`, when
+    /// the attachment belongs to another slot, when the target slot already
+    /// holds that id, when the attachment is a linked mesh or the source of one,
+    /// and when the source slot's `default_attachment` names it.
+    SetAttachmentSlot {
+        slot: SlotId,
+        attachment: AttachmentId,
+        target_slot: SlotId,
+    },
+    /// Assign dense draw order from one ordered list of every document slot.
+    ///
+    /// The first named slot becomes the lowest draw order and the last the
+    /// highest. `order` must name every slot exactly once: an unknown id is
+    /// `unknown_id`, a repeated or missing slot is `invalid_argument`. Only the
+    /// `draw_order` values change, so attachment records, skin entries, clip
+    /// tracks and slot range masks keep their exact bytes.
+    SetSlotDrawOrder { order: Vec<SlotId> },
     /// Apply commands in order as one atomic revision.
     Batch { commands: Vec<Command> },
 }
@@ -2764,6 +2817,32 @@ pub(crate) fn apply_command_unlocked(
         } => crate::image_region_edit::set_image_attachment_region(
             document, &slot, &attachment, region, pivot, size,
         ),
+        Command::SetImageAttachmentPlacement {
+            slot,
+            attachment,
+            region,
+            source,
+            pivot,
+            turns,
+            scale,
+        } => crate::image_region_edit::place_image_attachment(
+            document,
+            &slot,
+            &attachment,
+            region,
+            source,
+            pivot,
+            turns,
+            scale.unwrap_or(1.0),
+        ),
+        Command::SetAttachmentSlot {
+            slot,
+            attachment,
+            target_slot,
+        } => crate::slot_binding::set_attachment_slot(document, &slot, &attachment, &target_slot),
+        Command::SetSlotDrawOrder { order } => {
+            crate::slot_binding::set_slot_draw_order(document, &order)
+        }
         Command::RenameAsset { from, to } => {
             crate::image_region_edit::rename_asset(document, &from, &to)
         }

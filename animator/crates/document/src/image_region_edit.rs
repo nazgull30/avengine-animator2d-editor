@@ -16,9 +16,9 @@
 //!   more artwork than a project places stays byte-compatible with its record;
 //! - every write is one revision and one undo step, and a refusal leaves the
 //!   document, revision and history untouched, like every other command;
-//! - no lock kind covers image-side state, so each write is guarded by the
-//!   `base_revision` check, atomic refusal and the schema's region bounds check
-//!   rather than by an authoring lock.
+//! - every write is guarded by the `base_revision` check, atomic refusal and the
+//!   schema's region bounds check, and by the narrow `locked_attachments` and
+//!   `locked_assets` lists when the record or its sheet is protected.
 
 use std::collections::BTreeMap;
 
@@ -181,6 +181,119 @@ pub(crate) fn set_image_attachment_region(
         None => current_pivot,
     };
     set_image(document, slot, attachment, region, size, Some(pivot))
+}
+
+/// Place one image attachment from source-space geometry.
+///
+/// `source` is the untrimmed source size in pixels, `pivot` is the record
+/// pivot in source pixels from the source top-left, `turns` is the clockwise
+/// quarter turn the sheet packing applied and `scale` is rig units per source
+/// pixel. The sampled region is the visible page cell after trim and turn, and
+/// the displayed size is that cell's extent, so trimming and turning change the
+/// region, the size and the rotation while the pivot offset — which depends
+/// only on the untrimmed source and the pivot — keeps the visible artwork where
+/// it was. The arithmetic is the same one an atlas region placement applies, so
+/// a single placed region and a whole atlas import agree.
+///
+/// Refused atomically as `unknown_id` for an unknown slot or attachment and as
+/// `invalid_argument` for a non-image attachment, a non-positive source size or
+/// scale, a non-finite pivot, a turn that is not a whole quarter, or a visible
+/// cell larger than the source extent it is cut from.
+pub(crate) fn place_image_attachment(
+    document: &mut avengine_animator_schema::AnimDocument,
+    slot: &SlotId,
+    attachment: &AttachmentId,
+    region: Option<[u16; 4]>,
+    source: [u32; 2],
+    pivot: [f64; 2],
+    turns: u16,
+    scale: f64,
+) -> Result<(), CommandError> {
+    image_geometry(document, slot, attachment)?;
+    let (size, pivot) = source_placement(attachment, region, source, pivot, turns, scale)?;
+    set_image(document, slot, attachment, region, size, Some(pivot))
+}
+
+/// Resolve the displayed size and pivot one source-space placement describes.
+fn source_placement(
+    attachment: &AttachmentId,
+    region: Option<[u16; 4]>,
+    source: [u32; 2],
+    pivot: [f64; 2],
+    turns: u16,
+    scale: f64,
+) -> Result<(Vec2, Pivot), CommandError> {
+    if source[0] == 0 || source[1] == 0 {
+        return Err(CommandError::invalid_argument(format!(
+            "placement of {} needs a positive untrimmed source width and height",
+            attachment.as_str()
+        )));
+    }
+    if !scale.is_finite() || !(scale > 0.0) {
+        return Err(CommandError::invalid_argument(format!(
+            "placement of {} needs a finite scale greater than zero",
+            attachment.as_str()
+        )));
+    }
+    if !pivot[0].is_finite() || !pivot[1].is_finite() {
+        return Err(CommandError::invalid_argument(format!(
+            "placement pivot of {} must be finite",
+            attachment.as_str()
+        )));
+    }
+    let turns = turns % 360;
+    if turns % 90 != 0 {
+        return Err(CommandError::invalid_argument(format!(
+            "placement of {} needs a whole clockwise quarter turn, got {turns} degrees",
+            attachment.as_str()
+        )));
+    }
+    check_region(region)?;
+    let (visible_width, visible_height) = match region {
+        Some([_, _, width, height]) => (u32::from(width), u32::from(height)),
+        None => (source[0], source[1]),
+    };
+    // A quarter turn swaps the source extents in the page cell, so a turned cell
+    // is cut from the source with its width and height exchanged.
+    let (available_width, available_height) = if matches!(turns, 90 | 270) {
+        (source[1], source[0])
+    } else {
+        (source[0], source[1])
+    };
+    if visible_width > available_width || visible_height > available_height {
+        return Err(CommandError::invalid_argument(format!(
+            "visible cell {visible_width}x{visible_height} of {} leaves its \
+             {available_width}x{available_height} source extent",
+            attachment.as_str()
+        )));
+    }
+    // The drawn image is centred on the pivot, measured from the untrimmed
+    // source centre with the document y flip, exactly like the atlas record.
+    let size = Vec2::new(
+        f64::from(visible_width) * scale,
+        f64::from(visible_height) * scale,
+    );
+    let offset = Vec2::new(
+        (f64::from(source[0]) * 0.5 - pivot[0]) * scale,
+        (pivot[1] - f64::from(source[1]) * 0.5) * scale,
+    );
+    let pivot = Pivot {
+        offset,
+        rotation_rad: f64::from(turns).to_radians(),
+    };
+    if !size.is_finite() || !(size.x > 0.0) || !(size.y > 0.0) {
+        return Err(CommandError::invalid_argument(format!(
+            "placement of {} would give a non-positive displayed size",
+            attachment.as_str()
+        )));
+    }
+    if !pivot.is_finite() {
+        return Err(CommandError::invalid_argument(format!(
+            "placement of {} would give a non-finite pivot",
+            attachment.as_str()
+        )));
+    }
+    Ok((size, pivot))
 }
 
 /// Rename one asset id across textures and every attachment that samples it.
