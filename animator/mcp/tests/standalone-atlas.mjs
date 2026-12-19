@@ -1017,6 +1017,192 @@ describe("animator_atlas on the Spineboy example", () => {
     assert.equal(capped.total, all.total);
     assert.equal(capped.direction, "regions");
   });
+
+  /** Every image attachment of the shipped rig, with its declared rectangle. */
+  function imageUsages(document) {
+    const bones = new Map(
+      (document.slots ?? []).map((slot) => [slot.id, slot.bone ?? null]),
+    );
+    const usages = [];
+    for (const skin of document.skins ?? []) {
+      for (const group of skin.slots ?? []) {
+        for (const attachment of group.attachments ?? []) {
+          const region = attachment?.kind?.region;
+          if (!Array.isArray(region) || region.length !== 4) continue;
+          usages.push({
+            slot: group.slot,
+            bone: bones.get(group.slot) ?? null,
+            attachment: attachment.id,
+            rect: region,
+          });
+        }
+      }
+    }
+    return usages;
+  }
+
+  /** The attachments one atlas page lists, one region per attachment. */
+  function attachmentPage(usages) {
+    return {
+      format: "avengine.texture-atlas",
+      version: 1,
+      image: "spineboy.png",
+      size: { width: 1024, height: 256 },
+      padding: 1,
+      regions: usages.map((usage) => ({
+        asset: usage.attachment,
+        path: "spineboy",
+        x: usage.rect[0],
+        y: usage.rect[1],
+        width: usage.rect[2],
+        height: usage.rect[3],
+        source: { width: usage.rect[2], height: usage.rect[3] },
+      })),
+    };
+  }
+
+  test("names the flare cell, the head bone and an empty bone by exact identity", async () => {
+    // The atlas viewer links a focused row to its own associations: the aliases
+    // that share its packed rectangle and the attachments of its slot. The
+    // standalone join is narrower by design, one edge per (region, usage) pair
+    // whose usage declares that region's page rectangle, so this test pins the
+    // exact identities on both sides of that difference. Everything is derived
+    // from the shipped document and sheet, never from a hand-written fixture.
+    await mkdir(join(root, "spineboy"), { recursive: true });
+    await writeFile(join(root, "spineboy/animator.ron"), await readFile(spineboyRon));
+    await writeFile(join(root, "spineboy/spineboy.png"), await readFile(spineboySheet));
+    const opened = runStdio(root, [
+      [1, "animator_project", { operation: "open", path: "spineboy/animator.ron" }],
+      [2, "animator_inspect", { mode: "snapshot" }],
+    ]);
+    assert.equal(envelope(opened, 1).ok, true);
+    const usages = imageUsages(envelope(opened, 2).document);
+    assert.equal(usages.length, 78);
+
+    // The packed portal-flare1 cell holds ten attachment rows: the focused row
+    // itself and the nine aliases that draw the same rectangle.
+    const FLARE = "portal-flare1.portal-flare1";
+    const flareRect = usages.find((usage) => usage.attachment === FLARE).rect.join(",");
+    assert.equal(flareRect, "484,16,56,30");
+    const rectangleAliases = usages
+      .filter((usage) => usage.rect.join(",") === flareRect)
+      .map((usage) => usage.attachment)
+      .sort();
+    assert.deepEqual(rectangleAliases, [
+      "portal-flare1.portal-flare1",
+      "portal-flare10.portal-flare1",
+      "portal-flare2.portal-flare1",
+      "portal-flare3.portal-flare1",
+      "portal-flare4.portal-flare1",
+      "portal-flare5.portal-flare1",
+      "portal-flare6.portal-flare1",
+      "portal-flare7.portal-flare1",
+      "portal-flare8.portal-flare1",
+      "portal-flare9.portal-flare1",
+    ]);
+    // The focused row's own slot neighbours are a viewer association, not an
+    // edge: they declare other rectangles.
+    const slotNeighbours = usages
+      .filter((usage) => usage.slot === "portal-flare1" && usage.attachment !== FLARE)
+      .map((usage) => usage.attachment)
+      .sort();
+    assert.deepEqual(slotNeighbours, [
+      "portal-flare1.portal-flare2",
+      "portal-flare1.portal-flare3",
+    ]);
+    assert.ok(
+      slotNeighbours.every((id) => !rectangleAliases.includes(id)),
+      "a slot neighbour must not share the focused rectangle",
+    );
+    // Eleven related rows plus the focused row are the twelve attachments a
+    // viewer highlights, while only ten of them are direct edges.
+    const related = new Set([...rectangleAliases.filter((id) => id !== FLARE), ...slotNeighbours]);
+    assert.equal(related.size, 11);
+    assert.equal(new Set([FLARE, ...related]).size, 12);
+    assert.equal(78 - related.size, 67, "67 rows carry no relation to the cell");
+
+    await writeFile(
+      join(root, "spineboy/flare-links.json"),
+      JSON.stringify(attachmentPage(usages)),
+    );
+    const page = "spineboy/flare-links.json";
+    const results = runStdio(root, [
+      [1, "animator_project", { operation: "open", path: "spineboy/animator.ron" }],
+      [2, "animator_atlas", { operation: "links", path: page, regions: [`${page}#${FLARE}`], limit: 32 }],
+      [3, "animator_atlas", { operation: "links", path: page, attachment: "portal-flare1.portal-flare2", limit: 32 }],
+      [4, "animator_atlas", { operation: "links", path: page, bone: "head", limit: 32 }],
+      [5, "animator_atlas", { operation: "links", path: page, bone: "root" }],
+      [6, "animator_atlas", { operation: "links", path: page, attachment: FLARE, limit: 32 }],
+    ]);
+    assert.equal(envelope(results, 1).ok, true);
+
+    // 1. The focused region reports one edge per attachment at its rectangle:
+    //    the nine aliases and the focused usage, and never the slot neighbours.
+    const flare = envelope(results, 2);
+    assert.equal(flare.direction, "regions");
+    assert.equal(flare.total, 10);
+    assert.deepEqual(
+      flare.rows.map((row) => row.usage.attachment).sort(),
+      rectangleAliases,
+    );
+    assert.equal(flare.summary.matched_usages, 10);
+    assert.equal(flare.summary.unresolved_usages, 68);
+    assert.ok(flare.rows.every((row) => row.match === "path"));
+    assert.ok(flare.rows.every((row) => row.region.shared_rect === 10));
+    for (const neighbour of slotNeighbours) {
+      assert.ok(
+        !flare.rows.some((row) => row.usage.attachment === neighbour),
+        `${neighbour} is associated by slot, not an edge of the cell` ,
+      );
+    }
+
+    // 2. A slot neighbour keeps its own rectangle: its edge set is the ten rows
+    //    at 810,27, so walking it can never be read as the focused cell's share.
+    const neighbour = envelope(results, 3);
+    assert.equal(neighbour.direction, "usages");
+    assert.equal(neighbour.total, 10);
+    assert.ok(neighbour.rows.every((row) => row.region.x === 810 && row.region.y === 27));
+    assert.ok(neighbour.rows.every((row) => row.region.id.split("#")[1].endsWith(".portal-flare2")));
+    assert.ok(!neighbour.rows.some((row) => row.region.x === 484 && row.region.y === 16));
+
+    // 3. The head bone follows seven attachments, exactly the rows the
+    //    hierarchy lists, and each one keeps its own region.
+    const head = envelope(results, 4);
+    assert.equal(head.direction, "usages");
+    assert.equal(head.total, 7);
+    assert.deepEqual(head.rows.map((row) => row.usage.attachment).sort(), [
+      "eye.eye-indifferent",
+      "eye.eye-surprised",
+      "goggles.goggles",
+      "head.head",
+      "mouth.mouth-grind",
+      "mouth.mouth-oooo",
+      "mouth.mouth-smile",
+    ]);
+    assert.deepEqual(
+      head.rows.map((row) => row.region.asset).sort(),
+      head.rows.map((row) => row.usage.attachment).sort(),
+    );
+    assert.equal(head.summary.matched_regions, 7);
+    assert.equal(head.summary.unresolved_usages, 0);
+
+    // 4. A bone that owns no image attachment selects nothing, and the join
+    //    refuses it as an empty selection instead of inventing a row.
+    const empty = envelope(results, 5);
+    assert.equal(empty.ok, false);
+    assert.equal(empty.error.code, "not_found");
+    assert.deepEqual(empty.error.filters, ["bone root"]);
+
+    // 5. The mirrored walk from the focused attachment is the same ten edges.
+    const mirrored = envelope(results, 6);
+    assert.equal(mirrored.direction, "usages");
+    assert.equal(mirrored.total, 10);
+    assert.deepEqual(
+      mirrored.rows.map((row) => row.region.asset).sort(),
+      rectangleAliases,
+    );
+    assert.equal(mirrored.document.revision, flare.document.revision);
+  });
 });
 
 /** One schema-v2 document: two skins, three slots, image and geometric attachments. */
