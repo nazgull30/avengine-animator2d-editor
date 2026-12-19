@@ -10,6 +10,13 @@
 // capture, and the checks are text metrics read from the canvas, the stage's
 // own camera receipt and two screenshots saved for the visual pass. No PNG tool
 // reads the captures: the browser decodes its own canvas.
+//
+// A presented frame is not a synchronous answer to an edit. The stage keeps no
+// clock and paints on demand, and opening a project replaces the stage element,
+// whose replacement reports no receipt until its first paint. Each capture
+// therefore waits for one stage element to hold a complete receipt and then
+// repeats the real check until the frame it decodes is the frame that edit
+// produced; the numbers themselves stay strict.
 
 import assert from "node:assert/strict";
 import { mkdir } from "node:fs/promises";
@@ -24,14 +31,57 @@ const editor = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const captures =
   process.env.TEST_CAPTURE_DIR ?? resolve(editor, "../../runs/assembly-placement");
 
-const settle = (page) =>
-  page.evaluate(
-    () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))),
-  );
-
 /** The camera receipt the stage publishes with each presented frame. */
 const camera = async (page) =>
   JSON.parse(await page.locator(".stage").getAttribute("data-view"));
+
+const revision = async (page) =>
+  Number(await page.locator(".stage").getAttribute("data-revision"));
+
+/**
+ * Whether the present stage carries a complete receipt, and for how long.
+ *
+ * The wait runs inside the page so the receipt it returns and the element it
+ * inspected are one observation; a second round trip could land after a project
+ * open replaced that element. The replacement starts with no receipt, so one
+ * element has to keep a painted, textured, successfully presented frame before
+ * the caller reads it.
+ */
+const settledStage = (expectation) => {
+  const stage = document.querySelector(".stage");
+  const now = performance.now();
+  const settle = (window.__stageSettle ??= { node: null, since: 0 });
+  if (settle.node !== stage) {
+    settle.node = stage;
+    settle.since = now;
+  }
+  const ready =
+    stage !== null &&
+    Number(stage.dataset.paints) > 0 &&
+    stage.dataset.drawCode === "0" &&
+    Number(stage.dataset.items) > 0 &&
+    stage.dataset.missingTextures === "0" &&
+    (expectation.revision === undefined ||
+      Number(stage.dataset.revision) === expectation.revision);
+  if (!ready) {
+    settle.since = now;
+    return false;
+  }
+  if (now - settle.since < 300) return false;
+  return {
+    items: Number(stage.dataset.items),
+    paints: Number(stage.dataset.paints),
+    revision: Number(stage.dataset.revision),
+    backend: stage.dataset.rendererBackend ?? "",
+  };
+};
+
+const stageSettled = async (page) => {
+  const handle = await page.waitForFunction(settledStage, {});
+  const receipt = await handle.jsonValue();
+  await handle.dispose();
+  return receipt;
+};
 
 /**
  * Stage pixels that differ from the canvas background, as a coarse mask.
@@ -73,6 +123,25 @@ function differing(left, right) {
   return count;
 }
 
+/**
+ * Capture the stage once the decoded frame answers to the edit.
+ *
+ * `ok` returns true, or the metrics that still say no. The frame after an edit
+ * arrives one presentation later, so the loop is how the check waits for it
+ * without weakening the numbers it compares.
+ */
+async function frameWhen(page, canvas, path, ok, what) {
+  const deadline = Date.now() + 12_000;
+  let verdict = "no frame";
+  for (;;) {
+    const capture = await stageMask(page, canvas, path);
+    verdict = ok(capture);
+    if (verdict === true) return capture;
+    if (Date.now() > deadline) assert.fail(`${what} did not settle: ${verdict}`);
+    await new Promise((done) => setTimeout(done, 50));
+  }
+}
+
 test("a placement edit moves the stage, keeps the camera and undoes exactly", async () => {
   await mkdir(captures, { recursive: true });
   const server = await createServer({
@@ -105,30 +174,6 @@ test("a placement edit moves the stage, keeps the camera and undoes exactly", as
     await orbit.click();
     await canvas.waitFor();
 
-    // A painted, textured frame is the stage this check speaks about.
-    await page.waitForFunction(() => {
-      const stage = document.querySelector(".stage");
-      return (
-        stage !== null &&
-        Number(stage.dataset.paints) > 0 &&
-        stage.dataset.drawCode === "0" &&
-        Number(stage.dataset.items) > 0 &&
-        stage.dataset.missingTextures === "0"
-      );
-    });
-    const presented = await page.evaluate(() => {
-      const stage = document.querySelector(".stage");
-      return {
-        presenting: stage !== null,
-        backend: stage?.dataset.rendererBackend ?? "",
-        items: Number(stage?.dataset.items ?? 0),
-        paints: Number(stage?.dataset.paints ?? 0),
-      };
-    });
-    assert.ok(presented.presenting, "the stage is mounted");
-    assert.ok(presented.items > 0, "the example produced draw items");
-    assert.ok(presented.paints > 0, "the stage presented a frame");
-
     const openDialog = async () => {
       await page.getByRole("button", { name: "Layered assembly", exact: true }).click();
       const dialog = page.locator("dialog.assemblyPanel");
@@ -140,18 +185,30 @@ test("a placement edit moves the stage, keeps the camera and undoes exactly", as
       assert.equal(await dialog.count(), 0, "the dialog is dismissed before a stage capture");
     };
 
+    // A painted, textured frame is the stage this check speaks about. The wait
+    // comes before the panel opens: an example still settling replaces both the
+    // stage and the panel, and both would be detached under the first click.
+    const presented = await stageSettled(page);
+    assert.ok(presented.items > 0, "the example produced draw items");
+    assert.ok(presented.paints > 0, "the stage presented a frame");
+
     // Opening the panel pauses playback, so every capture is one fixed frame.
-    let dialog = await openDialog();
-    await closeDialog(dialog);
-    await settle(page);
-    const before = await stageMask(page, canvas, join(captures, "assembly-stage-before.png"));
-    assert.ok(before.painted > 2000, `the stage shows the rig (${before.painted} pixels)`);
+    await closeDialog(await openDialog());
+
+    const before = await frameWhen(
+      page,
+      canvas,
+      join(captures, "assembly-stage-before.png"),
+      (capture) => capture.painted > 2000 || `the stage shows ${capture.painted} pixels`,
+      "the stage shows the rig",
+    );
     const cameraBefore = await camera(page);
-    const revisionBefore = Number(await page.locator(".stage").getAttribute("data-revision"));
+    const revisionBefore = await revision(page);
+    assert.equal(revisionBefore, presented.revision, "the receipt describes the frame captured");
 
     // The slot default attachment is the pair the panel names in its warning and
     // the attachment the stage is actually drawing for that slot.
-    dialog = await openDialog();
+    const dialog = await openDialog();
     const slotSelect = dialog.getByLabel("Slot", { exact: true });
     const artworkSelect = dialog.getByLabel("Artwork", { exact: true });
     const slots = await slotSelect
@@ -193,24 +250,34 @@ test("a placement edit moves the stage, keeps the camera and undoes exactly", as
       revisionBefore,
     );
     await closeDialog(dialog);
-    await settle(page);
-    await settle(page);
 
-    const after = await stageMask(page, canvas, join(captures, "assembly-stage-after.png"));
+    const after = await frameWhen(
+      page,
+      canvas,
+      join(captures, "assembly-stage-after.png"),
+      (capture) => {
+        const moved = differing(before, capture);
+        return moved > 200 || `the placement changed ${moved} pixels`;
+      },
+      "the placement edit reaches the stage",
+    );
     const cameraAfter = await camera(page);
     assert.deepEqual(cameraAfter, cameraBefore, "the camera did not move with the edit");
     const moved = differing(before, after);
     assert.ok(moved > 200, `the placement change moved the stage (${moved} pixels)`);
 
     // Undo is one editor step, and it has to restore the presented frame.
-    const paintsAfter = Number(await page.locator(".stage").getAttribute("data-paints"));
     await page.getByRole("button", { name: "Undo", exact: true }).click();
-    await page.waitForFunction(
-      (previous) => Number(document.querySelector(".stage")?.dataset.paints) > previous,
-      paintsAfter,
+    const undone = await frameWhen(
+      page,
+      canvas,
+      join(captures, "assembly-stage-undo.png"),
+      (capture) => {
+        const left = differing(before, capture);
+        return left === 0 || `undo still differs from the first frame on ${left} pixels`;
+      },
+      "undo restores the presented frame",
     );
-    await settle(page);
-    const undone = await stageMask(page, canvas, join(captures, "assembly-stage-undo.png"));
     const cameraUndone = await camera(page);
     assert.deepEqual(cameraUndone, cameraBefore, "undo did not move the camera");
     assert.equal(differing(before, undone), 0, "undo restores the frame pixel for pixel");

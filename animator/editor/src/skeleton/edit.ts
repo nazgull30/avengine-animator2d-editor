@@ -87,6 +87,90 @@ export function subtreeNodes(doc: AnimDocument, id: string): string[] {
   return out;
 }
 
+/** Why one joint cannot be deleted, or `undefined` when it is a safe leaf. */
+export type DeletionRefusal =
+  | "root"
+  | "children"
+  | "slot"
+  | "track"
+  | "pose"
+  | "mask"
+  | "constraint";
+
+/**
+ * The standalone server's `delete_node` rules, checked on the mounted document.
+ *
+ * A root, a joint with children, and every joint a slot, clip track, pose, mask
+ * or constraint names is refused before the panel builds the command, so the
+ * refusal list and the server cannot drift apart on what is safe to remove.
+ */
+export function deletionRefusal(
+  doc: AnimDocument,
+  node: Pick<Node, "id" | "parent">,
+): DeletionRefusal | undefined {
+  if (node.parent === null) return "root";
+  if (doc.skeleton.nodes.some((entry) => entry.parent === node.id)) return "children";
+  if (doc.slots.some((slot) => slot.bone === node.id)) return "slot";
+  if (doc.clips.some((clip) => clip.transform_tracks.some((track) => track.node === node.id)))
+    return "track";
+  if (doc.poses.some((pose) => pose.nodes.some((entry) => entry.node === node.id)))
+    return "pose";
+  if (doc.masks.some((mask) => mask.nodes.includes(node.id))) return "mask";
+  const used = doc.constraints.some(({ kind }) => {
+    switch (kind.kind) {
+      case "bone_path":
+        return kind.chain.includes(node.id);
+      case "ik":
+        return kind.chain.includes(node.id) || kind.target === node.id;
+      case "two_bone_ik":
+        return [kind.root, kind.mid, kind.tip, kind.target].includes(node.id);
+      case "parameter_driver":
+        return kind.driver === node.id || kind.target === node.id;
+      case "weighted_path":
+        return (
+          kind.chain.includes(node.id) ||
+          kind.path.start.influences?.some((entry) => entry.node === node.id) === true ||
+          kind.path.segments.some(
+            (segment) =>
+              (segment.kind === "cubic" &&
+                [segment.control1, segment.control2, segment.to].some((point) =>
+                  point.influences?.some((entry) => entry.node === node.id),
+                )) ||
+              segment.to.influences?.some((entry) => entry.node === node.id),
+          )
+        );
+      case "copy_transform":
+        return kind.source === node.id || kind.target === node.id;
+      case "transform":
+        return kind.node === node.id || kind.target === node.id;
+      default:
+        return kind.node === node.id;
+    }
+  });
+  return used ? "constraint" : undefined;
+}
+
+/**
+ * The atomic command that removes one safe leaf joint.
+ *
+ * The document store accepts a removal only as one whole-document revision, so
+ * the delete is one undo step. Callers check `deletionRefusal` first, exactly
+ * like the standalone server's `delete_node`, and keep the parent selected.
+ */
+export function deleteNodeCommand(doc: AnimDocument, id: string) {
+  return {
+    type: "replace_document" as const,
+    document: {
+      ...doc,
+      skeleton: {
+        ...doc.skeleton,
+        nodes: doc.skeleton.nodes.filter((node) => node.id !== id),
+      },
+    },
+  };
+}
+
+
 /** Chain depth of every node, parents before children. */
 export function chainDepth(doc: AnimDocument): Map<string, number> {
   const byId = new Map(doc.skeleton.nodes.map((node) => [node.id, node]));

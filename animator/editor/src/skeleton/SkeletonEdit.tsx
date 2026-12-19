@@ -11,13 +11,15 @@
 // same pair the help reader and the loading screen expose.
 
 import { useEffect, useLayoutEffect, useMemo, useState } from "react";
-import { Link2, Move3d, RefreshCw, Unlock, Lock, Plus } from "lucide-react";
+import { Link2, Move3d, RefreshCw, Trash2, Unlock, Lock, Plus } from "lucide-react";
 import { chainError } from "../ConstraintSetup";
 import type { Pivot, Transform2d, Vec2 } from "../session/types";
 import type { LockCommand, SkeletonCommand } from "../session/commands";
 import type { AnimDocument, Node } from "../session/types";
 import {
   chainDepth,
+  deleteNodeCommand,
+  deletionRefusal,
   fieldValue,
   jointSlots,
   mirrorNodesCommand,
@@ -25,6 +27,7 @@ import {
   subtreeNodes,
   transformFields,
   transformFromFields,
+  type DeletionRefusal,
   type MirrorScope,
   type TransformField,
 } from "./edit";
@@ -96,6 +99,14 @@ type Copy = {
   lockedNote: string;
   unlockedNote: string;
   undoNote: string;
+  deleteTitle: string;
+  deleteJoint: string;
+  deleteHint: string;
+  deleteConfirm: string;
+  confirmDelete: string;
+  cancelDelete: string;
+  deleteLocked: string;
+  deleteReasons: Record<DeletionRefusal, string>;
   fields: Record<TransformField, string>;
 };
 
@@ -150,6 +161,22 @@ const copy: Record<Language, Copy> = {
     lockedNote: "This joint is locked. Unlock it to place, mirror, reparent or edit it.",
     unlockedNote: "A lock protects the joint, its track and every joint added below it.",
     undoNote: "Undo restores each step as one revision.",
+    deleteTitle: "Delete joint",
+    deleteJoint: "Delete joint",
+    deleteHint: "Deletes one leaf joint that no slot, clip, pose, mask or constraint uses. Undo restores it in one step.",
+    deleteConfirm: "Delete this joint? The parent stays selected and Undo restores it.",
+    confirmDelete: "Confirm delete",
+    cancelDelete: "Cancel",
+    deleteLocked: "Unlock this joint before deleting it.",
+    deleteReasons: {
+      root: "Root joints cannot be deleted.",
+      children: "Move or delete child joints first.",
+      slot: "Used by a slot.",
+      track: "Used by a clip track.",
+      pose: "Used by a pose.",
+      mask: "Used by a mask.",
+      constraint: "Used by a constraint.",
+    },
     fields: {
       x: "X",
       y: "Y",
@@ -191,7 +218,7 @@ const copy: Record<Language, Copy> = {
     scopeRig: "Весь скелет",
     restPolicy: "Поза покоя",
     restKeep: "Сохранить позу покоя",
-    restLocal: "Перепривязать зеркальную позу",
+    restLocal: "Привязать зеркальную позу",
     mirror: "Отразить",
     mirrorHint: "Отражает базовую позу. Ключи не меняются; заблокированный сустав отменяет правку.",
     bindingTitle: "Привязка и пивот",
@@ -210,6 +237,22 @@ const copy: Record<Language, Copy> = {
     lockedNote: "Сустав заблокирован. Снимите блокировку, чтобы ставить, отражать, переподчинять или править его.",
     unlockedNote: "Блокировка защищает сустав, его дорожку и каждый добавленный ниже сустав.",
     undoNote: "Отмена возвращает каждый шаг как одну ревизию.",
+    deleteTitle: "Удаление сустава",
+    deleteJoint: "Удалить сустав",
+    deleteHint: "Удаляет один листовой сустав, не занятый слотом, клипом, позой, маской или ограничением. Отмена возвращает его одним шагом.",
+    deleteConfirm: "Удалить этот сустав? Родитель останется выбранным, а отмена вернёт сустав.",
+    confirmDelete: "Подтвердить удаление",
+    cancelDelete: "Отмена",
+    deleteLocked: "Снимите блокировку, чтобы удалить сустав.",
+    deleteReasons: {
+      root: "Корневые суставы удалять нельзя.",
+      children: "Сначала переместите или удалите дочерние суставы.",
+      slot: "Используется слотом.",
+      track: "Используется дорожкой клипа.",
+      pose: "Используется позой.",
+      mask: "Используется маской.",
+      constraint: "Используется ограничением.",
+    },
     fields: {
       x: "X",
       y: "Y",
@@ -265,6 +308,8 @@ export type SkeletonEditProps = {
   place: (world: Vec2) => void;
   report: (message: string) => void;
   apply: (command: InheritanceCommand | RenameCommand | SkeletonCommand | LockCommand, refusal?: string) => void;
+  /** Selection to restore after the panel deletes a safe leaf joint. */
+  onDelete: (selected: string) => void;
 };
 
 export function SkeletonEdit({
@@ -277,6 +322,7 @@ export function SkeletonEdit({
   place,
   report,
   apply,
+  onDelete,
 }: SkeletonEditProps) {
   const [language, setLanguage] = useState<Language>(initialLanguage);
   const [mirrorAxis, setMirrorAxis] = useState<"x" | "y">("x");
@@ -286,6 +332,7 @@ export function SkeletonEdit({
   const [partChoice, setPartChoice] = useState<string>();
   const [placeX, setPlaceX] = useState(() => String(Number(world.x.toFixed(3))));
   const [placeY, setPlaceY] = useState(() => String(Number(world.y.toFixed(3))));
+  const [confirmingDelete, setConfirmingDelete] = useState(false);
   const t = copy[language];
 
   useLayoutEffect(() => {
@@ -296,6 +343,8 @@ export function SkeletonEdit({
     }
     document.documentElement.dataset.helpLanguage = language;
   }, [language]);
+  // A confirmation belongs to one joint, so a new selection starts closed.
+  useEffect(() => setConfirmingDelete(false), [selected]);
 
   const node = doc.skeleton.nodes.find((entry) => entry.id === selected);
   const locked = (doc.locked_bones ?? []).includes(selected);
@@ -320,6 +369,12 @@ export function SkeletonEdit({
   if (!node) return null;
   // A callback may run after a rerender, so the guard's narrowing is pinned.
   const joint = node;
+  const deleteRefusal = deletionRefusal(doc, joint);
+  const deleteBlocked = locked
+    ? t.deleteLocked
+    : deleteRefusal
+      ? t.deleteReasons[deleteRefusal]
+      : "";
 
   const blocked = new Set(subtreeNodes(doc, selected));
   // A locked joint refuses placement; a root is a valid parent, so a new
@@ -520,7 +575,7 @@ export function SkeletonEdit({
             {t.label}
             <input name="name" defaultValue={node.name} required pattern=".*\S.*" disabled={locked} />
           </label>
-          <label>
+          <label className="skeletonWide">
             {t.parent}
             <select name="parent" defaultValue={node.parent ?? ""} disabled={locked}>
               {node.parent === null ? (
@@ -616,6 +671,43 @@ export function SkeletonEdit({
             {t.applyJoint}
           </button>
         </form>
+      </section>
+
+      <section className="skeletonSection skeletonDelete">
+        <h4>{t.deleteTitle}</h4>
+        {confirmingDelete ? (
+          <>
+            <small role="status">{t.deleteConfirm}</small>
+            <div className="skeletonRow">
+              <button
+                type="button"
+                disabled={Boolean(deleteBlocked)}
+                onClick={() => {
+                  if (deleteBlocked) return;
+                  apply(deleteNodeCommand(doc, selected));
+                  setConfirmingDelete(false);
+                  onDelete(joint.parent ?? "");
+                }}
+              >
+                <Trash2 size={13} />
+                {t.confirmDelete}
+              </button>
+              <button type="button" onClick={() => setConfirmingDelete(false)}>
+                {t.cancelDelete}
+              </button>
+            </div>
+          </>
+        ) : (
+          <button
+            type="button"
+            disabled={Boolean(deleteBlocked)}
+            onClick={() => setConfirmingDelete(true)}
+          >
+            <Trash2 size={13} />
+            {t.deleteJoint}
+          </button>
+        )}
+        <small>{deleteBlocked || t.deleteHint}</small>
       </section>
 
       <section className="skeletonSection">

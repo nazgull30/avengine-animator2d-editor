@@ -2003,6 +2003,11 @@ function AnimatorEditor({
                         search("");
                         fold([]);
                       }, refusal)}
+                      onDelete={(parent) => {
+                        setSelection(parent);
+                        search("");
+                        fold([]);
+                      }}
                     />
                     <RigSemantics
                       key={`${selected}:${revision}`}
