@@ -20,8 +20,8 @@
     }
   },
   "discovery": {
-    "tool_count": 23,
-    "schema_bytes": 78958
+    "tool_count": 25,
+    "schema_bytes": 83311
   },
   "workflows": {
     "per_frame": {

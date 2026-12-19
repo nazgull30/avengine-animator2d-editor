@@ -505,14 +505,16 @@ test("archive extracts under a path with spaces and the standalone MCP answers",
       assert.equal(answer[0].result.serverInfo.name, "avengine-animator-mcp");
       // Standalone mode advertises the document, target, checkpoint, reach and
       // variant tools, the standalone-only native preview and parametric motion,
-      // and the storyboard and comparison tools; the bridge-only names belong
-      // to the live-browser transport. Assert by name instead of by count so a
-      // new tool does not need this fixture updated.
+      // the storyboard and comparison planners and the opt-in filesystem
+      // project tool; the bridge-only names belong to the live-browser
+      // transport. Assert by name instead of by count so a new tool does not
+      // need this fixture updated.
       const discovered = answer[1].result.tools.map((tool) => tool.name);
       assert.ok(discovered.includes("animator_motion"));
       assert.ok(discovered.includes("animator_native_preview"));
       assert.ok(discovered.includes("animator_storyboard"));
       assert.ok(discovered.includes("animator_compare"));
+      assert.ok(discovered.includes("animator_project"));
       for (const bridgeOnly of ["animator_view", "animator_assets", "animator_library", "animator_screenshot"]) {
         assert.ok(!discovered.includes(bridgeOnly));
       }
