@@ -3842,20 +3842,18 @@
                   "additionalProperties": false,
                   "properties": {
                     "arm_phase_offset_cycles": {
+                      "default": 0.5,
                       "type": "number"
                     },
                     "leg_phase_offset_cycles": {
+                      "default": 0.5,
                       "type": "number"
                     },
                     "torso_phase_offset_cycles": {
+                      "default": 0.25,
                       "type": "number"
                     }
                   },
-                  "required": [
-                    "leg_phase_offset_cycles",
-                    "arm_phase_offset_cycles",
-                    "torso_phase_offset_cycles"
-                  ],
                   "type": "object"
                 },
                 "torso_bob_units": {
@@ -3881,7 +3879,6 @@
                 "leg_swing_rad",
                 "arm_swing_rad",
                 "torso_bob_units",
-                "phases",
                 "easing"
               ],
               "type": "object"

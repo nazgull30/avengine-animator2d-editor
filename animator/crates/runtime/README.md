@@ -1755,7 +1755,12 @@ the right leg uses `leg_phase_offset_cycles`; the left arm uses
 `arm_phase_offset_cycles` relative to the left leg; the right arm uses
 `leg_phase_offset_cycles + arm_phase_offset_cycles` relative to the right leg;
 the optional torso bob uses `torso_phase_offset_cycles`. Values are finite and
-wrapped modulo one cycle, so negative offsets are accepted. With
+wrapped modulo one cycle, so negative offsets are accepted. `phases` and each of
+its fields are optional; an omitted value keeps the production default
+`WalkCyclePhases::default()` of `leg = 0.5`, `arm = 0.5`, `torso = 0.25`, so a
+plain paired walk alternates and counter-swings without a phase argument.
+Explicit values, including `0.0`, are used verbatim: with
+`leg_phase_offset_cycles = 0.0` both legs move in phase, and with
 `leg_phase_offset_cycles = 0.5` and `arm_phase_offset_cycles = 0.5`, positive
 `leg_swing_rad` puts the left leg at `+amplitude` and right leg at `-amplitude`
 at time `0`, while arms counter-swing opposite their same-side leg (opposing
@@ -1784,10 +1789,16 @@ The stance ankle target is derived per cycle phase from `stride_units` and
 `support_fraction`: during stance it moves backwards at exactly
 `stride_units / duration_s`, so `world_x + speed * time` stays constant in the
 locomotion frame, and during swing it arcs forward with zero-velocity take-off
-and landing by `lift_units`. Each target is solved with an analytic two-link IK
-(knee kept forward) and written as ordinary local rotation keys on the thigh,
-shin and ankle-level foot, which counter-rotates so the foot keeps its rest
-world orientation. Keys fall on a uniform grid plus every heel strike and
+and landing by `lift_units`. `stride_units` defaults to one bound leg length
+(half the combined two-leg span) and `lift_units` to one eighth of that span
+(a quarter of one bound leg). Each target is solved with an analytic two-link IK
+around that leg's own thigh joint, which may sit away from the shared hip node's
+origin, with the knee kept forward, and written as ordinary local rotation keys
+on the thigh, shin and ankle-level foot, which counter-rotates so the foot keeps
+its rest world orientation. A target beyond the two-link reach is clamped, which
+on a fully extended rest pose carries the ankle above the nominal lift and
+shortens the visible contact; a smaller stride or a knee-bent rest pose keeps
+the exact apex. Keys fall on a uniform grid plus every heel strike and
 toe-off, and all composed keys use linear interpolation, so no segment straddles
 a contact boundary. The last key copies the first key's value, making the seam
 bit-exact. `weight_shift_units` adds a lateral cosine sway on the shared hip
