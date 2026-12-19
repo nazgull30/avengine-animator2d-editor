@@ -67,6 +67,11 @@ function packedRecord(extra = []) {
 
 test("atlas regions are drawn, adjusted, cropped, renamed and imported", async () => {
   await mkdir(captures, { recursive: true });
+  // The shared valid record is written before its first use: the assertion at
+  // the refusal step reads it, and a clean capture directory holds no leftover
+  // copy from an earlier run.
+  const validPath = join(captures, "atlas-valid.atlas.json");
+  await writeFile(validPath, JSON.stringify(packedRecord(), null, 2));
   const server = await createServer({
     server: { host: "127.0.0.1", port: 0, open: false, hmr: false },
   });
@@ -792,7 +797,6 @@ test("atlas regions are drawn, adjusted, cropped, renamed and imported", async (
     await page.screenshot({
       path: join(captures, "atlas-authoring-import-invalid.png"),
     });
-    const validPath = join(captures, "atlas-valid.atlas.json");
     await writeFile(validPath, JSON.stringify(packedRecord(), null, 2));
     await file.setInputFiles(validPath);
     await page.waitForFunction(

@@ -246,7 +246,8 @@ export function AtlasSuggestionPanel(props: AtlasSuggestionPanelProps) {
    *  never shows another row's numbers, not even for one frame. */
   const [bounds, setBounds] = useState<{ id: string; rect: SuggestionRect } | null>(null);
   const [axis, setAxis] = useState<"x" | "y">("x");
-  const [at, setAt] = useState(0);
+  /** The typed split line and the proposal it belongs to. */
+  const [split, setSplit] = useState<{ id: string; at: number } | null>(null);
 
   // Transient input belongs to the proposal it was typed for: a correction
   // replaces ids and geometry, so the fields follow the new active proposal.
@@ -255,7 +256,10 @@ export function AtlasSuggestionPanel(props: AtlasSuggestionPanelProps) {
     setBounds(active ? { id: active.id, rect: { ...active.rect } } : null);
     if (!active) return;
     setAxis("x");
-    setAt(active.rect.x + Math.floor(active.rect.width / 2));
+    setSplit({
+      id: active.id,
+      at: active.rect.x + Math.floor(active.rect.width / 2),
+    });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeId]);
 
@@ -280,6 +284,14 @@ export function AtlasSuggestionPanel(props: AtlasSuggestionPanelProps) {
           .map((entry) => ambiguityLabel(entry.code, props.language))
           .join(" · ")
       : "—";
+  // A fresh row reads its own centre immediately; a typed line stays with the
+  // proposal it was typed for.
+  const at =
+    active === null
+      ? 0
+      : split !== null && split.id === active.id
+        ? split.at
+        : active.rect.x + Math.floor(active.rect.width / 2);
   const splitReady =
     !!active &&
     Number.isInteger(at) &&
@@ -461,7 +473,12 @@ export function AtlasSuggestionPanel(props: AtlasSuggestionPanelProps) {
                     step={1}
                     value={at}
                     disabled={busy}
-                    onChange={(event) => setAt(Math.round(Number(event.target.value)))}
+                    onChange={(event) =>
+                      setSplit({
+                        id: active?.id ?? "",
+                        at: Math.round(Number(event.target.value)),
+                      })
+                    }
                   />
                 </label>
               </div>

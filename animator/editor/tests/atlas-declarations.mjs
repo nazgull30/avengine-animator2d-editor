@@ -103,7 +103,15 @@ test("an existing record keeps its members, declarations and order", () => {
   assert.equal(parsed.padding, 2);
   assert.equal(parsed.page_layout, "shelf");
   assert.deepEqual(parsed.generator, { build: 7 });
-  assert.deepEqual(parsed.assets, [{ asset: "orbit.unused", license: "CC0" }]);
+  assert.deepEqual(parsed.assets, [
+    { asset: "orbit.unused", license: "CC0" },
+    { asset: "orbit.region_1", source: { width: 16, height: 12 } },
+    {
+      asset: "orbit.region_2",
+      path: "parts/orbit.png",
+      source: { width: 8, height: 8 },
+    },
+  ]);
   assert.deepEqual(parsed.regions[0], JSON.parse(existingText).regions[0]);
   assert.deepEqual(
     parsed.regions.map((region) => region.asset),
@@ -156,7 +164,11 @@ test("a page-level assets[] row also counts as a declaration", () => {
     { path: "orbit.atlas.json", bytes: bytesOf(existingText) },
   );
   assert.deepEqual(record.kept, ["orbit.region_1"]);
-  assert.deepEqual(JSON.parse(record.text).assets.length, 1);
+  const parsed = JSON.parse(record.text);
+  assert.deepEqual(parsed.assets, [
+    { asset: "orbit.region_1", source: { width: 4, height: 4 } },
+    { asset: "orbit.region_2", path: "parts/orbit.png", source: { width: 8, height: 8 } },
+  ]);
 });
 
 test("refusals are stable codes with an actionable sentence", () => {

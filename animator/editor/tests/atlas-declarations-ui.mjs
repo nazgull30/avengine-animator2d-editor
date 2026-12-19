@@ -14,8 +14,10 @@
 // ../../runs/atlas-declarations) for visual review.
 
 import assert from "node:assert/strict";
-import { mkdir } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
+import { spawnSync } from "node:child_process";
+import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -27,6 +29,43 @@ const editor = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const captures =
   process.env.TEST_CAPTURE_DIR ??
   resolve(editor, "../../runs/atlas-declarations");
+const serverScript = resolve(editor, "../mcp/server.mjs");
+
+/** One animator_atlas reply from the shipped standalone server over stdio. */
+function atlasCall(root, id, args) {
+  const env = { ...process.env, AVENGINE_ANIMATOR_MCP_PROJECT_ROOT: root };
+  delete env.AVENGINE_ANIMATOR_MCP_BRIDGE;
+  const result = spawnSync(process.execPath, [serverScript], {
+    input: [
+      JSON.stringify({
+        jsonrpc: "2.0",
+        id: 0,
+        method: "initialize",
+        params: {
+          protocolVersion: "2025-06-18",
+          capabilities: {},
+          clientInfo: { name: "atlas-declarations", version: "1" },
+        },
+      }),
+      JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: { name: "animator_atlas", arguments: args },
+      }),
+    ].join("\n") + "\n",
+    encoding: "utf8",
+    env,
+    timeout: 60_000,
+  });
+  assert.equal(result.status, 0, result.stderr);
+  const reply = result.stdout
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line))
+    .find((message) => message.id === 1);
+  return JSON.parse(reply.result.content[0].text);
+}
 
 function watch(errors, page) {
   page.on("pageerror", (error) => errors.push(error.message));
@@ -193,6 +232,54 @@ test("accepted regions are declared, not placed, and survive a merge", async () 
     await page.screenshot({
       path: join(captures, "declarations-narrow-ru.png"),
     });
+    // ---- Save and reopen: the same sidecar the save writes is read back
+    //      without an import, by the editor summary and by the standalone
+    //      server, and both see the declarations and their own cells.
+    const replay = await page.evaluate(
+      (text) => window.fixture.reopenSummary(text),
+      record.text,
+    );
+    assert.equal(replay.length, 1);
+    assert.equal(replay[0].path, "fixtures/textured/rig.atlas.json");
+    assert.equal(replay[0].regions, 2);
+    assert.deepEqual(
+      replay[0].declarations.map((entry) => [entry.asset, entry.status, entry.bounds]),
+      [
+        ["unmarked.region_1", "placed", { x: 40, y: 6, width: 14, height: 14 }],
+        ["unmarked.region_2", "placed", { x: 8, y: 8, width: 20, height: 14 }],
+      ],
+    );
+    const scratch = await mkdtemp(join(tmpdir(), "atlas-declarations-"));
+    try {
+      await mkdir(join(scratch, "fixtures/textured"), { recursive: true });
+      await writeFile(join(scratch, "fixtures/textured/rig.atlas.json"), record.text);
+      const png = await page.evaluate(() => window.fixture.pagePng());
+      await writeFile(
+        join(scratch, "fixtures/textured/rig.atlas.png"),
+        Buffer.from(png.split(",")[1], "base64"),
+      );
+      const pages = atlasCall(scratch, 1, {
+        operation: "pages",
+        path: "fixtures/textured/rig.atlas.json",
+      });
+      assert.equal(pages.ok, true, JSON.stringify(pages));
+      assert.equal(pages.pages[0].page, "fixtures/textured/rig.atlas.json");
+      assert.deepEqual(pages.pages[0].size, { width: 64, height: 48 });
+      const regions = atlasCall(scratch, 1, {
+        operation: "regions",
+        path: "fixtures/textured/rig.atlas.json",
+      });
+      assert.equal(regions.ok, true, JSON.stringify(regions));
+      assert.deepEqual(
+        regions.rows.map((row) => [row.asset, row.x, row.y, row.width, row.height]),
+        [
+          ["unmarked.region_1", 40, 6, 14, 14],
+          ["unmarked.region_2", 8, 8, 20, 14],
+        ],
+      );
+    } finally {
+      await rm(scratch, { recursive: true, force: true });
+    }
     assert.deepEqual(errors, []);
   } finally {
     await browser?.close();
@@ -254,7 +341,19 @@ test("a project record keeps its members and declarations through a stage", asyn
     assert.equal(parsed.padding, 2);
     assert.equal(parsed.page_layout, "shelf");
     assert.deepEqual(parsed.generator, { build: 7 });
-    assert.deepEqual(parsed.assets, [{ asset: "unmarked.unused", license: "CC0" }]);
+    assert.deepEqual(parsed.assets, [
+      { asset: "unmarked.unused", license: "CC0" },
+      {
+        asset: "unmarked.region_1",
+        source: { width: 14, height: 14 },
+        path: "parts/unmarked.png",
+      },
+      {
+        asset: "unmarked.region_2",
+        source: { width: 20, height: 14 },
+        path: "parts/unmarked.png",
+      },
+    ]);
     assert.deepEqual(
       parsed.regions.map((region) => region.asset),
       ["unmarked.kept", "unmarked.region_1", "unmarked.region_2"],

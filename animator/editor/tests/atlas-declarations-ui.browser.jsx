@@ -16,6 +16,7 @@ import {
   mergeRecords,
   withStaged,
 } from "../src/projectUi/atlasDeclarations";
+import { savedAtlasRecords } from "../src/projectUi/atlasRecords";
 import { createAnimatorSession } from "../src/session";
 import rig from "./fixtures/textured/rig.json";
 
@@ -49,14 +50,14 @@ async function sheet(width, height, paint) {
 window.fixture = {
   async load({ withSlots = false, existingRecord = null } = {}) {
     session = await createAnimatorSession();
-    const document = {
+    const doc = {
       ...rig,
       textures: { ...(rig.textures ?? {}), unmarked: "parts/unmarked.png" },
     };
     // The no-slot view: the page is declared, but nothing can draw it. The
     // stored document stays valid; the viewer only reads the display copy.
     this.noSlots = !withSlots;
-    session.loadJson(JSON.stringify(document));
+    session.loadJson(JSON.stringify(doc));
     await images.load(
       "body",
       await sheet(12, 10, (context) => {
@@ -64,17 +65,20 @@ window.fixture = {
         context.fillRect(0, 0, 12, 10);
       }),
     );
-    await images.load(
-      "unmarked",
-      await sheet(64, 48, (context) => {
-        context.fillStyle = "rgb(210,40,60)";
-        context.fillRect(8, 8, 20, 14);
-        context.fillStyle = "rgba(30,190,120,0.42)";
-        context.fillRect(40, 6, 14, 14);
-        context.fillStyle = "rgb(240,220,80)";
-        context.fillRect(58, 40, 2, 2);
-      }),
-    );
+    const paintPage = (context) => {
+      context.fillStyle = "rgb(210,40,60)";
+      context.fillRect(8, 8, 20, 14);
+      context.fillStyle = "rgba(30,190,120,0.42)";
+      context.fillRect(40, 6, 14, 14);
+      context.fillStyle = "rgb(240,220,80)";
+      context.fillRect(58, 40, 2, 2);
+    };
+    await images.load("unmarked", await sheet(64, 48, paintPage));
+    const pageCanvas = document.createElement("canvas");
+    pageCanvas.width = 64;
+    pageCanvas.height = 48;
+    paintPage(pageCanvas.getContext("2d"));
+    this.sheets = { unmarked: pageCanvas.toDataURL("image/png") };
     staged = existingRecord
       ? [{ path: "fixtures/textured/rig.atlas.json", bytes: new TextEncoder().encode(existingRecord) }]
       : [];
@@ -121,6 +125,33 @@ window.fixture = {
         }}
       />,
     );
+  },
+  /** The unmarked page's PNG, so a reopened project can hold its sheet. */
+  pagePng() {
+    return this.sheets.unmarked;
+  },
+  /**
+   * What the viewer lists after a save and reopen: the same sidecar bytes read
+   * through the project summary, with no import and no attachment.
+   */
+  reopenSummary(text) {
+    const records = savedAtlasRecords(
+      [{ path: "fixtures/textured/rig.atlas.json", bytes: new TextEncoder().encode(text) }],
+      session.snapshot().document.textures ?? {},
+      [],
+    );
+    return records.map((record) => ({
+      path: record.path,
+      image: record.image,
+      pages: record.page,
+      regions: record.regions,
+      unplaced: record.unplaced,
+      declarations: record.declarations.map((entry) => ({
+        asset: entry.asset,
+        status: entry.status,
+        bounds: entry.bounds,
+      })),
+    }));
   },
   stagedRecords() {
     return mergeRecords([], staged).map((file) => ({

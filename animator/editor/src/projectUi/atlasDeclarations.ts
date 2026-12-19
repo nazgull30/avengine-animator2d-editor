@@ -149,6 +149,7 @@ export function declarationRecord(
     base.size = { width: page.width, height: page.height };
     base.padding = padding;
     base.regions = [];
+    base.assets = [];
   } else {
     if (base.format !== FORMAT)
       fail("invalid_record", `${existing?.path ?? "the record"} is not an ${FORMAT} record`);
@@ -158,8 +159,12 @@ export function declarationRecord(
         `${existing?.path ?? "the record"} is version ${base.version}, newer than this editor writes`,
       );
     if (!Array.isArray(base.regions)) fail("invalid_record", `${existing?.path ?? "the record"} has no regions array`);
+    if (base.assets !== undefined && !Array.isArray(base.assets))
+      fail("invalid_record", `${existing?.path ?? "the record"} has an assets member that is not an array`);
+    if (base.assets === undefined) base.assets = [];
   }
   const regions = base.regions as unknown[];
+  const assets = base.assets as unknown[];
   const mine = new Set<string>();
   const added: string[] = [];
   const kept: string[] = [];
@@ -171,11 +176,9 @@ export function declarationRecord(
     const declared = regions.some(
       (region) => isPlain(region) && region.asset === asset,
     );
-    const indexed =
-      Array.isArray(base.assets) &&
-      (base.assets as unknown[]).some(
-        (entry) => isPlain(entry) && entry.asset === asset,
-      );
+    const indexed = assets.some(
+      (entry) => isPlain(entry) && entry.asset === asset,
+    );
     if (declared || indexed) {
       // A declaration the record already holds is never rewritten: an unplaced
       // row keeps its cell, and a region the document samples keeps its trim.
@@ -193,6 +196,15 @@ export function declarationRecord(
     };
     if (row.path) declaration.path = row.path;
     regions.push(declaration);
+    // The page-level index makes the same row a declaration a reopened project
+    // lists without an import, while the region keeps the rectangle it was
+    // accepted at and the document still samples neither.
+    const indexedRow: Record<string, unknown> = {
+      asset,
+      source: { width: rect.width, height: rect.height },
+    };
+    if (row.path) indexedRow.path = row.path;
+    assets.push(indexedRow);
     added.push(asset);
   }
   if (added.length === 0) fail("already_declared", "every accepted region is already declared in the record");
@@ -202,6 +214,9 @@ export function declarationRecord(
     return a < b ? -1 : a > b ? 1 : 0;
   });
   base.regions = regions;
+  // Existing declarations keep their order and the new rows follow them, so a
+  // reopened list reads in the record's own order.
+  base.assets = assets;
   const path = existing?.path ?? declarationPath(page.image);
   return {
     path,

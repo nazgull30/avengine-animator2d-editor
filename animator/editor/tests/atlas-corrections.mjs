@@ -99,7 +99,9 @@ test("a corrected crop applies once and undo/redo carry it", async () => {
     await page.waitForFunction(
       () => window.fixture.view().suggestions === "2",
     );
-    const counts = panel.getByRole("status").filter({ hasText: "proposals" });
+    // The count line is addressed by its label, not by a plural, so a single
+    // accepted region still finds it.
+    const counts = panel.getByRole("status").filter({ hasText: /\bproposals?\b/ });
     assert.equal(
       await counts.textContent(),
       "2 proposals · 1 filtered · 0 corrections",
@@ -145,7 +147,7 @@ test("a corrected crop applies once and undo/redo carry it", async () => {
     ]);
     assert.equal(
       await counts.textContent(),
-      "2 proposals · 1 filtered · 1 corrections",
+      "2 proposals · 1 filtered · 1 correction",
     );
 
     // ---- Split the faint proposal at page pixel 47 -----------------------
@@ -205,7 +207,7 @@ test("a corrected crop applies once and undo/redo carry it", async () => {
     assert.deepEqual(await proposals(panel), ["8, 8, 18 × 14"]);
     assert.equal(
       await counts.textContent(),
-      "1 proposals · 2 filtered · 4 corrections",
+      "1 proposal · 2 filtered · 4 corrections",
     );
     assert.match(
       (await panel.textContent()) ?? "",
@@ -359,7 +361,7 @@ test("a corrected crop applies once and undo/redo carry it", async () => {
         .getByRole("status")
         .filter({ hasText: "предложений" })
         .textContent(),
-      "1 предложений · 2 отфильтровано · 2 правок",
+      "Предложений: 1 · отфильтровано: 2 · правок: 2",
     );
     const russianApply = russianPanel.getByRole("button", {
       name: "Применить областей: 1",
