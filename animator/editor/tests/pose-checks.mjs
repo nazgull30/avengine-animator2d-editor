@@ -10,9 +10,13 @@
 // locked-layer refusal in both languages, a selective weight repair that clears
 // the seam gap at the same sample and an undo that restores it, and that a run
 // leaves the revision and the undo stack alone. Screenshots go to the capture
-// directory with the numbers they were taken at, and are never compared.
+// directory with the numbers they were taken at; the three stage captures at
+// the sample are decoded and compared as pixels, with the shared camera and
+// playhead recorded beside them.
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
+import { inflateSync } from "node:zlib";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import { join } from "node:path";
@@ -77,6 +81,27 @@ try {
           ),
         ),
     );
+  /** The transport ruler, the control that moves the stage playhead. */
+  const seekFrame = async (target) => {
+    const ruler = page.getByRole("slider", { name: "Frame" });
+    const max = Number(await ruler.getAttribute("aria-valuemax"));
+    assert(target <= max, `frame ${target} is inside the clip's ${max} frames`);
+    const box = await ruler.boundingBox();
+    await ruler.click({
+      position: {
+        x: Math.round((box.width * target) / Math.max(1, max)),
+        y: Math.round(box.height / 2),
+      },
+    });
+    for (let step = 0; step < 8; step += 1) {
+      const landed = Number(await ruler.getAttribute("aria-valuenow"));
+      if (landed === target) break;
+      await ruler.press(landed < target ? "ArrowRight" : "ArrowLeft");
+    }
+    const landed = Number(await ruler.getAttribute("aria-valuenow"));
+    assert.equal(landed, target, `the ruler landed on frame ${landed}, wanted ${target}`);
+    await settle();
+  };
   const runChecks = async (samples, scope = dialog, runLabel = "Run pose checks") => {
     await scope.getByLabel(/^(Samples|Сэмплы)/).fill(String(samples));
     await scope.getByRole("button", { name: runLabel }).click();
@@ -135,6 +160,172 @@ try {
   const measured = {};
   const capture = async (name) => {
     await page.screenshot({ path: join(dir, name), fullPage: false });
+  };
+  /** Camera and playhead the stage host itself reports for one capture. */
+  const stageState = async () => {
+    const host = page.locator(".stage.webgpuStage").first();
+    return {
+      camera: JSON.parse(await host.getAttribute("data-camera")),
+      time: Number((await stageTime()).toFixed(4)),
+      renderer: await page.locator(".rendererStatus").getAttribute("data-renderer-status"),
+    };
+  };
+  const paeth = (a, b, c) => {
+    const p = a + b - c;
+    const pa = Math.abs(p - a);
+    const pb = Math.abs(p - b);
+    const pc = Math.abs(p - c);
+    return pa <= pb && pa <= pc ? a : pb <= pc ? b : c;
+  };
+  /** Decode one Chromium PNG capture to RGBA pixels, without an image tool. */
+  const decodePng = (buffer) => {
+    assert(
+      buffer.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])),
+      "a PNG capture",
+    );
+    let offset = 8;
+    let header;
+    const idat = [];
+    while (offset < buffer.length) {
+      const length = buffer.readUInt32BE(offset);
+      const type = buffer.toString("ascii", offset + 4, offset + 8);
+      const data = buffer.subarray(offset + 8, offset + 8 + length);
+      if (type === "IHDR") {
+        header = {
+          width: data.readUInt32BE(0),
+          height: data.readUInt32BE(4),
+          depth: data[8],
+          colorType: data[9],
+          interlace: data[12],
+        };
+      } else if (type === "IDAT") idat.push(data);
+      offset += 12 + length;
+    }
+    assert(header, "the capture has a header");
+    assert.equal(header.depth, 8, "eight-bit channels");
+    assert([2, 6].includes(header.colorType), "RGB or RGBA pixels");
+    assert.equal(header.interlace, 0, "no interlacing");
+    const channels = header.colorType === 6 ? 4 : 3;
+    const raw = inflateSync(Buffer.concat(idat));
+    const stride = header.width * channels;
+    const unfiltered = Buffer.alloc(stride * header.height);
+    let line = 0;
+    for (let y = 0; y < header.height; y += 1) {
+      const filter = raw[line];
+      const row = raw.subarray(line + 1, line + 1 + stride);
+      const out = unfiltered.subarray(y * stride, (y + 1) * stride);
+      for (let x = 0; x < stride; x += 1) {
+        const left = x >= channels ? out[x - channels] : 0;
+        const up = y > 0 ? unfiltered[(y - 1) * stride + x] : 0;
+        const upLeft =
+          y > 0 && x >= channels ? unfiltered[(y - 1) * stride + x - channels] : 0;
+        out[x] =
+          (filter === 0
+            ? row[x]
+            : filter === 1
+              ? row[x] + left
+              : filter === 2
+                ? row[x] + up
+                : filter === 3
+                  ? row[x] + ((left + up) >> 1)
+                  : row[x] + paeth(left, up, upLeft)) & 0xff;
+      }
+      line += stride + 1;
+    }
+    const pixels = Buffer.alloc(header.width * header.height * 4);
+    for (let index = 0, target = 0; index < unfiltered.length; index += channels, target += 4) {
+      pixels[target] = unfiltered[index];
+      pixels[target + 1] = unfiltered[index + 1];
+      pixels[target + 2] = unfiltered[index + 2];
+      pixels[target + 3] = channels === 4 ? unfiltered[index + 3] : 255;
+    }
+    return { ...header, channels, pixels };
+  };
+  /** How much of one capture is painted and how varied it is. */
+  const paintStats = (image) => {
+    const counts = new Map();
+    for (let index = 0; index < image.pixels.length; index += 4) {
+      const key =
+        (image.pixels[index] << 16) |
+        (image.pixels[index + 1] << 8) |
+        image.pixels[index + 2];
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+    }
+    let dominant = 0;
+    for (const count of counts.values()) dominant = Math.max(dominant, count);
+    return {
+      width: image.width,
+      height: image.height,
+      colors: counts.size,
+      dominantShare: +(dominant / (image.width * image.height)).toFixed(4),
+    };
+  };
+  /** Pixel comparison of two captures, all channels, exact. */
+  const comparePng = (first, second) => {
+    assert.equal(first.width, second.width, "compared captures share a width");
+    assert.equal(first.height, second.height, "compared captures share a height");
+    let differentPixels = 0;
+    let deltaSum = 0;
+    for (let index = 0; index < first.pixels.length; index += 4) {
+      const delta =
+        Math.abs(first.pixels[index] - second.pixels[index]) +
+        Math.abs(first.pixels[index + 1] - second.pixels[index + 1]) +
+        Math.abs(first.pixels[index + 2] - second.pixels[index + 2]);
+      if (delta > 0) {
+        differentPixels += 1;
+        deltaSum += delta;
+      }
+    }
+    return {
+      differentPixels,
+      totalPixels: first.width * first.height,
+      meanDelta: differentPixels ? +(deltaSum / differentPixels).toFixed(3) : 0,
+    };
+  };
+  /** One painted stage capture with the camera, playhead and its own hash. */
+  const stageShot = async (name) => {
+    await settle();
+    const state = await stageState();
+    const buffer = await page.locator(".stage.webgpuStage").screenshot();
+    await writeFile(join(dir, name), buffer);
+    const image = decodePng(buffer);
+    return {
+      ...state,
+      name,
+      buffer,
+      image,
+      paint: paintStats(image),
+      hash: createHash("sha256").update(buffer).digest("hex"),
+    };
+  };
+  /** The refusal the dialog paints, scrolled into the results pane and visible. */
+  const revealState = async (target) => {
+    await target.scrollIntoViewIfNeeded();
+    await settle();
+    return target.evaluate((node) => {
+      const box = node.getBoundingClientRect();
+      const pane = node.closest(".poseResults").getBoundingClientRect();
+      const body = node.closest(".poseBody").getBoundingClientRect();
+      const dialog = node.closest("dialog").getBoundingClientRect();
+      const style = getComputedStyle(node);
+      const inside = (inner, outer) =>
+        inner.top >= outer.top - 0.5 && inner.bottom <= outer.bottom + 0.5;
+      return {
+        text: node.textContent,
+        visible:
+          style.display !== "none" &&
+          style.visibility !== "hidden" &&
+          box.width > 0 &&
+          box.height > 0,
+        top: +box.top.toFixed(2),
+        bottom: +box.bottom.toFixed(2),
+        paneTop: +pane.top.toFixed(2),
+        paneBottom: +pane.bottom.toFixed(2),
+        insidePane: inside(box, pane),
+        insideBody: inside(box, body),
+        insideDialog: inside(box, dialog),
+      };
+    });
   };
 
   await page.goto(server.resolvedUrls.local[0]);
@@ -208,6 +399,27 @@ try {
   );
   const sheetState = await sheet.getAttribute("data-pose-sheet");
   if (sheetState === "ready") {
+    // The sheet is an `img` in the scrolling results pane: wait for its own
+    // readiness, scroll it in, and judge the box the user actually sees.
+    await sheet.scrollIntoViewIfNeeded();
+    await settle();
+    const sheetBox = await sheet.evaluate((node) => {
+      const box = node.getBoundingClientRect();
+      const pane = node.closest(".poseResults").getBoundingClientRect();
+      return {
+        complete: node.complete,
+        naturalWidth: node.naturalWidth,
+        naturalHeight: node.naturalHeight,
+        width: +box.width.toFixed(2),
+        height: +box.height.toFixed(2),
+        insidePane:
+          box.top >= pane.top - 0.5 && box.bottom <= pane.bottom + 0.5,
+      };
+    });
+    assert(sheetBox.complete, "the sheet image finished loading");
+    assert(sheetBox.naturalWidth > 0, "the sheet has painted pixels");
+    assert(sheetBox.insidePane, "the sheet is scrolled into the results pane");
+    measured.sheetView = sheetBox;
     await dialog.locator(".poseSheet").screenshot({ path: join(dir, "03-sheet-0.375s.png") });
   } else {
     console.log("gap: the offscreen renderer package is absent; the contact sheet was not rendered");
@@ -235,6 +447,9 @@ try {
   await influence.waitFor();
   assert.equal(await influence.inputValue(), "gap_mesh", "the finding names its part");
   await page.locator(".stage").screenshot({ path: join(dir, "04-part-0.375s.png") });
+  // One painted stage capture on the exact sample for the camera and pixel
+  // comparison against the repaired and undone stages below.
+  const beforeRepairStage = await stageShot("11-stage-before-repair-0.375s.png");
 
   // The same part is preselected in Setup's mesh weight panel, at the vertex the
   // finding named, so the existing tools do the correction.
@@ -303,6 +518,17 @@ try {
   assert(en.note.scroll <= en.note.client + 1, "the explanation fits its pane width");
   assert(en.note.right <= en.note.paneContentRight + 0.5, "the explanation ends inside the pane");
   measured.lockedEn = { ...en, revision: await revision(), at: AT };
+  // Selecting the locked finding has to reveal the refusal in the pane, not
+  // merely attach it to a row that sits below the fold.
+  const enReveal = await revealState(dialog.locator("[data-pose-note]"));
+  assert(enReveal.visible, "the refusal is painted");
+  assert(enReveal.insidePane, "the refusal and unlock instruction are scrolled into the pane");
+  assert(enReveal.insideDialog, "the refusal stays inside the dialog");
+  assert.match(enReveal.text, /Unlock the layer/);
+  measured.lockedEn.reveal = enReveal;
+  await dialog.locator(".poseResults").screenshot({
+    path: join(dir, "06a-locked-refusal-en-0.375s.png"),
+  });
   await page.locator('button[aria-label="Close pose checks"]').click();
 
   // The same dialog reads in Russian without any other change to the sample.
@@ -344,7 +570,18 @@ try {
   assert(ruLayout.note.scroll <= ruLayout.note.client + 1, "the Russian explanation fits");
   assert(ruLayout.note.right <= ruLayout.note.paneContentRight + 0.5);
   measured.lockedRu = { ...ruLayout, revision: await revision(), at: AT };
-  await capture("06-locked-0.375s-ru.png");
+  // The Russian refusal and its unlock instruction have to be scrolled into
+  // view as well, so the evidence shows what the user can read after the click.
+  const ruReveal = await revealState(ru.locator("[data-pose-note]"));
+  assert(ruReveal.visible, "the Russian refusal is painted");
+  assert(ruReveal.insidePane, "the Russian refusal is scrolled into the pane");
+  assert(ruReveal.insideDialog, "the Russian refusal stays inside the dialog");
+  assert.match(ruReveal.text, /Разблокируйте слой/);
+  measured.lockedRu.reveal = ruReveal;
+  await ru.locator(".poseResults").screenshot({
+    path: join(dir, "06-locked-0.375s-ru.png"),
+  });
+  await capture("06b-locked-dialog-0.375s-ru.png");
   await page.locator('button[aria-label="Закрыть проверки поз"]').click();
   // Back to English for the repair, whose labels are read from the editor.
   await page.evaluate(() => {
@@ -417,7 +654,12 @@ try {
     gapAtSample: gapAfterRepair,
   };
   await capture("08-repaired-0.375s.png");
+  // The repaired dialog has no finding at 0.375 s to click, so the transport
+  // ruler takes the stage back to that exact sample before the capture.
   await page.locator('button[aria-label="Close pose checks"]').click();
+  await seekFrame(Math.round(AT * 24));
+  assert.equal(await stageTime(), AT, "the repaired stage returns to the sample");
+  const repairedStage = await stageShot("12-stage-repaired-0.375s.png");
 
   // Undo returns the seam to its original weights. Undo is an edit, so the
   // report that described the repaired document is discarded and the panel
@@ -453,6 +695,40 @@ try {
   };
   await capture("09-undo-restored-0.375s.png");
   await page.locator('button[aria-label="Close pose checks"]').click();
+  const undoneStage = await stageShot("13-stage-undo-0.375s.png");
+  // The same camera and the same exact sample are required for all three
+  // painted captures; the repair changes pixels and the undo restores them.
+  const beforeVsRepair = comparePng(beforeRepairStage.image, repairedStage.image);
+  const beforeVsUndo = comparePng(beforeRepairStage.image, undoneStage.image);
+  for (const shot of [beforeRepairStage, repairedStage, undoneStage]) {
+    assert.equal(shot.time, AT, `${shot.name} is captured at ${AT} s`);
+    assert(
+      ["webgpu", "recovered"].includes(shot.renderer),
+      `${shot.name} is presented by the live renderer`,
+    );
+    assert(shot.paint.colors >= 8, `${shot.name} has painted relief`);
+    assert(shot.paint.dominantShare < 0.995, `${shot.name} is not a flat placeholder`);
+    assert.deepEqual(shot.camera, beforeRepairStage.camera, `${shot.name} shares the camera`);
+  }
+  assert.equal(
+    beforeVsUndo.differentPixels,
+    0,
+    "undo repaints the pre-repair stage at the same sample",
+  );
+  assert(beforeVsRepair.differentPixels > 0, "the repair changes the painted stage");
+  measured.stage = {
+    at: AT,
+    camera: beforeRepairStage.camera,
+    captures: [beforeRepairStage, repairedStage, undoneStage].map(
+      ({ name, time, renderer, hash, paint }) => ({ name, time, renderer, hash, paint }),
+    ),
+    beforeVsRepair,
+    beforeVsUndo,
+  };
+  await writeFile(
+    join(dir, "stage-comparison.json"),
+    `${JSON.stringify(measured.stage, null, 2)}\n`,
+  );
 
   // The unlocked part is editable and the run still leaves history alone.
   await button("Pose checks").click();
@@ -477,7 +753,7 @@ try {
   measured.revision = await revision();
   await writeFile(join(dir, "metrics.json"), `${JSON.stringify(measured, null, 2)}\n`);
   console.log(
-    `PASS: pose checks at ${AT}s seek exactly, the locked layer keeps the time and explains itself in EN/RU, the selective weight repair clears the seam gap at the same sample (${sheetState} sheet), and undo restores the original finding`,
+    `PASS: pose checks at ${AT}s seek exactly, the locked layer keeps the time and explains itself in EN/RU, the selective weight repair clears the seam gap at the same sample (${sheetState} sheet), the three stage captures share one camera and undo repaints the pre-repair pixels, and undo restores the original finding`,
   );
 } finally {
   await browser?.close();
