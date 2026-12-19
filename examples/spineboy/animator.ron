@@ -1,5 +1,5 @@
 (
-    schema_version: 7,
+    schema_version: 9,
     name: "Spineboy",
     units: (
         pixels_per_unit: 1.0,
@@ -8122,6 +8122,141 @@
         ),
     ],
     masks: [],
+    slot_range_masks: [
+        (
+            id: "portal-aperture",
+            name: "Portal Aperture",
+            bone: "clipping",
+            polygon: [
+                (
+                    x: -1115.412,
+                    y: -1665.3424,
+                ),
+                (
+                    x: 1047.088,
+                    y: -2920.3424,
+                ),
+                (
+                    x: 3055.088,
+                    y: 539.6576,
+                ),
+                (
+                    x: 892.588,
+                    y: 1794.6576,
+                ),
+            ],
+            range: (
+                first: "rear-upper-arm",
+                last: "front-fist",
+            ),
+            invert: false,
+            clip_tracks: [
+                (
+                    clip: "aim",
+                    keys: [
+                        (
+                            time_s: 0.0,
+                            active: false,
+                        ),
+                    ],
+                ),
+                (
+                    clip: "death",
+                    keys: [
+                        (
+                            time_s: 0.0,
+                            active: false,
+                        ),
+                    ],
+                ),
+                (
+                    clip: "hoverboard",
+                    keys: [
+                        (
+                            time_s: 0.0,
+                            active: false,
+                        ),
+                    ],
+                ),
+                (
+                    clip: "idle",
+                    keys: [
+                        (
+                            time_s: 0.0,
+                            active: false,
+                        ),
+                    ],
+                ),
+                (
+                    clip: "idle-turn",
+                    keys: [
+                        (
+                            time_s: 0.0,
+                            active: false,
+                        ),
+                    ],
+                ),
+                (
+                    clip: "jump",
+                    keys: [
+                        (
+                            time_s: 0.0,
+                            active: false,
+                        ),
+                    ],
+                ),
+                (
+                    clip: "run",
+                    keys: [
+                        (
+                            time_s: 0.0,
+                            active: false,
+                        ),
+                    ],
+                ),
+                (
+                    clip: "run-to-idle",
+                    keys: [
+                        (
+                            time_s: 0.0,
+                            active: false,
+                        ),
+                    ],
+                ),
+                (
+                    clip: "shoot",
+                    keys: [
+                        (
+                            time_s: 0.0,
+                            active: false,
+                        ),
+                    ],
+                ),
+                (
+                    clip: "walk",
+                    keys: [
+                        (
+                            time_s: 0.0,
+                            active: false,
+                        ),
+                    ],
+                ),
+                (
+                    clip: "portal",
+                    keys: [
+                        (
+                            time_s: 0.0,
+                            active: false,
+                        ),
+                        (
+                            time_s: 1.1083333333333334,
+                            active: true,
+                        ),
+                    ],
+                ),
+            ],
+        ),
+    ],
     clips: [
         (
             id: "aim",
@@ -67147,7 +67282,7 @@
                             time_s: 0.0,
                             value: (
                                 x: 15.154296875004135,
-                                y: -3.770948046555004e-13,
+                                y: -3.7709480465550043e-13,
                             ),
                             interpolation: (
                                 mode: "linear",
@@ -72791,7 +72926,7 @@
                             attachment: None,
                         ),
                         (
-                            time_s: 1.175,
+                            time_s: 1.1083333333333334,
                             attachment: Some("front-fist.front-fist-open"),
                         ),
                     ],
@@ -73141,7 +73276,7 @@
                             attachment: None,
                         ),
                         (
-                            time_s: 1.1333333333333333,
+                            time_s: 1.1083333333333334,
                             attachment: Some("front-shin.front-shin"),
                         ),
                     ],
@@ -73154,7 +73289,7 @@
                             attachment: None,
                         ),
                         (
-                            time_s: 1.1416666666666666,
+                            time_s: 1.1083333333333334,
                             attachment: Some("rear-shin.rear-shin"),
                         ),
                     ],
@@ -73167,7 +73302,7 @@
                             attachment: None,
                         ),
                         (
-                            time_s: 1.15,
+                            time_s: 1.1083333333333334,
                             attachment: Some("rear-thigh.rear-thigh"),
                         ),
                     ],
@@ -73180,7 +73315,7 @@
                             attachment: None,
                         ),
                         (
-                            time_s: 1.15,
+                            time_s: 1.1083333333333334,
                             attachment: Some("front-thigh.front-thigh"),
                         ),
                     ],
@@ -73193,7 +73328,7 @@
                             attachment: None,
                         ),
                         (
-                            time_s: 1.175,
+                            time_s: 1.1083333333333334,
                             attachment: Some("front-bracer.front-bracer"),
                         ),
                     ],
@@ -73206,7 +73341,7 @@
                             attachment: None,
                         ),
                         (
-                            time_s: 1.1833333333333331,
+                            time_s: 1.1083333333333334,
                             attachment: Some("rear-bracer.rear-bracer"),
                         ),
                     ],
@@ -73219,7 +73354,7 @@
                             attachment: None,
                         ),
                         (
-                            time_s: 1.1916666666666669,
+                            time_s: 1.1083333333333334,
                             attachment: Some("rear-upper-arm.rear-upper-arm"),
                         ),
                     ],
@@ -73232,7 +73367,7 @@
                             attachment: None,
                         ),
                         (
-                            time_s: 1.1916666666666669,
+                            time_s: 1.1083333333333334,
                             attachment: Some("torso.torso"),
                         ),
                     ],
@@ -73245,7 +73380,7 @@
                             attachment: None,
                         ),
                         (
-                            time_s: 1.2,
+                            time_s: 1.1083333333333334,
                             attachment: Some("front-upper-arm.front-upper-arm"),
                         ),
                     ],
@@ -73258,7 +73393,7 @@
                             attachment: None,
                         ),
                         (
-                            time_s: 1.225,
+                            time_s: 1.1083333333333334,
                             attachment: Some("neck.neck"),
                         ),
                     ],
@@ -73271,7 +73406,7 @@
                             attachment: None,
                         ),
                         (
-                            time_s: 1.2583333333333333,
+                            time_s: 1.1083333333333334,
                             attachment: Some("gun.gun"),
                         ),
                     ],
@@ -73284,7 +73419,7 @@
                             attachment: None,
                         ),
                         (
-                            time_s: 1.2583333333333333,
+                            time_s: 1.1083333333333334,
                             attachment: Some("eye.eye-indifferent"),
                         ),
                     ],
@@ -73297,7 +73432,7 @@
                             attachment: None,
                         ),
                         (
-                            time_s: 1.2916666666666667,
+                            time_s: 1.1083333333333334,
                             attachment: Some("head.head"),
                         ),
                     ],
@@ -73310,7 +73445,7 @@
                             attachment: None,
                         ),
                         (
-                            time_s: 1.2916666666666667,
+                            time_s: 1.1083333333333334,
                             attachment: Some("goggles.goggles"),
                         ),
                     ],
@@ -73334,7 +73469,7 @@
                             ),
                         ),
                         (
-                            time_s: 1.2916666666666667,
+                            time_s: 1.1083333333333334,
                             color: (
                                 r: 1.0,
                                 g: 1.0,
