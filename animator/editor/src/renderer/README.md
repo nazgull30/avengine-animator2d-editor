@@ -134,6 +134,7 @@ size without a per-frame readback.
 | Device lost and no replacement offered | The device-lost sentence with the retry; the stored preference stays |
 | Import or exception | The localized `exception` sentence and a retry |
 | A backend that never settles (adapter, device or wasm future) | Abandoned after the 8 s start budget, recorded as a timeout, and the next backend is tried; a host that arrives late is freed instead of mounted |
+| A drawable collapsed to no area | Omitted from the frame instead of failing it: a zero-scale bone is how a rig hides an element, and the tank example rests its muzzle smoke that way |
 
 A failure ends the current presentation only: the document, revision, history
 and selection stay, and the stored preference is left alone, so the next launch
@@ -141,6 +142,12 @@ starts on the Rust stage again. The status line keeps an explicit retry, which
 remounts the stage through a counter instead of reloading the project, keeps one
 ellipsized line so a recovered sentence never resizes the pane, and follows the
 Help language toggle.
+
+A failure also carries the renderer's own message. The localized sentence stays
+the visible line, and the message is appended to its title and published as
+`data-renderer-detail` on the status element, so a defect is distinguishable
+from a device loss without opening a console - the tank example's
+`non-finite geometry` report was readable that way.
 
 ## Independent backend selection and lifecycle
 

@@ -1629,11 +1629,13 @@ function AnimatorEditor({
               revision={revision}
               select={select}
               onStatus={setRendererStatus}
-              onFallback={(failure) => {
+              onFallback={(failure, detail) => {
                 // A failure ends this presentation, not the preference: the
                 // next project open mounts the Rust stage again and the banner
-                // keeps the retry.
-                setRendererStatus({ kind: "fallback", failure, detail: "" });
+                // keeps the retry. The renderer's own message travels with the
+                // sentence instead of being dropped, so the status line can show
+                // what actually happened and a browser check can read it.
+                setRendererStatus({ kind: "fallback", failure, detail });
                 releaseStageHost();
               }}
             />

@@ -91,6 +91,11 @@ export function RendererStatusLine({ status, onRetry }: RendererStatusLineProps)
         : `${copy(status.backend)}${
             status.kind === "recovered" ? ` · ${copy("recovered")}` : ""
           } · ${status.adapter || status.format}`;
+  // The renderer's own message is what a person needs to tell a defect from a
+  // device loss, so a failure carries it in the title and in a data attribute
+  // for automation instead of discarding it behind the localized sentence.
+  const detail = status.kind === "fallback" ? status.detail.trim() : "";
+  const title = detail ? `${message} (${detail})` : message;
   return (
     <div
       className="rendererStatus"
@@ -101,9 +106,10 @@ export function RendererStatusLine({ status, onRetry }: RendererStatusLineProps)
           ? status.backend
           : undefined
       }
+      data-renderer-detail={detail || undefined}
     >
       <span className="rendererDot" aria-hidden="true" />
-      <span className="rendererMessage" title={message}>
+      <span className="rendererMessage" title={title}>
         {message}
       </span>
       {status.kind === "fallback" && (
