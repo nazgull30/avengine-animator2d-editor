@@ -12,7 +12,12 @@
 // silently normalized: it starts with the demo document loaded, so the fixture
 // open is what aligns the two sessions, and it asks its own approval callback
 // before replacing a loaded document, so the page accepts that dialog. Every
-// resulting document, revision, sampled pose and failure stays comparable.
+// result document, revision, sampled pose and failure stays comparable.
+//
+// The launcher editor presents WebGPU by default, so Chromium runs on its own
+// supported backend: forcing ANGLE to SwiftShader disables WebGPU and leaves the
+// stage without a canvas. The presented backend is asserted, while the explicit
+// WebGL2 and software-rasteriser coverage stays in its own stage tests.
 //
 // Run from `animator/editor` after `npm run build`, with Playwright on
 // NODE_PATH and a Chromium executable:
@@ -180,7 +185,9 @@ test("identical MCP sequences agree between the real browser and standalone sess
     launcher = await startAnimator({ distDir: editorDist, mcpServer, mcpBin });
     browser = await chromium.launch({
       executablePath: process.env.CHROMIUM_PATH,
-      args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"],
+      // Let Chromium pick its own graphics backend; the only flag enables WebGPU
+      // in automation, as the other stage tests do.
+      args: ["--enable-unsafe-webgpu"],
     });
     const page = await browser.newPage();
     page.on("pageerror", (error) => pageErrors.push(error.message));
@@ -190,6 +197,11 @@ test("identical MCP sequences agree between the real browser and standalone sess
     await page.goto(launcher.url);
     await page.locator(".stage canvas").waitFor();
     await page.getByRole("button", { name: "MCP · Connected", exact: true }).waitFor();
+    assert.equal(
+      await page.locator("[data-renderer-status]").getAttribute("data-renderer-backend"),
+      "webgpu",
+      "the launcher presents the WebGPU backend",
+    );
 
     for (const step of sequence) {
       const reply = await requestIpc(
