@@ -201,6 +201,9 @@ futures-lite = "2"
 
 The whole host fits in one file: the engine owns the device, the target, the pipelines built from the published WGSL and the pass, and the renderer supplies the per-frame geometry and the per-batch uniform.
 
+<details>
+<summary>Complete host example: creating the device, building the published pipelines and preparing a frame</summary>
+
 ```rust
 // my-game/src/main.rs
 use avengine_animator_render::{
@@ -537,6 +540,8 @@ impl HostBatches for Batches<'_> {
     }
 }
 ```
+
+</details>
 
 The pieces a host has to get right:
 
