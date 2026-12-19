@@ -3984,11 +3984,10 @@ before any byte is read or written.
    `mime`, `width`, `height` and `native_preview`. Add `include_sha256: true` to
    hash each file. `list` reads only the 30-byte header (or the whole file for
    `include_sha256`) and never decodes pixels: a readable PNG or static WebP
-   header reports `mime`, `width` and `height`. `native_preview` is `true` only
-   for PNG; a WebP entry currently reports `native_preview: false` and the note
-   `the native preview sidecar decodes PNG only; convert this asset to PNG to
-   render it`, even though the sidecar itself decodes static WebP. A malformed
-   or over-limit header reports its `error` message instead of dimensions.
+   header reports `mime`, `width` and `height`. `native_preview` is `true` for
+   PNG and static WebP, the formats the native preview sidecar renders, and no
+   PNG-only conversion note is produced. A malformed or over-limit header
+   reports its `error` message instead of dimensions.
    List reads exactly one document snapshot.
 2. `{"action":"bind", base_revision, asset, path}` declares an existing
    project image as that asset and commits the change as one
