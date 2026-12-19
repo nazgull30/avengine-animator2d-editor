@@ -5,6 +5,10 @@
 > already do with three character-assembly input shapes, what they cannot do,
 > what each answer costs in bytes, and the shared contract an atlas feature has
 > to fit into.
+>
+> The shipped manual and automation paths for these three shapes are described in
+> [character-assembly-workflows.md](character-assembly-workflows.md) and in the
+> editor Help chapter **Assemble PSD layers, PNGs and atlas sheets**.
 
 The assembly question is always the same: a character arrives as Photoshop
 layers, as a folder of separate PNGs, or as one packed sheet plus pixel regions,

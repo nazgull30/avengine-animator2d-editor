@@ -188,6 +188,121 @@
     ]
   },
   {
+    "id": "character-assembly",
+    "title": "Assemble PSD layers, PNGs and atlas sheets",
+    "summary": "The three shapes artwork arrives in, how a packed atlas record is read, how a part is placed in a slot, the skeleton and weight controls that follow, the same work from the standalone server, and the project handoff.",
+    "sections": [
+      {
+        "title": "Three input shapes",
+        "paragraphs": [
+          "Artwork reaches the editor in one of three shapes, and each keeps a different amount of information. A layered **PSD** carries layer names, stacking order, offsets, sizes, opacity and blend modes. A folder of separate **PNGs** carries one file per part and nothing about placement. A **packed atlas** carries one sheet plus a JSON record that says which rectangle holds which part.",
+          "All three end in the same place: a **Slot** with an image **Attachment** that names an asset and either the whole file or one rectangle of it. The asset is the file, the attachment is the identity, and the slot names the joint that draws it."
+        ]
+      },
+      {
+        "title": "Import PSD layers",
+        "image": "psd-layers.png",
+        "caption": "A layered PSD becomes one slot and one whole-image attachment per visible raster layer, with everything the document cannot carry listed beside the count.",
+        "steps": [
+          "Choose **Project → Import PSD layers…** and pick a `.psd` file.",
+          "Read the message above the workspace, for example **Imported 3 raster layers from layers.psd. Not carried over: 1 hidden layer (Hidden).**",
+          "Open **Setup** to check the new slots and their draw order, then **Save Project** or **Export Package ZIP** to keep the layer PNGs."
+        ],
+        "paragraphs": [
+          "Every visible raster layer becomes one slot and one attachment at its own bounds, so stacking order, offset, size, opacity and supported blend mode survive. Each layer is written as `textures/psd-layer-<n>.png` and its attachment records no region, which makes a PSD import the separate-PNG shape and not an atlas.",
+          "Hidden layers, groups, clipping layers, layer masks, adjustment layers, effects, unsupported blend modes, unsupported compression and empty layers are counted and named instead of being dropped silently. A file with no importable layer is refused.",
+          "The import builds a new project, so it replaces the workspace like **New** or **Open** and asks before discarding unsaved edits."
+        ]
+      },
+      {
+        "title": "Bind separate PNGs",
+        "steps": [
+          "Open **Setup**, select a joint and open the slot editor.",
+          "Choose **Image**, set the width and height, and type a stable asset ID such as `arm.stripe`.",
+          "Press **Choose image** and pick one PNG or WebP file, or several, which bind in selection order.",
+          "Press **Create slot** for a new part, or select an existing slot and press **Apply slot**."
+        ],
+        "paragraphs": [
+          "One asset ID is one file and one binding, shared by every attachment that names it. Replacing the bytes keeps the ID, so attachments, clip tracks and masks keep working.",
+          "A project folder or package carries its images with the document. A loose RON or JSON does not, so a loose save needs rebinding after an open or reload, and bindings stay outside undo history."
+        ]
+      },
+      {
+        "title": "Read a packed atlas record",
+        "image": "atlas-viewer.png",
+        "caption": "The texture atlas viewer lists a page's regions, the sampled rectangle, the pivot offset and the attachments that share the same cell.",
+        "paragraphs": [
+          "**Project → Inspect texture atlas…** opens the **Texture atlas viewer**. The **Atlas page** list groups textures into pages, the **Regions** list shows every attachment that samples one, and the header counts them with the distinct rectangles beside the count, so a sheet several parts share stays readable. **Search regions**, **Fit page**, **Zoom to region**, **Alpha only**, **Outlines** and **Names** act on the page itself.",
+          "A selected row fills **Region details** with the attachment, slot, skin, kind, asset, path, **Source pixels**, **Page size**, **Rig size**, **Pivot offset**, **Pivot rotation** and the mesh vertex count. **Links** names the rows that share the rectangle, slot or bone, and a row the current skin does not draw is marked **unused in this skin**. **Saved atlas records** lists the records the project carries beside its document and stays read-only until you open one.",
+          "The record is `{ format, version, image, size, padding, regions[] }` with optional page `assets[]` and optional region `source`, `trim`, `rotated` and `pivot`. Region `x`, `y`, `width` and `height` are the untrimmed cell in page pixels from the top-left corner, `padding` is the transparent gutter on each side of a cell, `trim` is the opaque sub-rectangle measured inside `source`, `rotated` counts quarter turns, and `pivot` is in source pixels from the source top-left.",
+          "A region is identified by its asset id inside one sheet, never by a file name, index or coordinate: the reader names it `<record path>#<asset>`. Two attachments may share one rectangle and stay two records, which is why the count and the distinct rectangles are both shown.",
+          "A whole-image attachment stores no region and samples the untrimmed file. That is exactly a separate PNG, and it is why **Adjust region** and **Crop region** refuse it."
+        ]
+      },
+      {
+        "title": "Place artwork and edit regions",
+        "image": "layered-assembly.png",
+        "caption": "Layered assembly places a separate PNG or one cell of a packed sheet in source pixels, and the store derives the displayed size, pivot offset and rotation.",
+        "steps": [
+          "Press **Layered assembly** in the toolbar, then choose the **Slot** and an existing **Artwork**, or **New attachment** with an **Attachment name**.",
+          "Choose the **PNG asset**, then type **Source width px** and **Source height px**, the **Pivot X px** and **Pivot Y px**, a **Quarter turn** and **Rig units per pixel**. **Visible cell** off samples the whole source; on adds **Cell X px**, **Cell Y px**, **Cell width px** and **Cell height px** for one page cell.",
+          "Read the derived line, then press **Place artwork** or **Update placement**, which is one revision.",
+          "To move only an attachment's registration, edit **Offset X**, **Offset Y** and **Rotation °** and press **Update pivot**. **Move to another slot** keeps the id, name, pivot, region, size and every clip track."
+        ],
+        "paragraphs": [
+          "**Draw order** moves a slot earlier or later, one revision and one undo step per move, and nothing in the panel rewrites clip keys.",
+          "The viewer authors regions too. Tick **Edit regions**, then **Draw region** to drag a rectangle on the page or **Adjust region** to drag its handles or type whole pixels, and press **Apply**. **Crop region** trims the sampled pixels without moving the artwork on the stage, and **Rename asset** changes the id in the textures map and in every attachment.",
+          "**Import metadata** opens a packed `.atlas.json` file. The table previews each row as **create**, **update**, **invalid** or **unplaced**, and the button names the count, for example **Import 12 regions**. The whole preview is one revision and undo removes it, while a member this build does not model stays in the file untouched.",
+          "**Suggest regions** segments the page's own alpha. A proposal carries **Confidence** and **Ambiguity** codes, and **Editable bounds**, **Split**, **Merge** and **Reject** are explicit corrections. **Apply 3 regions** attaches the kept proposals; **Save as declarations** stages them in the project record as unplaced rows and attaches nothing, and the next project save writes `<document>.atlas.json` beside the document.",
+          "**Lock attachment** and **Lock texture** refuse image-side edits until they are unlocked, and a locked texture also names the asset or alias that holds the lock. The refusal leaves the document, the revision and both history stacks as they were."
+        ]
+      },
+      {
+        "title": "Skeleton and weight controls",
+        "paragraphs": [
+          "Placement is not rigging: a part follows the joint its slot names. In **Setup**, **Place on stage** adds a child joint at the clicked point and **Place joint** accepts typed **World X** and **World Y**. The point is measured in the parent frame, so the bone ends where the click landed under a mirrored, rotated or sheared parent. **Mirror**, **Bind rest pose**, **Keep children in place**, **Bind part** and **Apply pivot** each apply as one revision, and **Unlock joint** restores editing after a lock.",
+          "Press **Mesh weights** in the inspector to turn an image part into geometry. **Make rigid contour mesh** traces the bound artwork's alpha into a contour mesh with full weight on one bone. **Make deformable mesh** followed by **Auto weights** spreads the ancestor chain from the slot bone to the selected joint over every vertex with a normalized weighting.",
+          "Click a vertex to inspect every influencing bone, type a share between 0 and 1, and press **Free** or **Locked** to pin or release a cell. **Normalize** renormalizes around the locks, and **Paint weights** paints with **Add** or **Reduce** without moving a locked cell. Every conversion, weighting, numeric edit, lock toggle and paint stroke is one document command, so **Undo** and **Redo** step through them in order.",
+          "A locked layer refuses every weight command, and a sampled pose that bends the mesh blocks geometry editing until the bones return to rest."
+        ]
+      },
+      {
+        "title": "The same work from the standalone server",
+        "paragraphs": [
+          "With `AVENGINE_ANIMATOR_MCP_PROJECT_ROOT` set to the project folder the stdio server answers the same questions without a browser. **animator_psd** `{ operation: \"preview\", path }` decodes a PSD and reports the layers, the document it would commit and the gaps; `apply` writes the layer PNGs and commits exactly one `replace_document` at `base_revision`, which needs `replace: true` when the loaded document already carries authored content.",
+          "**animator_assets** `list` reports every declared asset with its path, byte size and the attachments that name it. `bind`, `replace`, `unbind` and `convert` change the file side together with the document side, and `convert` turns one image attachment into a textured mesh from the alpha of its PNG.",
+          "**animator_select** kind `attachment` pages the placement data the viewer shows: slot, skin, type, asset, region, size, pivot and quad. Naming one mesh with `vertices` returns a mesh weight page instead. **animator_patch** `create` or `update` kind `attachment` writes `region`, `pivot`, `size`, `name` or `slot`, `set_slot_order` writes draw order, and `set_image_attachment_placement` writes one region with trims, turns and a pivot.",
+          "**animator_atlas** reads the same records. `pages` summarizes a sheet with its measured header, `regions` pages the compact rows, `links` joins the records with the loaded skins in both directions, and `preview` returns labelled cells. `apply` authors one record and, when `placements` name attachments, writes them through the shared command layer at `base_revision`. `changes` takes `create`, `crop`, `rename`, `adjust` and `import`, `lock` and `unlock` guard attachment ids in the same batch, and `preview: true` proves the batch without writing either side.",
+          "Locks and history are the store's own: `set_locked_assets`, `set_locked_attachments`, `set_locked_bones` and the mesh weight locks refuse a write with the message the panel shows, and `animator_undo` and `animator_redo` move one revision at a time."
+        ]
+      },
+      {
+        "title": "Hand a project between editor and agent",
+        "steps": [
+          "In the editor choose **Project → Save Project**, **Save Project As…** or **Export Package ZIP**. The folder or package holds `animator.ron` at its root, every texture beside it, `license.txt` when the project has one, and every `*.atlas.json` record byte for byte.",
+          "Point `AVENGINE_ANIMATOR_MCP_PROJECT_ROOT` at that folder and open the document with **animator_project** `{ operation: \"open\", path: \"animator.ron\" }`; the format comes from the content.",
+          "Work through the tools above, then write the result back with **animator_project** `{ operation: \"save\", base_revision }`. The save is one atomic replacement and adds no revision and no undo step.",
+          "Reopen the folder with **Project → Open Project folder** or the ZIP with **Open Package**. Records the project carries appear under **Saved atlas records** until you open one yourself."
+        ],
+        "paragraphs": [
+          "Only the `*.atlas.json` suffix is claimed as a record and other files travel untouched. A record the project was opened with keeps its exact bytes, so members and declarations this editor does not model survive the handoff.",
+          "A save refuses to overwrite a file another writer changed: the server answers `external_edit` for the document and `atlas_changed` for a record, and the editor keeps the newer bytes on disk. A stale `base_revision` writes nothing and reports the expected and actual revision.",
+          "A loose **Save RON** or **Save JSON** download carries only the document, so it keeps neither images nor atlas records. Use a folder or a ZIP whenever artwork has to travel."
+        ]
+      },
+      {
+        "title": "Exercise",
+        "steps": [
+          "Import a layered PSD and count the slots and attachments in **Setup**.",
+          "Open **Inspect texture atlas…** on a project with a packed sheet and use **Links** to find one rectangle that two attachments share.",
+          "Place one cell of that sheet on a new attachment in **Layered assembly**, then change **Offset X**, press **Update pivot** and confirm the stage does not move.",
+          "Convert that part into a deformable mesh over two bones and lock one vertex.",
+          "Save the project folder, open it from the standalone server and read the same region back with **animator_select**."
+        ]
+      }
+    ]
+  },
+  {
     "id": "skins-and-variants",
     "title": "Skins and attachment variants",
     "summary": "Alternate artwork per skin, choosing the default attachment, duplicating a skin, and previewing a variant without touching the stage.",
