@@ -445,7 +445,7 @@ export function LandmarkProposalsPanel(props: LandmarkProposalsPanelProps) {
                         </span>
                       )}
                       <div className="landmarkProposalsControls">
-                        <label>
+                        <label className="landmarkProposalsChoice">
                           {text.landmark}
                           <select
                             aria-label={`${text.landmark} ${row.slot}`}

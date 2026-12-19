@@ -1,12 +1,17 @@
 // Real Chromium check for the Setup landmark-suggestions panel: suggestions stay
 // opt-in and read-only until a person accepts a row, ambiguous and missing
 // layers stay visible, geometry is a separate opt-in, the manual landmark pin is
-// one annotation revision, the joint anchor override is one attachment revision,
+// both survive save and reopen, every control follows the interface language, and
+// the Rust stage keeps presenting Orbit while the panel is open. Every number
+// this check reports is text: a blank stage or a renderer failure fails the run
+// instead of leaving a picture for a person to inspect.
 // both survive save and reopen, and every control follows the interface language.
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { preview } from "vite";
+
+import { captureMetrics, decodePng } from "./png-metrics.mjs";
 
 const { chromium } = createRequire(import.meta.url)("playwright");
 const dir = process.argv[2];
@@ -24,10 +29,48 @@ try {
   page.setDefaultTimeout(8000);
   const errors = [];
   page.on("pageerror", (error) => errors.push(String(error)));
+  // A renderer failure is a console error or an uncaught exception, and the
+  // stage status keeps its own receipt for a fallback or a lost device.
+  page.on("console", (message) => {
+    if (message.type() === "error") errors.push(message.text());
+  });
   const button = (name) => page.getByRole("button", { name, exact: true });
   const click = (name) => button(name).click();
   const capture = (label) =>
     page.screenshot({ path: `${dir}/1280x1024-${label}.png` });
+  // The Rust stage is the only renderer, so a fallback, a device loss or a blank
+  // frame fails the run instead of being recorded as a picture.
+  const stageCanvas = () => page.locator(".viewport canvas").first();
+  const assertStage = async (label) => {
+    const status = page.locator("[data-renderer-status]");
+    await page.waitForFunction(() => {
+      const line = document.querySelector("[data-renderer-status]");
+      return line && ["webgpu", "recovered"].includes(line.dataset.rendererStatus);
+    }, undefined, { timeout: 30000 });
+    const kind = await status.getAttribute("data-renderer-status");
+    assert.ok(
+      ["webgpu", "recovered"].includes(kind),
+      `${label}: the stage fell back instead of presenting: ${await status.innerText()}`,
+    );
+    assert.equal(
+      await status.getAttribute("data-renderer-detail"),
+      null,
+      `${label}: the renderer reported a failure`,
+    );
+    let metrics;
+    for (let attempt = 0; attempt < 20; attempt += 1) {
+      await page.evaluate(() => new Promise((done) => requestAnimationFrame(done)));
+      metrics = captureMetrics(decodePng(await stageCanvas().screenshot()));
+      if (metrics.opaque > 0.9 && metrics.nonUniform > 0.02) break;
+      await page.waitForTimeout(100);
+    }
+    assert.ok(
+      metrics.opaque > 0.9 && metrics.nonUniform > 0.02,
+      `${label}: the Orbit stage stayed blank: ${JSON.stringify(metrics)}`,
+
+    );
+    return metrics;
+  };
   const save = async (label) => {
     const pending = page.waitForEvent("download");
     await click("Save JSON");
@@ -78,6 +121,10 @@ try {
 
   await page.goto(server.resolvedUrls.local[0]);
   await page.locator(".viewport").waitFor();
+  // The stage is the renderer receipt for the whole run: it must present Orbit
+  // and keep presenting it while the panel is used.
+  await assertStage("orbit stage");
+  await stageCanvas().screenshot({ path: `${dir}/1280x1024-stage.png` });
   const orbit = await save("orbit");
 
   // Two joints share a name and one layer carries it, so the engine reports a
@@ -102,6 +149,43 @@ try {
   assert.match(await row("slot.thigh.L").innerText(), /thigh\.R/);
   assert.match(await row("slot.thigh.R").innerText(), /No landmark/);
   assert.match(await row("slot.thigh.R").innerText(), /joint distance is off/);
+  // The heading and its count must stay above the geometry controls instead of
+  // overlapping them, and the joint selector shows a whole joint name.
+  const head = await page.evaluate(() => {
+    const element = document.querySelector(".landmarkProposals");
+    const box = (selector) => {
+      const rect = element.querySelector(selector).getBoundingClientRect();
+      return { top: rect.top, bottom: rect.bottom, left: rect.left, right: rect.right };
+    };
+    const select = element.querySelector(".landmarkProposalsControls select");
+    const style = getComputedStyle(select);
+    const context = document.createElement("canvas").getContext("2d");
+    context.font = `${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
+    const chosen = select.selectedOptions[0]?.textContent ?? "";
+    return {
+      title: box(".landmarkProposalsTitle"),
+      heading: box(".landmarkProposalsTitle h4"),
+      toggle: box(".landmarkProposalsToggle"),
+      radius: box(".landmarkProposalsHead label:not(.landmarkProposalsToggle)"),
+      counts: box(".landmarkProposalsCounts"),
+      sticky: getComputedStyle(element.querySelector(".landmarkProposalsTitle h4")).position,
+      select: {
+        width: select.getBoundingClientRect().width,
+        text: context.measureText(chosen).width + parseFloat(style.paddingLeft) * 2,
+      },
+    };
+  });
+  assert.equal(head.sticky, "static", "the panel heading does not pin over its controls");
+  assert.ok(head.heading.bottom <= head.toggle.top, "the heading clears the distance checkbox");
+  assert.ok(head.counts.top >= head.radius.bottom, "the counts clear the radius field");
+  assert.ok(
+    head.select.text <= head.select.width,
+    `the joint selector clips its own name: ${head.select.text} > ${head.select.width}`
+  );
+  // The stage presents Orbit in English too, and its screenshot records the
+  // panel state that the metrics above describe.
+  await assertStage("stage with the panel open");
+  await capture("english-panel");
   await capture("suggestions");
 
   // Suggesting is read-only: the document, revision and history stay untouched.
@@ -118,6 +202,22 @@ try {
   await row("slot.thigh.L").getByRole("combobox").selectOption("thigh.L");
   await row("slot.thigh.L").getByRole("button", { name: "Accept landmark" }).click();
   await row("slot.thigh.L").filter({ hasText: "Accepted" }).waitFor();
+  // The accepted row sits far down the scrolling inspector, so bring it into the
+  // viewport before its capture and prove the person can see it.
+  await row("slot.thigh.L").scrollIntoViewIfNeeded();
+  const visible = await page.evaluate(() => {
+    const list = [...document.querySelectorAll(".landmarkProposalsList li")].find((entry) =>
+      entry.textContent.includes("Accepted"),
+    );
+    const rect = list.getBoundingClientRect();
+    return { top: rect.top, bottom: rect.bottom, height: window.innerHeight };
+  });
+  assert.ok(visible.top >= 0, `the accepted row is above the viewport: ${visible.top}`);
+  assert.ok(
+    visible.bottom <= visible.height,
+    `the accepted row is below the viewport: ${visible.bottom} > ${visible.height}`
+  );
+  await capture("accepted");
   const accepted = await save("accepted");
   assert.deepEqual(slotAnnotation(accepted, "slot.thigh.L").roles, ["landmark:thigh.L"]);
   assert.deepEqual(slotAnnotation(accepted, "slot.thigh.L").tags ?? [], []);
@@ -245,7 +345,30 @@ try {
   assert.match(russianLocked, /замок/i);
   assert.match(russianLocked, /отклонённые привязки/i);
   assert.match(russianLocked, /снять ориентир/i);
-  assert.deepEqual(errors, []);
+  await assertStage("stage with the Russian panel open");
+  const russianHead = await page.evaluate(() => {
+    const element = document.querySelector(".landmarkProposals");
+    const heading = element.querySelector(".landmarkProposalsTitle h4").getBoundingClientRect();
+    const toggle = element.querySelector(".landmarkProposalsToggle").getBoundingClientRect();
+    const counts = element.querySelector(".landmarkProposalsCounts").getBoundingClientRect();
+    return {
+      bottom: heading.bottom,
+      top: toggle.top,
+      countsTop: counts.top,
+      countsBottom: counts.bottom,
+    };
+  });
+  assert.ok(
+    russianHead.bottom <= russianHead.top,
+    "the Russian heading clears the distance checkbox"
+  );
+  assert.ok(
+    russianHead.countsTop >= russianHead.bottom,
+    "the Russian counts clear the heading"
+  );
+  await panel().scrollIntoViewIfNeeded();
+  await capture("russian-panel");
+  assert.deepEqual(errors, [], "the panel and the renderer logged no error");
 } finally {
   await browser?.close();
   await server.close();
