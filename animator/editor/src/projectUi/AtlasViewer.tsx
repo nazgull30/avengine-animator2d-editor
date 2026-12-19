@@ -68,6 +68,7 @@ import {
 } from "./atlasAuthoring";
 import {
   lockedAssetFor,
+  readLockedAssets,
   textureByteRefusal,
   toggleTextureLock,
   type TextureLockDocument,
@@ -1792,6 +1793,7 @@ export function AtlasViewer({
                   newSlot={newSlot || slots[0]?.id || ""}
                   newSize={newSize}
                   lockedAttachments={lockedAttachments}
+                  lockedAssets={readLockedAssets(lockDocument)}
                   slotAttachments={slotAttachments}
                   onEditing={(value) => {
                     setEditing(value);

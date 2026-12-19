@@ -94,14 +94,15 @@ export type AuthoringIssue = {
 };
 
 /** What one region row of an import does to the document. */
-export type ImportRowStatus = "create" | "update" | "invalid";
+export type ImportRowStatus = "create" | "update" | "unplaced" | "invalid";
 
 export type ImportRow = {
   readonly index: number;
   readonly asset: string;
   readonly path: string | null;
-  /** The packed cell; the part of the sheet this asset occupies. */
-  readonly cell: Rect;
+  /** The packed cell; the part of the sheet this asset occupies, or null
+   * for an explicit unplaced declaration that names no cell. */
+  readonly cell: Rect | null;
   /** The opaque part of the cell when the record trims, else null. */
   readonly trim: Rect | null;
   /** Quarter turns the record applies while packing, in degrees. */
@@ -116,6 +117,8 @@ export type ImportRow = {
 export type ImportPlan = {
   readonly rows: readonly ImportRow[];
   readonly placements: readonly AtlasPlacement[];
+  /** Declarations the record names without a placement or a cell. */
+  readonly unplaced: number;
   /** True when every row is valid, so the import may be applied. */
   readonly ready: boolean;
 };
@@ -136,6 +139,8 @@ export type ImportTarget = {
   readonly attachments: readonly ExistingAttachment[];
   /** Attachment ids the document protects; an update to one is refused. */
   readonly locked?: readonly string[];
+  /** Texture asset ids the document protects; placing any is refused. */
+  readonly lockedAssets?: readonly string[];
 };
 
 function isInteger(value: unknown): value is number {
@@ -531,6 +536,37 @@ export function parseAtlasMetadata(text: string): {
         message: `${label}: path must be a non-empty string or absent`,
       });
   });
+  // Explicit unplaced declarations are only reported, never placed: a
+  // `assets[]` entry with no region names no cell, so inventing an attachment
+  // would bind a dummy rectangle the record never declared.
+  if (parsed.assets !== undefined) {
+    if (!Array.isArray(parsed.assets))
+      issues.push({
+        code: "invalid_record",
+        region: null,
+        asset: null,
+        message: "assets must be an array when present",
+      });
+    else
+      parsed.assets.forEach((entry, index) => {
+        if (!isRecord(entry) || typeof entry.asset !== "string") {
+          issues.push({
+            code: "invalid_record",
+            region: null,
+            asset: null,
+            message: `assets[${index}]: asset must be an identifier string`,
+          });
+          return;
+        }
+        if (!isIdentifier(entry.asset))
+          issues.push({
+            code: "invalid_record",
+            region: null,
+            asset: entry.asset,
+            message: `assets[${index}] (${entry.asset}): asset must match the document asset id grammar`,
+          });
+      });
+  }
   const metadata = parsed as unknown as AtlasMetadata;
   return { metadata, issues };
 }
@@ -553,12 +589,15 @@ export function trimOf(record: AtlasRegionRecord): Rect | null {
 }
 
 /**
- * Plan one import: which attachments it creates, which it updates in place and
- * which regions the store would refuse.
+ * Plan one import: which attachments it creates, which it updates in place,
+ * which regions the store would refuse and which declarations are unplaced.
  *
  * A placement is planned only for a valid region, because one invalid region
- * makes the whole atomic command fail. Rows always list every region, so an
- * invalid entry is visible in the preview instead of silently dropped.
+ * makes the whole atomic command fail. Rows list every region and every
+ * explicit `assets[]` declaration that names no region, so an invalid or
+ * unplaced entry is visible in the preview instead of silently dropped. An
+ * unplaced declaration never becomes an attachment: it names no cell, so a
+ * dummy rectangle would bind artwork the record never described.
  */
 export function importPlan(
   metadata: AtlasMetadata,
@@ -578,8 +617,10 @@ export function importPlan(
       if (!existing.has(attachment.asset)) existing.set(attachment.asset, attachment);
 
   const locked = new Set(target.locked ?? []);
+  const lockedAssets = new Set(target.lockedAssets ?? []);
   const rows: ImportRow[] = [];
   const placements: AtlasPlacement[] = [];
+  const declared = new Set(metadata.regions.map((record) => record.asset));
   const used = new Set(target.attachments.map((attachment) => attachment.id));
   for (const [index, record] of metadata.regions.entries()) {
     const cell = cellOf(record);
@@ -588,9 +629,13 @@ export function importPlan(
       refused.get(record.asset) ??
       (!isIdentifier(record.asset)
         ? "asset must match the document asset id grammar"
-        : known && locked.has(known.id)
-          ? `${known.id} is locked against authoring, so this region cannot be updated`
-          : null);
+        : known && lockedAssets.has(record.asset)
+          ? `texture ${record.asset} is locked, so its regions stay untouched`
+          : lockedAssets.has(record.asset)
+            ? `texture ${record.asset} is locked, so no attachment can sample it`
+            : known && locked.has(known.id)
+              ? `${known.id} is locked against authoring, so this region cannot be updated`
+              : null);
     let attachment = known?.id ?? "";
     if (!attachment) {
       const base = `${target.slot}.${record.asset}`;
@@ -629,9 +674,33 @@ export function importPlan(
       asset: record.asset,
     });
   }
+  // An `assets[]` entry without a region is an explicit unplaced declaration:
+  // the record names the asset but packs no cell for it, so it is reported and
+  // carried in the record while the document gains no attachment.
+  const seen = new Set(rows.map((row) => row.asset));
+  let unplaced = 0;
+  for (const [position, asset] of (metadata.assets ?? []).entries()) {
+    const id = typeof asset?.asset === "string" ? asset.asset : null;
+    if (!id || declared.has(id) || seen.has(id)) continue;
+    seen.add(id);
+    unplaced += 1;
+    rows.push({
+      index: metadata.regions.length + position,
+      asset: id,
+      path: typeof asset.path === "string" ? asset.path : null,
+      cell: null,
+      trim: null,
+      rotated: 0,
+      attachment: "",
+      name: id,
+      status: "unplaced",
+      reason: null,
+    });
+  }
   return {
     rows,
     placements,
+    unplaced,
     ready: placements.length > 0 && rows.every((row) => row.status !== "invalid"),
   };
 }

@@ -22,6 +22,7 @@ import {
   downloadBlob,
   prepareWrite,
   projectLicense,
+  projectRecords,
   readImages,
   type Folder,
   type OpenPortable,
@@ -34,6 +35,7 @@ import {
   openProjectFileList,
   openProjectZip,
   writeProjectDirectory,
+  type ProjectWriteFile,
 } from "./portable/io";
 import {
   createBundledPackAssets,
@@ -64,6 +66,12 @@ export type Project = {
    * save and export writes them beside the document unchanged.
    */
   license?: Uint8Array;
+  /**
+   * Atlas record sidecars the project was opened with, byte for byte. A save
+   * rewrites the same bytes beside the document, so members this editor does
+   * not model, and declarations with no attachment, survive the handoff.
+   */
+  records?: readonly ProjectWriteFile[];
   /** One-off message the opened project wants shown above the workspace. */
   notice?: string;
 };
@@ -442,6 +450,9 @@ export function ProjectFiles({
       const license = portable
         ? await projectLicense(portable.source)
         : await exampleLicense(characterId);
+      const records = portable
+        ? await projectRecords(portable.source)
+        : undefined;
       await recovery.flush();
       // A remote replacement can remount us while the file is being read.
       if (!picker.current?.isConnected) return;
@@ -457,6 +468,7 @@ export function ProjectFiles({
         filename,
         characterId,
         license,
+        records,
         folder: portable?.folder,
         fresh: !source || !!draft || !!imported,
         initialClip,
@@ -499,7 +511,12 @@ export function ProjectFiles({
         await ensureWritePermission(target);
         check();
       }
-      const plan = await prepareWrite(session, registry, project.license);
+      const plan = await prepareWrite(
+        session,
+        registry,
+        project.license,
+        project.records,
+      );
       check();
       if (target) {
         await writeProjectDirectory(target, plan, {

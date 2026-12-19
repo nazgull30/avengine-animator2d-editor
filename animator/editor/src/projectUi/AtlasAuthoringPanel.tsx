@@ -168,6 +168,10 @@ const COPY = {
     en: "{create} new and {update} updated attachments in one revision.",
     ru: "{create} новых и {update} обновлённых вложений в одной ревизии.",
   },
+  unplacedNote: {
+    en: "{count} asset declaration(s) name no region: they stay in the record and no attachment is created for them.",
+    ru: "{count} объявлений ассетов не имеют области: они остаются в записи, а вложение не создаётся.",
+  },
   tableAsset: { en: "Asset", ru: "Ассет" },
   tableCell: { en: "Cell", ru: "Ячейка" },
   tableTrim: { en: "Trim", ru: "Обрезка" },
@@ -177,6 +181,7 @@ const COPY = {
   create: { en: "create", ru: "создать" },
   update: { en: "update", ru: "обновить" },
   invalid: { en: "invalid", ru: "неверно" },
+  unplaced: { en: "unplaced", ru: "не размещено" },
   problems: { en: "Problems", ru: "Проблемы" },
   clear: { en: "Clear file", ru: "Убрать файл" },
   selected: { en: "Selected region", ru: "Выбранная область" },
@@ -273,6 +278,8 @@ export type AtlasAuthoringPanelProps = {
   readonly newSize: Vec2;
   /** Attachment ids the document locks against authoring. */
   readonly lockedAttachments: readonly string[];
+  /** Texture asset ids the document locks as a whole. */
+  readonly lockedAssets?: readonly string[];
   /** Attachments already in one slot of the target skin, for import matching. */
   slotAttachments(slot: string): readonly ExistingAttachment[];
   onEditing(value: boolean): void;
@@ -351,6 +358,7 @@ export function AtlasAuthoringPanel(props: AtlasAuthoringPanelProps) {
         slot: target.slot,
         attachments: props.slotAttachments(target.slot),
         locked: props.lockedAttachments,
+        lockedAssets: props.lockedAssets,
       },
       parsed.issues,
     );
@@ -871,6 +879,11 @@ export function AtlasAuthoringPanel(props: AtlasAuthoringPanelProps) {
                 {invalidRows.some((row) => /locked/.test(row.reason ?? "")) && (
                   <p className="atlasAuthoringNote" role="status">
                     {text.lockedRows}
+                  </p>
+                )}
+                {plan.unplaced > 0 && (
+                  <p className="atlasAuthoringNote" role="status">
+                    {fill(text.unplacedNote, { count: plan.unplaced })}
                   </p>
                 )}
                 <div className="atlasAuthoringButtons">
