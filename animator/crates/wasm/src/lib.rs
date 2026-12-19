@@ -42,6 +42,7 @@ use avengine_animator_schema::{
 use serde::{Deserialize, Serialize};
 use wasm_bindgen::prelude::*;
 
+pub mod rig_landmarks;
 mod rig_roles;
 
 /// Maximum integer exactly representable by a JS `number`.
