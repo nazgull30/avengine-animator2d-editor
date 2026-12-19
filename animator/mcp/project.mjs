@@ -339,6 +339,64 @@ function sha256(bytes) {
 }
 
 /**
+ * Write one project file atomically from exact bytes.
+ *
+ * The same temporary-sibling, flush and rename step as {@link writeAtomically},
+ * for a payload that is not text: the atlas preview sheet is a PNG, and a
+ * preview written beside a project must never replace project bytes in place.
+ *
+ * @param {string} target Canonical target path.
+ * @param {Buffer} bytes Exact file bytes.
+ * @param {import('node:fs').Stats|null} existing Current stat, or null when the
+ *   target does not exist yet.
+ * @returns {Promise<{bytes: number, sha256: string}>} Written size and digest.
+ */
+export async function writeBytesAtomically(target, bytes, existing) {
+  const directory = dirname(target);
+  const name = basename(target);
+  const temporary = join(
+    directory,
+    `.${name}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`,
+  );
+  const mode = existing === null ? 0o644 : existing.mode & 0o777;
+  let handle = null;
+  try {
+    handle = await openFile(temporary, "wx", mode);
+    await handle.writeFile(bytes);
+    await handle.sync();
+    if (existing !== null) await handle.chmod(mode);
+    await handle.close();
+    handle = null;
+    await rename(temporary, target);
+  } catch (error) {
+    if (handle !== null) {
+      try {
+        await handle.close();
+      } catch {
+        // The write already failed; the original error is the useful one.
+      }
+    }
+    try {
+      await unlink(temporary);
+    } catch {
+      // A temporary file that never got created or already went away is fine.
+    }
+    throw new ProjectError("write_failed", `could not write the project file: ${error.message}`, {
+      path: "path",
+    });
+  }
+  try {
+    const directoryHandle = await openFile(directory, "r");
+    await directoryHandle.sync();
+    await directoryHandle.close();
+  } catch {
+    // Not supported here; the rename above is still the atomic step.
+  }
+  return { bytes: bytes.length, sha256: sha256(bytes) };
+}
+
+
+/**
  * Write one project file atomically.
  *
  * A temporary sibling is written, flushed and then renamed over the target, so
