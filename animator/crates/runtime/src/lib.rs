@@ -193,11 +193,13 @@ pub use playback::{
     EventBatch, MAX_PLAYBACK_EVENTS, PlaybackError, PlaybackEvent, advance_events, start_events,
 };
 pub use procedural::{
-    AnticipationRequest, BindingRole, BreathingRequest, CubicEasing, FollowThroughRequest,
-    MAX_DURATION_S, MAX_FOLLOW_THROUGH_CYCLES, MAX_ROTATION_AMPLITUDE_RAD,
-    MAX_SQUASH_STRETCH_AMPLITUDE, MAX_TRANSLATION_AMPLITUDE_UNITS, MIN_DURATION_S,
-    MIN_FOLLOW_THROUGH_CYCLES, MIN_MOTION_ARC_WAYPOINTS, MotionArcRequest, MotionArcWaypoint,
-    ProceduralError, SquashStretchRequest, WalkCycleBindings, WalkCyclePhases, WalkCycleRequest,
+    AnticipationRequest, BindingRole, BreathingRequest, CubicEasing,
+    DEFAULT_ARM_PHASE_OFFSET_CYCLES, DEFAULT_LEG_PHASE_OFFSET_CYCLES,
+    DEFAULT_TORSO_PHASE_OFFSET_CYCLES, FollowThroughRequest, MAX_DURATION_S,
+    MAX_FOLLOW_THROUGH_CYCLES, MAX_ROTATION_AMPLITUDE_RAD, MAX_SQUASH_STRETCH_AMPLITUDE,
+    MAX_TRANSLATION_AMPLITUDE_UNITS, MIN_DURATION_S, MIN_FOLLOW_THROUGH_CYCLES,
+    MIN_MOTION_ARC_WAYPOINTS, MotionArcRequest, MotionArcWaypoint, ProceduralError,
+    SquashStretchRequest, WalkCycleBindings, WalkCyclePhases, WalkCycleRequest,
     generate_anticipation_clip, generate_breathing_clip, generate_follow_through_clip,
     generate_motion_arc_clip, generate_squash_stretch_clip, generate_walk_cycle_clip,
 };

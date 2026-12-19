@@ -362,7 +362,7 @@ export function GenerateDialog({
               )}
               {joint("torso", walk ? "Torso (optional)" : "Torso", walk)}
               {walk
-                ? numeric("bobPhase", "Bob phase (%)", 0, !bob)
+                ? numeric("bobPhase", "Bob phase (%)", 25, !bob)
                 : numeric("rotation", "Torso tilt (°)", 2)}
               {numeric("x", "X lift (rig units)", 0, walk && !bob)}
               {numeric("y", "Y lift (rig units)", lift, walk && !bob)}

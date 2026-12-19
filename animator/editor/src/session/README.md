@@ -169,6 +169,11 @@ const json = session.exportJson();
 session.dispose(); // frees the Rust handle; safe to call twice
 ```
 
+`generateWalkCycle` keeps the generator defaults when `phases` or any field in
+it is omitted: `0.5` leg, `0.5` arm and `0.25` torso offsets, so an ordinary
+paired walk alternates its legs and counter-swings its arms without a special
+argument. Explicit offsets, including `0`, are sent verbatim.
+
 Methods: `loadJson`, `loadRon`, `load`, `snapshot`, `sample`, `startEvents`,
 `advanceEvents`, `diagnoseMotion`, `mix`, `crossfade`, `retarget`,
 `generateBreathing`, `generateWalkCycle`, `apply`,
