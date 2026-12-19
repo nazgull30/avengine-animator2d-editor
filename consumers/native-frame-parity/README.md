@@ -195,7 +195,7 @@ and the cold frame. Nothing under `runs/` is committed.
   texture bytes, so the video exporter refuses the frame. The textured
   `examples/fabric` mesh covers that path instead.
 - `shear` carries a weighted mesh with no texture bytes on purpose: both hosts
-  draw the shared white fallback, so its colour record proves the fallback
+  draw the shared placeholder silhouette, so its colour record proves the fallback
   matches while the coverage, bbox and grid prove the skewed geometry.
 - The editor's reference shape artwork is a placeholder palette with rounded
   corners, so shape-only cases compare geometry only and their bound is wider

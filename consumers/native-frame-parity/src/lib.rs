@@ -21,7 +21,8 @@ use std::sync::Mutex;
 use avengine_animator_render::{
     BatchKey, BatchTexture, DrawKind, GpuAtlas, HostBatches, MESH_VERTEX_ATTRIBUTES,
     MESH_VERTEX_BYTES, MESH_WGSL, MeshUniforms, PreparedFrame, QuadInstance, RenderResources,
-    SPRITE_WGSL, SpriteUniforms, TargetFormat, TextureColorSpace, TextureImage, blend_state,
+    SPRITE_WGSL, SpriteUniforms, TargetFormat, TextureColorSpace, TextureImage,
+    batch_texture_inputs, blend_state, placeholder_texel,
 };
 use avengine_animator_schema::{AnimDocument, AssetId, BlendMode};
 use serde_json::{Value, json};
@@ -771,7 +772,7 @@ impl Pipelines {
             )
         });
         let white = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("animator parity white texel"),
+            label: Some("animator parity placeholder texel"),
             size: wgpu::Extent3d {
                 width: 1,
                 height: 1,
@@ -791,7 +792,7 @@ impl Pipelines {
                 origin: wgpu::Origin3d::ZERO,
                 aspect: wgpu::TextureAspect::All,
             },
-            &[255, 255, 255, 255],
+            &placeholder_texel(wgpu::TextureFormat::Rgba8Unorm),
             wgpu::TexelCopyBufferLayout {
                 offset: 0,
                 bytes_per_row: Some(4),
@@ -887,24 +888,37 @@ impl HostBatches for BatchHost<'_> {
             .lock()
             .expect("draw log")
             .push((key.clone(), kind));
-        let (view, texture_px) = match &key.texture {
+        let (view, inputs) = match &key.texture {
             Some(asset) => match self.resources.batch_texture(asset) {
-                BatchTexture::Resident(texture) => (texture.view(), texture.size()),
-                BatchTexture::Missing(_) => (self.white, [1, 1]),
+                BatchTexture::Resident(texture) => (
+                    texture.view(),
+                    batch_texture_inputs(key.region, Some(texture.size())),
+                ),
+                BatchTexture::Missing(_) => {
+                    (self.white, batch_texture_inputs(key.region, None))
+                }
             },
-            None => (self.white, [1, 1]),
+            None => (self.white, batch_texture_inputs(key.region, None)),
         };
         let uniforms = match kind {
-            DrawKind::InstancedQuads => SpriteUniforms::new(self.target_px, key.region, texture_px)
-                .expect("valid sprite uniform")
-                .to_le_bytes()
-                .to_vec(),
-            DrawKind::Triangles => {
-                MeshUniforms::new(self.target_px, key.region, texture_px, tint, dark)
-                    .expect("valid mesh uniform")
-                    .to_le_bytes()
-                    .to_vec()
-            }
+            DrawKind::InstancedQuads => SpriteUniforms::new(
+                self.target_px,
+                inputs.region,
+                inputs.texture_px,
+            )
+            .expect("valid sprite uniform")
+            .to_le_bytes()
+            .to_vec(),
+            DrawKind::Triangles => MeshUniforms::new(
+                self.target_px,
+                inputs.region,
+                inputs.texture_px,
+                tint,
+                dark,
+            )
+            .expect("valid mesh uniform")
+            .to_le_bytes()
+            .to_vec(),
         };
         let pipeline = match kind {
             DrawKind::InstancedQuads => &self.pipelines.sprite[blend_index(key.blend)],

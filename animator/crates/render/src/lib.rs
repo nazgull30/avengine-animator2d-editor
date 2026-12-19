@@ -126,11 +126,54 @@ mod wgpu_adapter;
 #[cfg(feature = "wgpu")]
 pub use wgpu_adapter::{
     DeviceError, DrawKind, FramePlan, HostBatches, PlannedDraw, PrepareError, PreparedFrame,
-    TargetError, TargetFormat, UNIT_QUAD_INDICES, UNIT_QUAD_VERTICES,
+    TargetError, TargetFormat, UNIT_QUAD_INDICES, UNIT_QUAD_VERTICES, placeholder_texel,
 };
 
 /// Number of segments a circle attachment is tessellated into.
 pub const CIRCLE_SEGMENTS: usize = 64;
+
+/// Straight RGBA8 texel a host binds when a draw has no resident texture.
+///
+/// The editor's silhouette palette has always drawn untextured shapes and
+/// artwork whose named asset never loaded in this blue (`#89b6ff`), so the live
+/// stage, an export and the Skin preview show the same placeholder. Each draw's
+/// own tint still multiplies over it.
+pub const PLACEHOLDER_RGBA8: [u8; 4] = [137, 182, 255, 255];
+
+/// Source-pixel region and atlas size for one batch whose texture may be
+/// absent from the host.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BatchTextureInputs {
+    /// Source-pixel region the batch samples; `None` over the placeholder.
+    pub region: Option<[u16; 4]>,
+    /// Atlas size the region is measured against.
+    pub texture_px: [u32; 2],
+}
+
+/// Resolve one batch's region and atlas size, widening an absent texture.
+///
+/// `resident` is the atlas size when the host holds the sampled texture, and
+/// `None` when it must bind its own single-texel placeholder. A document region
+/// cannot be sampled from one texel, so the placeholder widens it to the whole
+/// texture; the placeholder colour then carries the draw. This is also what
+/// keeps a missing mesh texture from trapping the frame on an out-of-texture
+/// region.
+#[must_use]
+pub const fn batch_texture_inputs(
+    region: Option<[u16; 4]>,
+    resident: Option<[u32; 2]>,
+) -> BatchTextureInputs {
+    match resident {
+        Some(texture_px) => BatchTextureInputs {
+            region,
+            texture_px,
+        },
+        None => BatchTextureInputs {
+            region: None,
+            texture_px: [1, 1],
+        },
+    }
+}
 
 /// Document-space to presentation-pixel conversion for one frame.
 ///
@@ -1281,4 +1324,58 @@ fn point_in_triangle(point: Vec2, a: Vec2, b: Vec2, c: Vec2) -> bool {
     let second = cross(b, c, point);
     let third = cross(c, a, point);
     first >= 0.0 && second >= 0.0 && third >= 0.0
+}
+
+#[cfg(test)]
+mod placeholder_tests {
+    use super::{BatchTextureInputs, PLACEHOLDER_RGBA8, batch_texture_inputs};
+
+    #[test]
+    fn a_resident_texture_keeps_its_region() {
+        assert_eq!(
+            batch_texture_inputs(Some([4, 8, 16, 16]), Some([64, 64])),
+            BatchTextureInputs {
+                region: Some([4, 8, 16, 16]),
+                texture_px: [64, 64],
+            }
+        );
+    }
+
+    #[test]
+    fn a_placeholder_widens_the_region_to_its_own_texel() {
+        // The mesh fixture names a 16x16 region but the host holds no image:
+        // keeping that region over the single placeholder texel would fail
+        // uniform validation and trap the frame, so the placeholder drops it.
+        assert_eq!(
+            batch_texture_inputs(Some([0, 0, 16, 16]), None),
+            BatchTextureInputs {
+                region: None,
+                texture_px: [1, 1],
+            }
+        );
+    }
+
+    #[test]
+    fn the_placeholder_is_the_editor_silhouette_blue() {
+        assert_eq!(PLACEHOLDER_RGBA8, [0x89, 0xb6, 0xff, 0xff]);
+    }
+}
+
+#[cfg(all(test, feature = "wgpu"))]
+mod placeholder_texel_tests {
+    use super::{PLACEHOLDER_RGBA8, placeholder_texel};
+    use wgpu::TextureFormat;
+
+    #[test]
+    fn an_rgba_target_keeps_the_channel_order() {
+        assert_eq!(placeholder_texel(TextureFormat::Rgba8Unorm), PLACEHOLDER_RGBA8);
+    }
+
+    #[test]
+    fn a_bgra_target_swaps_red_and_blue() {
+        assert_eq!(
+            placeholder_texel(TextureFormat::Bgra8Unorm),
+            [0xff, 0xb6, 0x89, 0xff]
+        );
+    }
 }

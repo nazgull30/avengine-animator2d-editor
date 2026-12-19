@@ -182,7 +182,7 @@ impl RenderResources {
     /// pack without that file, a decode that failed, an image edited away. The
     /// PixiJS stage draws such an attachment as an untextured silhouette rather
     /// than dropping the slot, so a host asks this instead of [`Self::require`]
-    /// and binds its own white texel for [`BatchTexture::Missing`]. Treating an
+    /// and binds its own placeholder texel for [`BatchTexture::Missing`]. Treating an
     /// absent upload as an error instead turned one missing file into a trapped
     /// frame and a silent fallback to PixiJS.
     #[must_use]
@@ -210,6 +210,6 @@ impl RenderResources {
 pub enum BatchTexture<'a> {
     /// The asset is resident: bind its upload.
     Resident(&'a GpuTexture),
-    /// The asset was never uploaded: bind the host's white texel, not an error.
+    /// The asset was never uploaded: bind the host's placeholder texel, not an error.
     Missing(&'a AssetId),
 }

@@ -31,8 +31,8 @@ UPDATE_REFERENCE_METRICS=1 node --test reference/projects.test.mjs
 | Simple chain | [`reference/chain`](chain/animator.ron) | 5 nodes, 1 chain, 1 skin | Three-link serial chain, cubic/stepped/linear keys, three named poses, one drawing event | No constraints or masks; root stays at the origin |
 | Complex rig | [`reference/marionette`](marionette/animator.ron) | 24 nodes, 9 chains, 1 skin | Two-bone IK on both arms and legs with poles, an edited mask, layers, two clips, three named poses, disabled transform constraint | Mesh deformation and modifier stacks are not exercised |
 | Shape-only fixture | [`reference/gate`](gate/animator.ron) | 5 nodes, 3 chains, 1 skin | Rect and circle attachments with no texture, a linear clip and a stepped clip driving the same joint | Straight-line artwork only; no mesh, mask or constraint |
-| Deforming mesh | [`reference/mesh`](mesh/animator.ron) | 3 nodes, 1 chain, 1 skin | Six-vertex, four-triangle mesh with three weight sets, linear clip and two named poses | The mesh has no texture bytes, so the stage draws the tinted fallback and the video exporter refuses it |
-| Sheared affine | [`reference/shear`](shear/animator.ron) | 3 nodes, 1 chain, 1 skin | Keyed X/Y shear on a torso, a child arm and a weighted mesh, with a skewed sprite rect | No texture bytes, so the parity frame compares white geometry only |
+| Deforming mesh | [`reference/mesh`](mesh/animator.ron) | 3 nodes, 1 chain, 1 skin | Six-vertex, four-triangle mesh with three weight sets, linear clip and two named poses | The mesh has no texture bytes, so the stage draws the placeholder silhouette and the video exporter refuses it |
+| Sheared affine | [`reference/shear`](shear/animator.ron) | 3 nodes, 1 chain, 1 skin | Keyed X/Y shear on a torso, a child arm and a weighted mesh, with a skewed sprite rect | No texture bytes, so the parity frame compares placeholder geometry only |
 | Textured mesh (example) | [`examples/fabric`](../examples/fabric/animator.ron) | 5 nodes, 1 chain, 1 skin | Weighted cloth bound to its generated pattern PNG, two clips, exported as PNG and WebM | Original generated texture only; no masks, constraints or modifiers |
 
 Together the six reference documents plus the `fabric` example cover a chain
@@ -126,8 +126,8 @@ image is stored in the report and no image is read by a person.
 `0`, `12` and `24` at 24 fps, the `0 s`, `0.5 s` and `1 s` turn poses that the
 browser/native parity case of the same name renders at the same timestamps. Its
 weighted mesh names an asset with no texture bytes, so the stage and both
-exporters draw the shared white fallback over the skewed rect and the child arm,
-and the three frames differ only through the keyed X/Y torso shear and the arm
+exporters draw the shared placeholder silhouette over the skewed rect and the
+child arm, and the three frames differ only through the keyed X/Y torso shear and
 rotation. The document authors no mesh or attachment keys, so the exported
 pixels prove the skinned result of the bone tracks rather than keyed vertices;
 the parity capture and the committed native baseline agree with these frames at
@@ -166,12 +166,11 @@ because a decoded WebM probe may present a neighbouring reel frame, the video
 path fits its own camera and passes through limited-range YUV. The stage
 capture is repeated after seeking away and back and must reproduce identically.
 
-Measured on the committed snapshot: the full run behind the other projects
-reproduced its 33 frames with zero drift on every metric, and its widest
-cross-product pair is `fabric#25` at 9.5% coverage and 17 colour levels, inside
-the documented bounds. A filtered run of `shear` reproduces its nine frames with
-zero drift on every metric, its worst cross-product pair is `png:shear#1` at
-0.35% coverage and two colour levels, and its WebM probe 13 presents the media
+Measured on the committed snapshot: a full run reproduces all 42 frames with
+zero drift on every metric, its widest cross-product coverage pair is
+`fabric#25` at 3.5%, and its widest mean-colour pair is `gate#1` at 29 levels,
+both inside the documented bounds. A filtered run of `shear` reproduces its nine
+frames with zero drift on every metric and its WebM probe 13 presents the media
 time `0.500 s` the parity capture uses.
 
 Regenerate the snapshot after an intended pose or renderer change:
@@ -201,10 +200,9 @@ Limitations of this pass:
   default alpha and background settings, and 24 fps. Changing any of them is a
   deliberate regeneration.
 - Timing, audio and codec metadata are out of scope; this pass judges pixels.
-- `reference/mesh` no longer presents a stage canvas in the current editor build,
-  so a run over every project stops before its first sample. `shear` and the
-  other projects re-verify through `REFERENCE_PIXELS_SAMPLES` until that fixture
-  draws again.
+- The stage capture waits for the pane layout to settle, then records the fit of
+  that settled canvas. A stage pane size change re-frames artwork and is a
+  deliberate regeneration even when the document and the clip are unchanged.
 
 ## Browser renderer baselines
 

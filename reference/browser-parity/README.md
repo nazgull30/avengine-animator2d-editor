@@ -101,11 +101,11 @@ Worst difference per case across its three frames, identical for both backends:
 
 The small coverage drift is anti-aliased and texture-sampling edges; the tint
 case stays inside one colour level because the multiplier reaches the GPU in
-both products. The mask and shear cases paint white placeholder shapes, so they compare
+both products. The mask and shear cases paint placeholder shapes, so they compare
 geometry only. The shear case matches its native coverage exactly on both
 backends, which is the expected result for one shared skewed-triangle path, and
 its declared neighbouring frame and pan control are still rejected. The orbit case samples the shipped portable parts at three
-distinct stepped poses and compares colour as well as geometry, so the white
+distinct stepped poses and compares colour as well as geometry, so the placeholder
 envelope fallback that predated the artwork would fail its colour bound.
 
 ## Limitations
