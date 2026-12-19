@@ -696,64 +696,27 @@ that a half blend keeps the same shear, that the chain-scale mode spans the
 next sample with shear in its scale offset, and that a mirrored local scale
 keeps its sign. The expectations mirror the runtime shear regression.
 
-Clip retargeting between rigs of different proportions has its own compatibility
-check against the same committed package. It builds fixtures from the two
-committed editable documents instead of authoring new animation, and it never
-edits `examples/`:
+Clip retargeting between rigs of different proportions is accepted through the
+standalone MCP server, not by calling the adapter directly:
 
 ```sh
-node animator/crates/wasm/tests/retarget_compatibility.mjs animator/crates/wasm/pkg
+node --test animator/mcp/tests/standalone-cross-rig.mjs
 ```
 
-`animator/editor/demo/orbit-motions.json` supplies the Orbit rig with its four
-editable clips and `examples/orbit/animator.ron` supplies the real enabled IK
-chain, so every fixture keeps its authored keys, ids and topology. The check
-prints one receipt line per group and exits non-zero on the first violated
-expectation:
+The check spawns `animator/mcp/server.mjs` over stdio and uses only advertised
+tools. It regenerates the parametric preset and walk intent on three
+proportions of the humanoid reference rig, saves one generated clip through
+`animator_motion_library` below a temporary project root, retargets it onto a
+1.4x rig, and measures contacts, the authored knee limit, translation scaling
+and the refusals for unknown and duplicate mappings and an unsupported target
+constraint stack. A measured `motion_repair` step is accepted and then undone,
+and representative `animator_native_preview` sheets are written under
+`runs/cross-rig-native/` with an index of clips, times, byte counts and
+SHA-256 values. No browser, bridge or direct WebAssembly import is used.
 
-- **Proportions and contacts.** A uniformly scaled rig (1.35x and 0.72x) with a
-  matching `translation_scale` transfers its two authored ankle support points
-  exactly where the source copy would put them, within `1e-9`; a rig scaled
-  1.25 x 0.9 cannot land them exactly, and a matched `translation_scale` drifts
-  least, which is the measured boundary of proportional compatibility.
-  `contact_windows_json` reports the inferred windows of the planted ankles, and
-  every unresolved window names its own reason.
-- **Limits.** An enabled `rotation_limit` on the left knee is refused with
-  `unsupported_constraint` naming the constraint and the target document. With
-  `target_stack: "live"` the sampler clamps the sampled knee into the authored
-  span and `rotation_limits_json` reports the entry as enforced; with
-  `target_stack: "suppress"` the transferred clip carries one zero-influence
-  key, the entry is reported as not enforced and the authored span comes back.
-  A preview leaves the revision and the exported bytes untouched, and an
-  influence track raises the reported minimum schema version from v1 to v2.
-- **Style controls.** `speed` rescales the whole clip (2x halves the duration
-  and reproduces the same pose at half the time), `amplitude` scales every
-  rest-relative delta (0.5 halves it to within `1e-12`, 0 leaves every channel
-  at rest), `mirror` negates both rest-relative deltas, and `included_nodes`
-  transfers only its joints while matching the full-body pose for them.
-- **Regenerated intent on three proportions.** The same `walk_cycle` request
-  (one leg and arm swing in radians, a torso bob in rig units, the same phases)
-  is generated on the 1.35x, 0.72x and 1.25 x 0.9 rigs with the bob and the
-  planted tolerance expressed in each rig's own units. Each clip is committed
-  by one `replace_document`, one undo restores the pre-apply document bytes,
-  the planted ankle floor and the torso bob scale with the rig, and the same
-  authored `rotation_limit` clamps the leg to `+/-0.2` rad on all three. A
-  rig-relative tolerance keeps the planted-window count equal, so the agreement
-  is in the motion intent and not in identical key coordinates.
-- **Variants on a transferred clip.** `preview_motion_variants_json` still
-  applies to the retargeted clip, its seeded offsets are non-zero, its support
-  drift stays finite and repeated requests are byte-identical.
-- **Unsupported mappings.** Nine refusals are exercised and each one carries a
-  structured `kind` plus a message naming the blocked item: the authored IK
-  chain, keyed source influence, an unmapped track node, an incompatible
-  hierarchy, an unmapped mask, a masked `included_nodes` subset, `speed` and
-  `amplitude` outside their ranges, and an empty subset. The chain case is also
-  shown accepted once a stack policy is supplied, so the refusal is a decision
-  the caller can make rather than a missing feature.
-
-Nothing in the check writes a file or edits the examples, and nothing needs a
-Rust toolchain: it measures the shipped package the editor uses. Its one
-generated clip is committed and undone inside the script's own store.
+The adapter's own `retarget_json` contract, including masks, included-node
+subsets, variants and the full refusal set, stays covered by the Rust tests in
+`animator/crates/wasm/tests/adapter.rs` and the runtime tests.
 
 ## Native and browser frame parity
 

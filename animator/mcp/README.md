@@ -3808,6 +3808,20 @@ rate, and an enabled target stack needs `target_stack` (`live` or `suppress`),
 exactly as in the bridged tool. Both cases report `retarget_error` with the
 runtime's own `kind` when the caller leaves them out.
 
+The end-to-end cross-rig acceptance is `tests/standalone-cross-rig.mjs`. It
+spawns the real stdio server with a temporary `AVENGINE_ANIMATOR_MCP_PROJECT_ROOT`,
+regenerates the parametric preset and walk intent on three proportions, saves a
+generated clip, retargets it with `animator_motion_library.apply`, checks
+contacts, the authored knee limit, translation scaling and the refusal cases,
+then runs one measured `motion_repair` and undoes it. Representative native
+sheets are written under `runs/cross-rig-native/` with an index of clips, times,
+byte counts and SHA-256 values for separate visual review. No browser, bridge or
+direct WebAssembly import is involved:
+
+```sh
+node --test animator/mcp/tests/standalone-cross-rig.mjs
+```
+
 Check discovery, the override and the live capability of one host without
 rendering a frame or reading a project:
 
@@ -4002,6 +4016,7 @@ node --test animator/mcp/tests/standalone.mjs         # standalone tool surface
 node --test animator/mcp/tests/standalone-validation.mjs # malformed requests and stale revisions over the JSON-RPC loop
 node --test animator/mcp/tests/standalone-checkpoint.mjs # checkpoint save, restore, compare, isolation over real WASM
 node --test animator/mcp/tests/standalone-motion-library.mjs # snapshots, collisions, partial transfer, shared-store serialisation and reopen
+node --test animator/mcp/tests/standalone-cross-rig.mjs      # regeneration, retarget, limits, repair and native sheets
 node --test animator/mcp/tests/standalone-variants.mjs # two-proposal sample comparison over real WASM
 node --test animator/mcp/tests/standalone-mesh-weights.mjs  # mesh weight commands over real WASM
 node --test animator/mcp/tests/standalone-mesh-correctives.mjs # corrective shapes over real WASM

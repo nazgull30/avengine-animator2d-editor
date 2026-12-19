@@ -96,6 +96,7 @@ export const MCP_FILES = [
   "native-preview.mjs",
   "native-preview-discovery.mjs",
   "motion-library.mjs",
+  "project.mjs",
   "parametric-motion.mjs",
   "storyboard.mjs",
   "storyboard-detail.mjs",
