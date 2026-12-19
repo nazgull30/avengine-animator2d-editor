@@ -271,6 +271,11 @@ RON:
   is `invalid_argument`. Only `draw_order` changes, so attachment records, skin
   entries, clip tracks and slot range masks keep their exact bytes; the masks
   index the document slot list, which this command never reorders.
+- `set_slot_bone { slot, bone }` — rebind one existing slot's drawn artwork
+  to another existing joint. Only the slot's `bone` changes, so its layer,
+  draw order, tint, default attachment, skins and clip tracks keep their exact
+  bytes. An unknown slot or bone is `unknown_id`; the shared bone lock guard
+  applies like any other write to a protected joint.
 - `set_attachment_pivot { slot, attachment, pivot }` — rewrite one
   attachment's `{ offset, rotation_rad }` pivot and nothing else: the region,
   displayed size, asset, name and every skeleton node stay byte-identical, so
@@ -1536,6 +1541,31 @@ Selection and locks:
 - Helper rejections (bad weights, impossible locks, malformed triangles,
   invalid strength or threshold) surface as `invalid_argument` with the helper's
   message; schema failures after the edit surface as `invalid_document`.
+
+## Auto-rig from landmarks
+
+`rig_from_landmarks::plan(document, request)` is the opt-in, read-only
+auto-rig preview. `request.anchors` are confirmed landmarks
+(`{ id, x, y, rotation_rad?, scale? }`) and `request.links` confirm the
+parent of each anchor; an anchor without a link is a skeleton root. The plan
+is deterministic and parent-first: each node carries its document-space
+`pivot`, `rest`/`local` transform, Euclidean `length`, a `create`, `update` or
+`preserve` action and whether it is selected. Slot bindings, optional schema
+constraints and every omission are reported without writing to the document.
+
+`RigPlan::commands()` turns the plan into ordinary `add_node`,
+`set_node_pose`, `set_slot_bone` and `add_constraint`/`update_constraint`
+commands. Apply them as one `batch`, so the edit is one revision, one undo
+step and one lock-guarded commit. A document that already carries an anchor
+id is a rerun: an unlocked node is updated in place and a locked node (the
+document's `locked_bones` or the request's `locked` list) is preserved and
+reported with reason `locked`, so manual corrections survive and no id is
+created twice. `selection` narrows the apply to those chain roots and their
+required ancestors; an omitted selection applies every chain, while an
+explicitly empty list is `invalid_argument` so it can never widen an apply.
+Constraints naming a missing landmark or an unselected joint are dropped and
+reported with reason `missing_landmark` or `unselected` instead of failing the
+run. `local` always equals `rest`, so a new rig starts at its rest pose.
 
 ## Checks
 
