@@ -447,7 +447,7 @@ fn load_images(
     for (asset, relative) in &document.textures {
         let path = safe_asset_path(root, relative)
             .map_err(|message| PreviewError::UnsafeAsset(format!("texture {asset}: {message}")))?;
-        let (width, height, rgba) = read_png(&path)?;
+        let (width, height, rgba) = read_texture(&path)?;
         let image =
             TextureImage::from_rgba8(asset.clone(), width, height, TextureColorSpace::Srgb, rgba)
                 .map_err(|error| PreviewError::Render(format!("texture {asset}: {error:?}")))?;
@@ -489,6 +489,31 @@ fn safe_asset_path(root: &Path, relative: &str) -> Result<PathBuf, String> {
     Ok(canonical)
 }
 
+fn read_texture(path: &Path) -> Result<(u32, u32, Vec<u8>), PreviewError> {
+    if path.extension().and_then(|extension| extension.to_str()) == Some("webp") {
+        read_webp(path)
+    } else {
+        read_png(path)
+    }
+}
+
+fn read_webp(path: &Path) -> Result<(u32, u32, Vec<u8>), PreviewError> {
+    let file = std::fs::File::open(path)
+        .map_err(|error| PreviewError::UnsafeAsset(format!("open {}: {error}", path.display())))?;
+    let mut bytes = Vec::new();
+    file.take(avengine_animator_image::MAX_WEBP_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| PreviewError::UnsafeAsset(format!("read {}: {error}", path.display())))?;
+    let image = avengine_animator_image::decode_webp(&bytes).map_err(|error| {
+        PreviewError::UnsafeAsset(format!(
+            "decode {}: {} ({})",
+            path.display(),
+            error,
+            error.code()
+        ))
+    })?;
+    Ok((image.width, image.height, image.rgba))
+}
 fn read_png(path: &Path) -> Result<(u32, u32, Vec<u8>), PreviewError> {
     let file = std::fs::File::open(path)
         .map_err(|error| PreviewError::UnsafeAsset(format!("open {}: {error}", path.display())))?;

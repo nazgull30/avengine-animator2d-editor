@@ -31,8 +31,11 @@ enumerates without creating a device. The Node host probes it through
 
 Texture paths come from the document and are resolved under one canonical
 project root. Absolute paths, `..` escapes and symlinks that resolve outside the
-root are refused before any file is read. Decoding accepts 8-bit RGB/RGBA PNG
-and expands palette, alpha and 16-bit inputs like the parity host.
+root are refused before any file is read. PNG decoding accepts 8-bit RGB/RGBA
+and expands palette, alpha and 16-bit inputs like the parity host. `.webp`
+textures decode through the shared `avengine-animator-image` bounded static
+decoder (lossy VP8, lossless VP8L and extended VP8X with alpha), refusing
+animated, malformed, truncated and oversized files with its stable codes.
 
 The camera is fitted over the requested samples by default. `framing: "document"`
 fits one camera over the phase grid of every clip instead (five phases per clip,
@@ -60,12 +63,16 @@ node animator/mcp/native-preview-discovery.mjs
 ## Verified receipts
 
 Measured on an Apple M1 running macOS, Rust 1.99.1, `wgpu 30.0.1` with the
-Metal backend. `cargo test --offline` reported ten passing tests:
+Metal backend. `cargo test --offline` reported thirteen passing tests:
 
 - `examples/fabric` (`breeze`, 0.3 s and 0.6 s, 128 px cells) decoded as a
   `256x128` 8-bit RGBA PNG with more than a thousand covered pixels and both
   cream and navy palette families, proving the decoded texture reached the GPU;
 - a repeat render of the same request is byte identical;
+- lossy and lossless WebP fixtures with and without alpha rendered byte
+  identically to their decoded PNG copies, including a mixed atlas and loose
+  texture sheet, while animated, truncated, oversized, malformed and escaped
+  WebP textures were refused before rendering;
 - `reference/marionette` (`wave`, 0.0/0.75/1.4 s) decoded as a `384x128` sheet
   with the mask clipped poses differing by more than 500 pixels between cells,
   and a repeat render is byte identical;
