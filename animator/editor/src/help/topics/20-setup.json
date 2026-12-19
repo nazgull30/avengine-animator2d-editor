@@ -113,6 +113,81 @@
     ]
   },
   {
+    "id": "mesh-weights",
+    "title": "Bind a part and author mesh weights",
+    "summary": "The manual workflow from one selected image part to a rigidly bound contour mesh or a deformable weighted mesh, with normalized automatic weights, influence inspection, painting, numeric edits and persistent locks.",
+    "sections": [
+      {
+        "title": "Where the workflow lives",
+        "paragraphs": [
+          "Open **Setup**, select a joint and press **Mesh weights** in the inspector. The panel lists every image, mesh and linked mesh part of the active skin; pick one in **Part**.",
+          "While the panel is open the stage behaves as a mesh mode. A stage click selects a mesh vertex instead of a joint or artwork, and joint clicks and hierarchy picks do not change the selected bone, so the vertex being inspected cannot move under the edit. **Close mesh weights**, or leaving **Setup**, restores normal selection.",
+          "A locked layer still refuses every weight command. Unlock it in the layer manager first."
+        ]
+      },
+      {
+        "title": "Bind an image part rigidly",
+        "steps": [
+          "Select the image part in **Part**.",
+          "Press **Bind rigidly to <bone>**, where the bone is the slot's bone. The sprite already follows that bone, so the button reports it and writes nothing.",
+          "To turn the image into geometry, set **Contour grid** to 0 for a boundary-only contour or to a pixel step such as 8 to add interior vertices, then press **Make rigid contour mesh**.",
+          "The image attachment becomes a textured contour mesh traced from the bound artwork's alpha, and every vertex receives full weight on that bone."
+        ],
+        "tips": [
+          "A rigid sprite binding is not a conversion: an image and a mesh without bone influences both follow their slot bone, so nothing has to be written.",
+          "Make rigid contour mesh is the explicit conversion. It keeps the part following one bone, exactly as the image did, and is the cheapest start for a part that should not bend.",
+          "The traced contour replaces the image in the same attachment id, so slot placement, pivot, asset and source region are preserved.",
+          "Conversion needs the part's image bytes. Bind the asset in the image assets panel first, otherwise the panel reports the missing file and changes nothing."
+        ]
+      },
+      {
+        "title": "Make a deformable mesh with automatic weights",
+        "steps": [
+          "Select the joint that should end the bone chain in the hierarchy; the chain starts at the part's slot bone.",
+          "Press **Make deformable mesh**.",
+          "The image becomes a contour mesh and **Auto weights** immediately spreads that chain over every vertex with a normalized weighting.",
+          "Press **Auto weights** again after changing the selected joint to reweight the same mesh over another chain, and **Normalize** to renormalize around the locks alone."
+        ],
+        "paragraphs": [
+          "The chain is the ancestor path from the slot bone to the selected joint. **Auto weights** stays disabled while the selected joint is not below the slot bone; select a deeper joint to weight across more bones.",
+          "Every vertex always totals one hundred percent. Automatic weighting replaces the chain's influence on the whole mesh and keeps cells pinned by locks."
+        ]
+      },
+      {
+        "title": "Inspect and adjust one vertex",
+        "steps": [
+          "Click a vertex hotspot on the stage, or step through vertices with **‹**, **›** and the **Vertex** field.",
+          "The list shows every influencing bone with its share and a numeric weight field.",
+          "Type a share between 0 and 1 and press Enter or leave the field to commit it; the other free bones keep their proportions and the vertex still totals one hundred percent.",
+          "Press **Free** to lock that bone at that vertex, and **Locked** to release it again.",
+          "Press **Paint weights** to paint with the brush: choose **Add** or **Reduce**, a radius and a strength, then drag across the stage. The toolbar covers the top of the stage, so **Fit** frames the artwork below it, and **▴** collapses the toolbar when a manual framing needs the whole pane."
+        ],
+        "paragraphs": [
+          "A locked cell is quoted bit for bit. A numeric edit that asks for more than the free budget is clamped to that budget and reports it, and a locked cell cannot be typed over.",
+          "Painting, numeric edits, automatic weights and normalization all honor the same locks, so a locked vertex survives every later pass."
+        ]
+      },
+      {
+        "title": "Locks, undo and selection",
+        "paragraphs": [
+          "Locks are stored in the document with the mesh, so they survive saving, reopening and undo like any other authored value. **Locked** cells are drawn as locked markers in the influence overlay.",
+          "Each conversion, automatic weighting, numeric edit, lock toggle and paint stroke is one document command. **Undo** and **Redo** in the toolbar step through them in order; converting an image together with its weighting is one revision and one step, and a weighting that cannot be built leaves the image part untouched.",
+          "Painting pauses playback, needs **Bone influence** on, and is refused while the layer is locked."
+        ]
+      },
+      {
+        "title": "Exercise",
+        "steps": [
+          "Convert one image part into a deformable contour mesh with a two-bone chain.",
+          "Inspect one vertex, note both shares, and lock the smaller one.",
+          "Change the other share numerically and confirm the locked share did not move and the total stays one hundred percent.",
+          "Paint across the same vertex and confirm the lock still holds.",
+          "Press **Undo** until the part is an image again, then **Redo** back to the weighted mesh."
+        ]
+      }
+    ]
+  },
+  {
     "id": "skins-and-variants",
     "title": "Skins and attachment variants",
     "summary": "Alternate artwork per skin, choosing the default attachment, duplicating a skin, and previewing a variant without touching the stage.",

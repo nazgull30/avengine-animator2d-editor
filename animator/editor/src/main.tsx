@@ -57,6 +57,8 @@ import { StageOverlays } from "./renderer/overlays/StageOverlays";
 import { MeshOverlays } from "./renderer/overlays/MeshOverlays";
 import { blendedCorrectiveOffsets, deformVertices } from "./renderer/overlays/meshPreview";
 import { MeshSetup } from "./MeshSetup";
+import { MeshWeights, MeshWeightPick } from "./MeshWeightPanel";
+import { weightParts } from "./meshWeights";
 import { WeightBrush } from "./WeightBrush";
 import {
   browserRendererStorage,
@@ -150,15 +152,28 @@ import {
 } from "./Events";
 import { NoteEditor, NoteLabel, NoteMarkers } from "./Notes";
 import type {
+  Command,
   MeshCorrectiveCommand,
   MeshVertexCommand,
   SetMeshVertexWeights,
   TransformChannel,
 } from "./session/commands";
+import type { AnimDocument } from "./session/types";
 import orbit from "../demo/orbit.json?raw";
 import "./style.css";
 import { VideoExport } from "./video/VideoExport";
 import { appVersion } from "./version";
+
+/** Comparable text of the framing an automatic fit installed on the camera. */
+function cameraKey(camera: Camera) {
+  return JSON.stringify([
+    camera.x,
+    camera.y,
+    camera.zoom,
+    camera.center?.x ?? null,
+    camera.center?.y ?? null,
+  ]);
+}
 
 function Tool({
   icon: Icon,
@@ -357,15 +372,21 @@ function AnimatorEditor({
   // closes. A joint, artwork, hierarchy or keyboard pick would otherwise swap
   // the selected bone and the edited mesh under a live vertex drag.
   const [geometryEditing, setGeometryEditing] = useState(false);
+  // Weight authoring is a mesh mode with the same isolation: while the weights
+  // panel is open, stage and hierarchy picks must not swap the selected bone
+  // under the inspected vertex or a paint stroke.
+  const [weightOpen, setWeightOpen] = useState(false),
+    [weightPart, setWeightPart] = useState(""),
+    [weightVertex, setWeightVertex] = useState<number>();
   // The skeleton panel arms stage placement, so a click adds one joint under
   // the selected parent instead of selecting artwork.
   const [placing, setPlacing] = useState(false);
   const select = React.useCallback(
     (id: string) => {
-      if (geometryEditing) return;
+      if (geometryEditing || (weightOpen && mode === "Setup")) return;
       setSelection(id);
     },
-    [geometryEditing],
+    [geometryEditing, weightOpen],
   );
   const [frame, setFrame] = useState(0),
     [loop, setLoop] = useState(clip?.looping ?? false);
@@ -392,6 +413,8 @@ function AnimatorEditor({
     [radius, setRadius] = useState(32),
     [strength, setStrength] = useState(20),
     [onion, setOnion] = useState(false),
+    [legendCompact, setLegendCompact] = useState(false),
+    [legendInset, setLegendInset] = useState(0),
     [trail, setTrail] = useState(false),
     [pinned, setPinned] = useState<PinnedPose>(),
     [pinnedShown, showPinned] = useState(true),
@@ -401,6 +424,10 @@ function AnimatorEditor({
   // The Rust pane measures itself, so a fit frames the box the canvas fills.
   const stagePane = useRef<HTMLDivElement>(null);
   const [paneSize, setPaneSize] = useState({ width: 0, height: 0 });
+  // Pane the automatic fit produced; a pane that later loses room refits only
+  // while that framing is untouched.
+  const fittedArea = useRef<{ width: number; height: number } | null>(null);
+  const fittedCamera = useRef<string | null>(null);
   useEffect(() => {
     const element = stagePane.current;
     if (!element) return;
@@ -473,6 +500,11 @@ function AnimatorEditor({
     setup = mode === "Setup",
     graph = mode === "Graph",
     j = rig.get(selected);
+  // The weights panel is a Setup mesh mode; leaving Setup releases stage
+  // selection and the paint brush.
+  React.useEffect(() => {
+    if (!setup) setWeightOpen(false);
+  }, [setup]);
   const [active, activate] = useState<TransformChannel>("rotation");
   // The transport steps in frames; a selected source key may be between them.
   const [exact, setExact] = useState<number | null>(null);
@@ -893,6 +925,29 @@ function AnimatorEditor({
     sample.slots.some(s => s.id === m.slot && s.visible));
   const editableMesh = visibleMesh && !doc.layers.some(l => l.id === visibleMesh.layer && l.locked) && !playing
     ? visibleMesh : undefined;
+  // The influence legend is a stage overlay anchored to the top of the pane, and
+  // its expanded brush toolbar covers the vertices under it. A fit reserves the
+  // height the toolbar really occupies, while a collapsed or closed legend
+  // reserves nothing; collapsing it is also how a manual framing gets the whole
+  // pane back without a fit moving the camera.
+  const legendRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const legend = legendRef.current, pane = stagePane.current;
+    if (!legend || !pane) {
+      setLegendInset(0);
+      return;
+    }
+    const measure = () => {
+      const box = legend.getBoundingClientRect();
+      const frame = pane.getBoundingClientRect();
+      setLegendInset(Math.max(0, Math.round(box.bottom - frame.top + 6)));
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(legend);
+    observer.observe(pane);
+    return () => observer.disconnect();
+  }, [influenceMesh, painting, legendCompact]);
   const meshEditing = setup && !pathId && sample ? {
     sample, revision, layers: doc.layers,
     // The overlay shows the influenced mesh; its vertices are the ones the
@@ -916,6 +971,59 @@ function AnimatorEditor({
     delta: (reduce ? -strength : strength) / 100,
     commit: (command: SetMeshVertexWeights) => mutate(() => session.apply(revision, command)),
   } : undefined;
+  // The weights panel resolves its part once per document, then hands the same
+  // mesh, vertex and command path to the panel and the stage picker.
+  const weightPanelPart = React.useMemo(() => {
+    const parts = weightParts(doc, skin);
+    return parts.find((entry) => entry.key === weightPart) ?? parts[0];
+  }, [doc, skin, weightPart]);
+  const weightDraw = weightPanelPart && sample
+    ? sample.meshes?.find((mesh) =>
+        mesh.slot === weightPanelPart.slot &&
+        mesh.attachment === weightPanelPart.attachment)
+    : undefined;
+  const weightEditing = setup && weightOpen && !!weightPanelPart && !pathId;
+  /** Apply one weight command against the live revision and return its snapshot. */
+  function applyWeight(command: Command) {
+    play(false);
+    try {
+      session.apply(session.snapshot().revision, command);
+      const next = session.snapshot();
+      refresh(next);
+      report("");
+      return next;
+    } catch (failure) {
+      refresh(session.snapshot());
+      throw failure;
+    }
+  }
+  /**
+   * Stage a conversion and its weighting, then commit both as one revision.
+   *
+   * The plan reads the document the conversion produces on a throwaway copy, so
+   * a weighting that cannot be built refuses before anything is written and the
+   * batch below is the only mutation: one undo restores the image part and one
+   * redo brings the weighted mesh back.
+   */
+  function applyStagedWeight(
+    first: Command,
+    plan: (document: AnimDocument) => Command[] | { error: string },
+  ) {
+    play(false);
+    try {
+      const base = session.snapshot().revision;
+      const staged = session.stagePlan(base, first, plan);
+      if (!staged.ok) throw Error(staged.error.message);
+      session.batch(base, staged.commands as Command[]);
+      const next = session.snapshot();
+      refresh(next);
+      report("");
+      return next;
+    } catch (failure) {
+      refresh(session.snapshot());
+      throw failure;
+    }
+  }
   // Mesh and weight overlay data for the Rust stage: one sampled mesh, its
   // document weights and the preview accents the current pose drives.
   const stageMesh = React.useMemo(() => {
@@ -1233,13 +1341,24 @@ function AnimatorEditor({
         height: paneSize.height,
         pixelsPerUnit: doc.units.pixels_per_unit,
         preserveOrbit: camera.fit === "open",
+        // The expanded brush toolbar sits on top of the pane; a fit keeps the
+        // artwork below the height it really occupies. A collapsed legend or a
+        // closed one reserves nothing, so a fit never frames for a bar that is
+        // not there and an appearing legend never moves the camera by itself.
+        insetTop: painting ? legendInset : 0,
       });
     } catch {
       next = null;
     }
     // A frame with no extent to frame, or one the stage cannot read, keeps the
     // current view; the camera stays automatic so the next frame fits again.
-    setCamera(next ?? { ...camera, fit: undefined });
+    // The automatic camera remembers the view and the pane this fit measured, so
+    // a pane that settles later asks for one more fit instead of keeping stale
+    // geometry, while a manual zoom or pan ends the automatic framing for good.
+    fittedArea.current = { width: paneSize.width, height: paneSize.height };
+    const fitted = next ?? { ...camera, fit: undefined };
+    fittedCamera.current = cameraKey(fitted);
+    setCamera(fitted);
   }, [
     camera,
     sample,
@@ -1249,11 +1368,31 @@ function AnimatorEditor({
     preview,
     paneSize.width,
     paneSize.height,
+    legendInset,
     doc.units.pixels_per_unit,
+    paneSize.height,
     session,
     skin,
     setCamera,
   ]);
+  // A fit is measured against the pane it ran in, and panes change when an
+  // inspector opens or a splitter moves. An automatic camera that loses room
+  // refits, because the framing it chose no longer fits the pane; gaining room
+  // keeps that framing, and a camera a zoom or pan has moved is never replaced.
+  // The brush toolbar is not a pane: it reserves its height inside the next fit
+  // instead of re-framing the stage the moment it opens.
+  useEffect(() => {
+    if (camera.fit || !camera.follow) return;
+    if (!paneSize.width || !paneSize.height) return;
+    const fitted = fittedArea.current;
+    if (!fitted) return;
+    if (fitted.width === paneSize.width && fitted.height === paneSize.height) return;
+    const roomier = paneSize.width >= fitted.width && paneSize.height >= fitted.height;
+    fittedArea.current = { width: paneSize.width, height: paneSize.height };
+    if (roomier) return;
+    if (fittedCamera.current !== cameraKey(camera)) return;
+    setCamera((current) => ({ ...current, fit: "request" }));
+  }, [camera, paneSize.width, paneSize.height, setCamera]);
   return (
     <main
       onBlurCapture={(event) => {
@@ -1664,7 +1803,7 @@ function AnimatorEditor({
               draftRon={stageDraft?.ron}
               revision={revision}
               skeleton={doc.skeleton.nodes}
-              boneTargets={setup && bones && !pan && !preview && !painting}
+              boneTargets={setup && bones && !pan && !preview && !painting && !weightEditing}
               place={setup && placing && !pan && !preview ? placeJoint : undefined}
               select={select}
               onStatus={setRendererStatus}
@@ -1729,12 +1868,22 @@ function AnimatorEditor({
                 corrective={stageMesh?.corrective}
                 bone={influenceMesh ? selected : undefined}
                 painting={!!influenceMesh && painting && !!editableMesh}
+                selected={weightEditing ? weightVertex : undefined}
               >
                 {(view) => (
                   <>
                     {meshEditing && (
                       <MeshSetup {...meshEditing} view={view} pan={pan || !!camera.fit}
                         onEditingChange={setGeometryEditing} />
+                    )}
+                    {weightEditing && weightDraw && !geometryEditing && !painting && (
+                      <MeshWeightPick
+                        mesh={weightDraw}
+                        view={view}
+                        pan={pan || !!camera.fit}
+                        vertex={weightVertex}
+                        select={(index: number) => setWeightVertex(index)}
+                      />
                     )}
                     {meshBrush && (
                       <WeightBrush
@@ -1770,7 +1919,7 @@ function AnimatorEditor({
             </div>
           )}
           {influenceMesh && (
-            <div className="influenceLegend">
+            <div className="influenceLegend" ref={legendRef}>
               <select aria-label="Influence mesh" value={influenceMesh.id} onChange={e => setMeshId(e.target.value)}>
                 {weighted.map(a => <option key={a.id} value={a.id}>{a.name} · {a.id}</option>)}
               </select>
@@ -1782,7 +1931,21 @@ function AnimatorEditor({
                 : <><span>0%</span><i style={{ background: `linear-gradient(to right, ${weightColors.join(",")})` }} /><span>100%</span><span>□ Locked</span></>}
               <button aria-pressed={painting} disabled={!editableMesh && !painting}
                 onClick={() => { setPan(false); setPainting(!painting); }}>Paint weights</button>
-              {painting && <div className="brushControls">
+              {/* A manual framing is never reset, so the legend itself gives the
+                  stage back: collapsing it hides the brush settings and leaves
+                  every vertex reachable without touching the camera. */}
+              <button
+                className="legendToggle"
+                aria-expanded={!legendCompact}
+                aria-label={legendCompact ? "Expand brush controls" : "Collapse brush controls"}
+                title={legendCompact
+                  ? "Show the brush settings again"
+                  : "Hide the brush settings to see the whole stage"}
+                onClick={() => setLegendCompact(!legendCompact)}
+              >
+                {legendCompact ? "▾" : "▴"}
+              </button>
+              {painting && !legendCompact && <div className="brushControls">
                 <select aria-label="Brush operation" value={reduce ? "reduce" : "add"}
                   onChange={e => setReduce(e.target.value === "reduce")}>
                   <option value="add">Add</option><option value="reduce">Reduce</option>
@@ -2043,6 +2206,40 @@ function AnimatorEditor({
                         }
                       }}
                     />
+                    <div className="meshWeightPanel">
+                      <button
+                        aria-pressed={weightOpen}
+                        title="Author mesh weights for one part"
+                        onClick={() => {
+                          setWeightOpen(!weightOpen);
+                          if (weightOpen) setPainting(false);
+                        }}
+                      >
+                        {weightOpen ? "Close mesh weights" : "Mesh weights"}
+                      </button>
+                      {weightOpen && (
+                        <MeshWeights
+                          doc={doc}
+                          skin={skin}
+                          revision={revision}
+                          bone={selected}
+                          part={weightPanelPart?.key ?? ""}
+                          selectPart={setWeightPart}
+                          vertex={weightVertex}
+                          selectVertex={setWeightVertex}
+                          apply={applyWeight}
+                          applyStaged={applyStagedWeight}
+                          images={images}
+                          painting={painting}
+                          paint={(value: boolean) => {
+                            if (value) showInfluence(true);
+                            setPan(false);
+                            setPainting(value);
+                          }}
+                          focusMesh={(attachment: string) => setMeshId(attachment)}
+                        />
+                      )}
+                    </div>
                   </SlotSetup>}
                 </ConstraintSetup>
               )}

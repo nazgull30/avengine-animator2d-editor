@@ -18,7 +18,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-import { createSession, LEGACY_TOOL_NAMES, CHECKPOINT_TOOL_NAMES, MOTION_TOOL_NAMES, PSD_TOOL_NAMES, REACH_TOOL_NAMES, RIG_TOOL_NAMES, STANDALONE_ONLY_TOOL_NAMES, STANDALONE_TOOL_NAMES, STORYBOARD_TOOL_NAMES, COMPARISON_TOOL_NAMES, PROJECT_TOOL_NAMES, TARGET_TOOL_NAMES, VARIANT_TOOL_NAMES } from '../protocol.mjs';
+import { createSession, LEGACY_TOOL_NAMES, CHECKPOINT_TOOL_NAMES, MESH_TOOL_NAMES, MOTION_TOOL_NAMES, PSD_TOOL_NAMES, REACH_TOOL_NAMES, RIG_TOOL_NAMES, STANDALONE_ONLY_TOOL_NAMES, STANDALONE_TOOL_NAMES, STORYBOARD_TOOL_NAMES, COMPARISON_TOOL_NAMES, PROJECT_TOOL_NAMES, TARGET_TOOL_NAMES, VARIANT_TOOL_NAMES } from '../protocol.mjs';
 
 const tools = JSON.parse(readFileSync(new URL('../tools.json', import.meta.url), 'utf8'));
 
@@ -44,7 +44,8 @@ const legacyTools = tools.filter(
     !ATLAS_TOOL_NAMES.includes(tool.name) &&
     !PSD_TOOL_NAMES.includes(tool.name) &&
     !PROJECT_TOOL_NAMES.includes(tool.name) &&
-    !RIG_TOOL_NAMES.includes(tool.name),
+    !RIG_TOOL_NAMES.includes(tool.name) &&
+    !MESH_TOOL_NAMES.includes(tool.name),
 );
 const KEYS = { text: ['text', 'string'], image: ['data', 'string'] };
 const FIXTURE = join(fileURLToPath(new URL('.', import.meta.url)), 'protocol-fixture.mjs');
@@ -102,9 +103,9 @@ function initializeRequest(id) {
   };
 }
 
-test('declares the advertised tools in stable order: nine legacy, two additive, one checkpoint, one reach, one variant, two standalone-only, one parametric motion, one storyboard, one comparison, one project, one shared asset, one atlas reader and one automatic rig', () => {
+test('declares the advertised tools in stable order: nine legacy, two additive, one checkpoint, one reach, one variant, two standalone-only, one parametric motion, one storyboard, one comparison, one project, one shared asset, one atlas reader, one automatic rig and one mesh workflow', () => {
   assert.ok(Array.isArray(tools), 'tools.json must be a JSON array');
-  assert.equal(tools.length, 24);
+  assert.equal(tools.length, 25);
   const names = tools.map((tool) => tool.name);
   assert.deepEqual(names, [
     ...STANDALONE_TOOL_NAMES,
@@ -121,6 +122,7 @@ test('declares the advertised tools in stable order: nine legacy, two additive, 
     ...ATLAS_TOOL_NAMES,
     ...PSD_TOOL_NAMES,
     ...RIG_TOOL_NAMES,
+    ...MESH_TOOL_NAMES,
   ]);
   assert.deepEqual(legacyTools.map((tool) => tool.name), [...LEGACY_TOOL_NAMES]);
   assert.equal(new Set(names).size, names.length, 'tool names must be unique');
@@ -1567,7 +1569,7 @@ test('animator_motion is standalone-only with a closed bounded schema', () => {
 test('session tool names match the advertised list', async () => {
   const call = async () => ({ content: [{ type: 'text', text: '{}' }] });
   const session = createSession({ tools, call });
-  assert.deepEqual(session.toolNames(), [...STANDALONE_TOOL_NAMES, ...TARGET_TOOL_NAMES, ...CHECKPOINT_TOOL_NAMES, ...REACH_TOOL_NAMES, ...VARIANT_TOOL_NAMES, ...STANDALONE_ONLY_TOOL_NAMES, ...MOTION_TOOL_NAMES, ...STORYBOARD_TOOL_NAMES, ...COMPARISON_TOOL_NAMES, ...PROJECT_TOOL_NAMES, ...SHARED_TOOL_NAMES, ...ATLAS_TOOL_NAMES, ...PSD_TOOL_NAMES, ...RIG_TOOL_NAMES]);
+  assert.deepEqual(session.toolNames(), [...STANDALONE_TOOL_NAMES, ...TARGET_TOOL_NAMES, ...CHECKPOINT_TOOL_NAMES, ...REACH_TOOL_NAMES, ...VARIANT_TOOL_NAMES, ...STANDALONE_ONLY_TOOL_NAMES, ...MOTION_TOOL_NAMES, ...STORYBOARD_TOOL_NAMES, ...COMPARISON_TOOL_NAMES, ...PROJECT_TOOL_NAMES, ...SHARED_TOOL_NAMES, ...ATLAS_TOOL_NAMES, ...PSD_TOOL_NAMES, ...RIG_TOOL_NAMES, ...MESH_TOOL_NAMES]);
 });
 
 test('content items keep the MCP tool result shape', async () => {
