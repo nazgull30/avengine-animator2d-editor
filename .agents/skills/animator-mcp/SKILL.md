@@ -47,9 +47,9 @@ To construct skeleton branches from explicit coordinates, pass one `build_skelet
 
 ## Animate shear, path deformation and two-color tint
 
-Shear is the fourth transform channel: `set_keyframe` takes `channel: "shear"` with a dimensionless `{x, y}` value. Path deformation needs a `bone_path` constraint first, then `set_path_key` for its start and spacing and `set_path_deform_key` for sparse knot and handle offsets. The two-color tint keys a `light` and a `dark` layer through `set_slot_color_key`; a layer with one key holds that color for the whole clip, so key both ends to animate it. Send all of it in one `animator_apply` batch, which is one revision and one undo step.
+Shear is the fourth transform channel: `set_keyframe` takes `channel: "shear"` with a dimensionless `{x, y}` value. Path deformation needs a `bone_path` constraint first, then `set_path_key` for its start and spacing and `set_path_deform_key` for sparse knot and handle offsets; a keyed shear on a constrained chain joint survives that solve, with the rotation compensated for the slanted local X axis. The two-color tint keys a `light` and a `dark` layer through `set_slot_color_key`; a layer with one key holds that color for the whole clip, so key both ends to animate it. Send all of it in one `animator_apply` batch, which is one revision and one undo step.
 
-The payload below is the verified one from [the combined acceptance test](../../../animator/mcp/tests/standalone-shear-path-tint.mjs); it replies `{ok:true, revision}` in 24 bytes, undo the same, and the one-time reads stay at 310 B for a summary, 601 B for a clip page, 2.4 KB for one sample and 3.1 KB for a snapshot.
+The payload below is the verified one from [the combined acceptance test](../../../animator/mcp/tests/standalone-shear-path-tint.mjs); it replies `{ok:true, revision}` in 24 bytes, undo the same, and the one-time reads stay at 310 B for a summary, 601 B for a clip page, 2.4 KB for one sample and 3.4 KB for a snapshot.
 
 ```sh
 echo '{"base_revision":0,"command":{"type":"batch","commands":[
@@ -59,6 +59,8 @@ echo '{"base_revision":0,"command":{"type":"batch","commands":[
   {"type":"set_path_deform_key","clip":"wave","constraint":"path_pin","time_s":1,"offsets":[{"point":1,"offset":{"x":0,"y":1}}]},
   {"type":"set_keyframe","clip":"wave","node":"flap","channel":"shear","time_s":0,"value":{"x":0,"y":0},"interpolation":{"mode":"linear"}},
   {"type":"set_keyframe","clip":"wave","node":"flap","channel":"shear","time_s":1.5,"value":{"x":0.4,"y":-0.2},"interpolation":{"mode":"linear"}},
+  {"type":"set_keyframe","clip":"wave","node":"mid","channel":"shear","time_s":0,"value":{"x":0,"y":0},"interpolation":{"mode":"linear"}},
+  {"type":"set_keyframe","clip":"wave","node":"mid","channel":"shear","time_s":1.5,"value":{"x":0.3,"y":0.2},"interpolation":{"mode":"linear"}},
   {"type":"set_slot_color_key","clip":"wave","slot":"body","layer":"light","time_s":0,"color":{"r":0.2,"g":0.4,"b":1,"a":1}},
   {"type":"set_slot_color_key","clip":"wave","slot":"body","layer":"light","time_s":1.5,"color":{"r":1,"g":0.25,"b":0.25,"a":1}},
   {"type":"set_slot_color_key","clip":"wave","slot":"body","layer":"dark","time_s":0,"color":{"r":0,"g":0,"b":0.1,"a":1}},
@@ -66,7 +68,7 @@ echo '{"base_revision":0,"command":{"type":"batch","commands":[
 ]}}' | node animator/launcher/call.mjs animator_apply -
 ```
 
-- `bone_path` writes each chain joint's world origin and rotation from the path tangent, so a shear key on a chain joint is replaced by that solve. Author shear on bones outside the chain.
+- `bone_path` writes each chain joint's world origin and rotation from the path tangent and keeps that joint's own sampled shear, compensating the rotation so the joint still sits on its sample. A shear key on a chain joint is therefore as meaningful as one on a bone outside the chain.
 - The schema version rises only as far as a feature needs: shear needs none, `slot.tint` raises a v1 document to v7, and path keys with their deformation to v8. Earlier documents keep their bytes until then, and a v7 document carrying path tracks is refused on open.
 
 ## Do not undo other people's work

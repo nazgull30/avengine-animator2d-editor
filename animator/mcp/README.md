@@ -2890,9 +2890,11 @@ export argument fields and formats stay refused as before.
 
 `standalone-shear-path-tint.mjs` authors shear, keyed path deformation and both
 tint ends in one `animator_apply` batch on an in-memory v8 fixture: one revision
-and one measured reply, one undo and redo step, a save and reopen with the same
-document and pose, a legacy v1 document that keeps its bytes and rises to v7 and
-then v8 one feature at a time, and a v7 document refused for its v8 path tracks.
+and one measured reply, an off-chain bone and a constrained chain joint that
+both keep their sampled shear while the chain stays on its arc-length samples,
+one undo and redo step, a save and reopen with the same document and pose, a
+legacy v1 document that keeps its bytes and rises to v7 and then v8 one feature
+at a time, and a v7 document refused for its v8 path tracks.
 
 Parity with the removed Rust implementation is checked differentially against
 an externally built binary. The Rust binary is a read-only oracle: it is spawned

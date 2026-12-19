@@ -4,10 +4,12 @@
 // The standalone server loads the committed `crates/wasm/pkg` module, so these
 // tests exercise the real WebAssembly store, schema validator and runtime
 // sampler over the envelopes a client receives. One `animator_apply` batch
-// authors all three features at once, and the tests measure the response sizes,
-// the sampled pose, undo/redo, a save and reopen, and document compatibility in
-// both directions: a v1 document keeps its bytes and gains one minimum version
-// per feature, and a v7 document refuses the v8 path tracks.
+// authors all three features at once, shear on an off-chain bone and on a
+// constrained chain joint whose tangent solve must keep it, and the tests
+// measure the response sizes, the sampled pose, undo/redo, a save and reopen,
+// and document compatibility in both directions: a v1 document keeps its bytes
+// and gains one minimum version per feature, and a v7 document refuses the v8
+// path tracks.
 //
 // Run with: node --test animator/mcp/tests/standalone-shear-path-tint.mjs
 
@@ -173,7 +175,8 @@ const colorKey = (layer, time_s, color) => ({
 });
 
 /// The whole combined authoring run: one path constraint, its keyed start and
-/// one sparse deformation, a sheared off-chain bone and both tint ends.
+/// one sparse deformation, shear on both the off-chain bone and the chain's
+/// middle joint, and both tint ends.
 const combinedBatch = () => [
   pathConstraint(),
   pathStartKey(0, 0),
@@ -181,11 +184,17 @@ const combinedBatch = () => [
   deformKey(1, [{ point: 1, offset: { x: 0, y: 1 } }]),
   shearKey("flap", 0, { x: 0, y: 0 }),
   shearKey("flap", 1.5, { x: 0.4, y: -0.2 }),
+  shearKey("mid", 0, { x: 0, y: 0 }),
+  shearKey("mid", 1.5, { x: 0.3, y: 0.2 }),
   colorKey("light", 0, LIGHT_START),
   colorKey("light", 1.5, LIGHT_END),
   colorKey("dark", 0, DARK_START),
   colorKey("dark", 1.5, DARK_END),
 ];
+
+/// The same batch without the mid shear, the reference the path solve must
+/// keep the sheared chain joint's sample and tangent against.
+const batchWithoutMidShear = () => combinedBatch().filter((command) => command.node !== "mid");
 
 const envelopeOf = (result) => {
   assert.equal(result.isError, false, result.content[0].text);
@@ -247,6 +256,9 @@ describe("standalone shear, path deformation and two-color tint", () => {
     envelopeOf(await tools.call("animator_inspect", { mode: "snapshot" }));
 
   test("one batch authors shear, the path and both tint ends compactly", async () => {
+    await apply(0, { type: "batch", commands: batchWithoutMidShear() });
+    const shearFreeMid = nodeOf(await sample(0.75), "mid");
+    await open(document());
     const applied = await tools.call("animator_apply", {
       base_revision: 0,
       command: { type: "batch", commands: combinedBatch() },
@@ -259,7 +271,23 @@ describe("standalone shear, path deformation and two-color tint", () => {
     // The path never solves `flap`, so its authored shear survives the sample
     // and composes with the root the chain has already placed.
     assert.deepEqual(nodeOf(middle, "flap").local.shear, { x: 0.2, y: -0.1 });
-    assertWorld(nodeOf(middle, "flap").world, shearedWorld(nodeOf(middle, "root").world, 0.2, -0.1));
+    // The path solve keeps a constrained chain joint's own shear. It
+    // compensates the tangent rotation for the slanted local X axis, so the
+    // joint keeps the sample position and the world X direction of the
+    // shear-free solve, while that column stretches by the authored shear
+    // length and the Y column picks the shear up.
+    const middleMid = nodeOf(middle, "mid");
+    assert.deepEqual(middleMid.local.shear, { x: 0.15, y: 0.1 });
+    for (const key of ["tx", "ty"]) close(middleMid.world[key], shearFreeMid.world[key]);
+    close(
+      Math.atan2(middleMid.world.m21, middleMid.world.m11),
+      Math.atan2(shearFreeMid.world.m21, shearFreeMid.world.m11),
+    );
+    close(
+      Math.hypot(middleMid.world.m11, middleMid.world.m21),
+      Math.hypot(shearFreeMid.world.m11, shearFreeMid.world.m21) * Math.hypot(1, 0.1),
+    );
+    assert.notEqual(middleMid.world.m12, shearFreeMid.world.m12);
     // Both tint ends interpolate between their keys at the same time.
     for (const [channel, start, end] of [
       ["tint", LIGHT_START, LIGHT_END],
@@ -276,14 +304,14 @@ describe("standalone shear, path deformation and two-color tint", () => {
     close(late.drawables[0].tint.r, LIGHT_END.r);
     close(late.drawables[0].dark_tint.b, DARK_END.b);
 
-    // The path solve replaces a chain joint's own shear with the tangents it
-    // writes, so only the off-chain bone carries the sampled shear.
-    assert.equal(Object.hasOwn(nodeOf(late, "mid").local, "shear"), false);
+    // The path solve used to drop a chain joint's own shear; both the
+    // off-chain bone and `mid` now carry the sampled shear.
+    assert.deepEqual(nodeOf(late, "mid").local.shear, { x: 0.3, y: 0.2 });
 
     const selected = envelopeOf(
       await tools.call("animator_select", { kinds: ["clip"], ids: [CLIP] }),
     ).targets[0];
-    assert.equal(selected.transform_track_count, 1);
+    assert.equal(selected.transform_track_count, 2);
     assert.equal(selected.color_track_count, 2);
     assert.equal(selected.dark_color_track_count, 1);
     assert.equal(selected.path_track_count, 1);
