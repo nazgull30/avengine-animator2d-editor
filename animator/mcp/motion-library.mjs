@@ -35,10 +35,15 @@
 // `record_version` so a future schema can migrate entries instead of guessing at
 // their shape.
 //
-// The store holds no lock. Every call reads the index immediately before it
-// rewrites it and refuses a pinned mismatch, so a second process never silently
-// overwrites a newer entry it was told about; two saves that start in the same
-// instant keep the later index write, and neither leaves a half-written file.
+// Two stdio servers may share one store, so every mutation runs under one
+// exclusive `index.lock`: `open(..., "wx")` is atomic, a caller retries with
+// jitter while the lock is held, and a lock older than the stale window is
+// broken so a crashed holder cannot wedge the library. Inside the lock the index
+// is read, checked and rewritten; the rewrite carries the index `revision` it
+// read and refuses to rename over a newer one, so a save and a remove that start
+// together serialize instead of dropping each other's entry. When an index write
+// fails, the payload it already wrote is restored or removed, so no entry is
+// ever half applied and a reopen sees exactly one of the two states.
 //
 // Collisions are refused rather than resolved silently: a second entry for the
 // same label is `duplicate_label` unless the call passes `overwrite`, an entry
@@ -52,9 +57,14 @@
 // supplied, then inserts the returned clip as exactly one `replace_document` at
 // the caller's `base_revision`. A stale revision, a duplicate target clip id, an
 // unmappable joint or an unsupported constraint chain writes nothing.
+//
+// `included_nodes` mirrors the editor's partial transfer: only the selected
+// source joints contribute transform tracks, their ancestors are still mapped
+// so hierarchy validation holds, tracks outside the selection may stay
+// unmapped, and a masked source clip is refused rather than silently unmasked.
 
 import { randomBytes } from "node:crypto";
-import { mkdir, readFile, realpath, rename, stat, unlink, writeFile } from "node:fs/promises";
+import { mkdir, open, readFile, realpath, rename, stat, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 /** The additive standalone tool this module implements. */
@@ -132,6 +142,21 @@ const ENTRY_ID = /^[a-z0-9][a-z0-9_-]{0,127}$/;
 
 const INDEX_FILE = "index.json";
 const PAYLOAD_DIRECTORY = "payloads";
+
+/** The one file that serialises index writes across processes. */
+const LOCK_FILE = "index.lock";
+
+/** How long one mutation waits for the store lock before `library_busy`. */
+const LOCK_WAIT_MS = 5_000;
+
+/** A lock older than this was left by a process that died while holding it. */
+const LOCK_STALE_MS = 30_000;
+
+/** Base retry interval while another process holds the lock. */
+const LOCK_RETRY_MS = 5;
+
+/** Largest accepted partial-transfer selection. */
+const MAX_INCLUDED_NODES = 512;
 
 /** One explicit library failure that maps to a stable MCP error code. */
 export class LibraryError extends Error {
@@ -274,7 +299,9 @@ async function writeJsonAtomically(file, body) {
 /** Read the entry index, or an empty index when nothing was saved yet. */
 async function readIndex(directory) {
   const body = await readJson(path.join(directory, INDEX_FILE));
-  if (body === undefined) return { record_version: MOTION_LIBRARY_SCHEMA_VERSION, entries: [] };
+  if (body === undefined) {
+    return { record_version: MOTION_LIBRARY_SCHEMA_VERSION, revision: 0, entries: [] };
+  }
   if (!isPlainObject(body) || !Array.isArray(body.entries)) {
     throw new LibraryError("library_corrupt", `${INDEX_FILE} has an unexpected shape`);
   }
@@ -284,13 +311,90 @@ async function readIndex(directory) {
       `${INDEX_FILE} uses record version ${String(body.record_version)}`,
     );
   }
-  return { record_version: MOTION_LIBRARY_SCHEMA_VERSION, entries: body.entries };
+  return {
+    record_version: MOTION_LIBRARY_SCHEMA_VERSION,
+    revision: integer(body.revision) ? body.revision : 0,
+    entries: body.entries,
+  };
 }
 
-/** Write the entry index atomically. */
-async function writeIndex(directory, entries) {
-  const body = { record_version: MOTION_LIBRARY_SCHEMA_VERSION, entries };
+/**
+ * Write the entry index atomically, but only over the revision it was read at.
+ *
+ * The compare happens immediately before the rename, so a writer that lost the
+ * race fails with `conflict` instead of replacing a newer entry set.
+ *
+ * @param {string} directory Canonical library directory.
+ * @param {object[]} entries Replacement entry list.
+ * @param {number} revision Index revision the caller read.
+ * @returns {Promise<number>} Revision of the written index.
+ */
+async function writeIndex(directory, entries, revision) {
+  const current = await readIndex(directory);
+  if (current.revision !== revision) {
+    throw new LibraryError("conflict", "the index changed while it was being written; list it again", {
+      expected: revision,
+      actual: current.revision,
+    });
+  }
+  const body = {
+    record_version: MOTION_LIBRARY_SCHEMA_VERSION,
+    revision: revision + 1,
+    entries,
+  };
   await writeJsonAtomically(path.join(directory, INDEX_FILE), `${JSON.stringify(body)}\n`);
+  return revision + 1;
+}
+
+function pause(milliseconds) {
+  return new Promise((resolve) => setTimeout(resolve, milliseconds));
+}
+
+/**
+ * Run one mutation under the store's exclusive lock.
+ *
+ * The lock is a file created with `wx`, which is one atomic step even when two
+ * processes race. Waiters retry with a little jitter, and a lock older than the
+ * stale window is removed so a crashed holder cannot block the library forever.
+ *
+ * @template T
+ * @param {string} directory Canonical library directory.
+ * @param {() => Promise<T>} task Mutation to run while the lock is held.
+ * @returns {Promise<T>} Task result.
+ */
+async function withIndexLock(directory, task) {
+  const lockFile = path.join(directory, LOCK_FILE);
+  const deadline = Date.now() + LOCK_WAIT_MS;
+  for (;;) {
+    let handle;
+    try {
+      handle = await open(lockFile, "wx");
+    } catch (error) {
+      if (error?.code !== "EEXIST") {
+        throw new LibraryError("library_unavailable", `cannot lock the library: ${error.message}`);
+      }
+      const held = await stat(lockFile).catch(() => null);
+      if (held === null) continue;
+      if (Date.now() - held.mtimeMs > LOCK_STALE_MS) {
+        await unlink(lockFile).catch(() => {});
+        continue;
+      }
+      if (Date.now() >= deadline) {
+        throw new LibraryError("library_busy", "another process is writing the library", {
+          waited_ms: LOCK_WAIT_MS,
+        });
+      }
+      await pause(LOCK_RETRY_MS + Math.floor(Math.random() * LOCK_RETRY_MS));
+      continue;
+    }
+    try {
+      await handle.writeFile(`${process.pid} ${Date.now()}\n`, "utf8");
+      return await task();
+    } finally {
+      await handle.close().catch(() => {});
+      await unlink(lockFile).catch(() => {});
+    }
+  }
 }
 
 /** The public metadata of one stored entry: never the snapshot body. */
@@ -353,9 +457,14 @@ function checkPin(entry, pinned) {
  * @param {string} directory Canonical library directory.
  * @param {object} input New record fields.
  * @param {{overwrite?: boolean, expected_updated_at?: number, now?: number}} options Collision policy.
- * @returns {Promise<{entry: object, created: boolean, replaced_id: string|null}>} Result.
+ * @returns {Promise<{entry: object, created: boolean, replaced_id: string|null, revision: number}>} Result.
  */
-async function saveEntry(
+async function saveEntry(directory, input, options) {
+  return withIndexLock(directory, () => saveEntryLocked(directory, input, options));
+}
+
+/** One save, holding the store lock. */
+async function saveEntryLocked(
   directory,
   input,
   { overwrite = false, expected_updated_at, generated_id = false, now = Date.now() },
@@ -432,15 +541,55 @@ async function saveEntry(
     record_version: MOTION_RECORD_VERSION,
     document: { format: "ron", file_name: input.file_name ?? null, ron: input.ron },
   };
-  await writeJsonAtomically(
-    path.join(directory, PAYLOAD_DIRECTORY, `${entry.id}.json`),
-    `${JSON.stringify(payload)}\n`,
-  );
-  const entries = replaced === null ? [...index.entries, entry] : index.entries.map((item) =>
-    item.id === replaced.id ? entry : item,
-  );
-  await writeIndex(directory, entries);
-  return { entry: publicEntry(entry), created: replaced === null, replaced_id: replaced?.id ?? null };
+  const payloadFile = path.join(directory, PAYLOAD_DIRECTORY, `${entry.id}.json`);
+  // An overwrite keeps the bytes it replaces until the index points at the new
+  // ones, so a failed index write leaves the stored entry exactly as it was.
+  const replacing = replaced !== null && replaced.id === entry.id;
+  const previousPayload = replacing
+    ? await readFile(payloadFile, "utf8").catch(() => undefined)
+    : undefined;
+  try {
+    await writeJsonAtomically(payloadFile, `${JSON.stringify(payload)}\n`);
+    const entries =
+      replaced === null
+        ? [...index.entries, entry]
+        : index.entries.map((item) => (item.id === replaced.id ? entry : item));
+    const revision = await writeIndex(directory, entries, index.revision);
+    return {
+      entry: publicEntry(entry),
+      created: replaced === null,
+      replaced_id: replaced?.id ?? null,
+      revision,
+    };
+  } catch (error) {
+    if (previousPayload === undefined) await unlink(payloadFile).catch(() => {});
+    else await writeFile(payloadFile, previousPayload, "utf8").catch(() => {});
+    throw error;
+  }
+}
+
+/**
+ * Source joints a partial transfer needs: the explicit selection plus every
+ * ancestor, exactly like the editor's transfer options.
+ *
+ * Ancestors are mapped so hierarchy validation still holds, but only the
+ * selected joints contribute transform tracks.
+ *
+ * @param {ReadonlyArray<{id: string, parent?: string|null}>} nodes Source skeleton.
+ * @param {ReadonlyArray<string>} included Selected source joint ids.
+ * @returns {Set<string>} Selected joints and their ancestors.
+ */
+function ancestorSelection(nodes, included) {
+  const parentOf = new Map(nodes.map((joint) => [joint.id, joint.parent ?? null]));
+  const required = new Set();
+  for (const id of included) {
+    let cursor = id;
+    while (parentOf.has(cursor) && !required.has(cursor)) {
+      required.add(cursor);
+      cursor = parentOf.get(cursor);
+    }
+  }
+  return required;
 }
 
 // ---------------------------------------------------------------------------
@@ -675,7 +824,16 @@ const ACTION_FIELDS = {
     "overwrite",
     "expected_updated_at",
   ],
-  apply: ["base_revision", "id", "updated_at", "target_clip", "node_map", "bake_fps", "target_stack"],
+  apply: [
+    "base_revision",
+    "id",
+    "updated_at",
+    "target_clip",
+    "node_map",
+    "included_nodes",
+    "bake_fps",
+    "target_stack",
+  ],
   remove: ["id", "expected_updated_at"],
 };
 
@@ -837,6 +995,25 @@ export function parseMotionLibraryArgs(args) {
       }
     }
     request.node_map = { ...args.node_map };
+  }
+  if (args.included_nodes !== undefined) {
+    if (!Array.isArray(args.included_nodes) || args.included_nodes.length > MAX_INCLUDED_NODES) {
+      throw new LibraryError(
+        "invalid_argument",
+        `included_nodes must be an array of at most ${MAX_INCLUDED_NODES} source joint ids`,
+      );
+    }
+    for (const selected of args.included_nodes) {
+      if (!text(selected) || selected.length > MAX_CLIP_CHARS) {
+        throw new LibraryError(
+          "invalid_argument",
+          `included_nodes entries must be non-empty joint ids of at most ${MAX_CLIP_CHARS} characters`,
+        );
+      }
+    }
+    // An empty selection, an unknown id and a duplicate stay the runtime's own
+    // refusals, so a partial transfer reports the same codes as the editor.
+    request.included_nodes = [...args.included_nodes];
   }
   if (args.bake_fps !== undefined) {
     if (!integer(args.bake_fps) || args.bake_fps < 1 || args.bake_fps > 120) {
@@ -1084,6 +1261,7 @@ export function composeMotionLibrary(owner, { mode = "standalone", env = process
         entry: saved.entry,
         created: saved.created,
         replaced_id: saved.replaced_id,
+        library_revision: saved.revision,
       },
       false,
     );
@@ -1121,10 +1299,25 @@ export function composeMotionLibrary(owner, { mode = "standalone", env = process
         throw new LibraryError("not_found", `clip ${entry.clip_id} is missing from the snapshot`);
       }
 
+      const selection =
+        request.included_nodes === undefined
+          ? null
+          : ancestorSelection(source.skeleton?.nodes ?? [], request.included_nodes);
+      const overrides = request.node_map ?? {};
+      if (selection !== null) {
+        const outside = Object.keys(overrides).filter((from) => !selection.has(from));
+        if (outside.length > 0) {
+          throw new LibraryError(
+            "invalid_argument",
+            `node_map mentions source joints outside included_nodes: ${outside.join(", ")}`,
+            { outside: outside.slice(0, MAX_REPORTED_JOINTS) },
+          );
+        }
+      }
       const suggestion = suggestJointMap(
         source.skeleton?.nodes ?? [],
         current.document.skeleton?.nodes ?? [],
-        { overrides: request.node_map ?? {} },
+        { overrides },
       );
       for (const entryRejection of suggestion.rejected) {
         const code =
@@ -1135,7 +1328,18 @@ export function composeMotionLibrary(owner, { mode = "standalone", env = process
           { source: entryRejection.source, target: entryRejection.target },
         );
       }
-      const claimed = Object.values(suggestion.map);
+      // Only the selection and its ancestors take part in the transfer map.
+      const nodeMap =
+        selection === null
+          ? suggestion.map
+          : Object.fromEntries(
+              Object.entries(suggestion.map).filter(([from]) => selection.has(from)),
+            );
+      const unmatched =
+        selection === null
+          ? suggestion.unmatched
+          : suggestion.unmatched.filter((from) => selection.has(from));
+      const claimed = Object.values(nodeMap);
       if (new Set(claimed).size !== claimed.length) {
         throw new LibraryError("invalid_argument", "node_map targets must be distinct");
       }
@@ -1183,11 +1387,18 @@ export function composeMotionLibrary(owner, { mode = "standalone", env = process
             source_format: sourceFormat,
             source_clip: entry.clip_id,
             target_clip: request.target_clip,
-            node_map: suggestion.map,
+            node_map: nodeMap,
             translation_scale: { x: 1, y: 1 },
-            slot_map: commonIds(slotIds(source), slotIds(current.document)),
-            attachment_map: commonIds(attachmentIds(source), attachmentIds(current.document)),
+            // A partial transfer moves only transform tracks, so the discrete
+            // maps stay empty, exactly like the editor's transfer request.
+            slot_map:
+              selection === null ? commonIds(slotIds(source), slotIds(current.document)) : {},
+            attachment_map:
+              selection === null
+                ? commonIds(attachmentIds(source), attachmentIds(current.document))
+                : {},
             mask_map: commonIds(maskIds(source), maskIds(current.document)),
+            ...(selection === null ? {} : { included_nodes: request.included_nodes }),
             ...(request.target_stack !== undefined ? { target_stack: request.target_stack } : {}),
           }),
         ),
@@ -1228,9 +1439,12 @@ export function composeMotionLibrary(owner, { mode = "standalone", env = process
           base_revision: request.base_revision,
           clip_id: clip.id,
           duration_s: clip.duration_s,
-          mapped: Object.keys(suggestion.map).length,
-          unmatched: suggestion.unmatched.slice(0, MAX_REPORTED_JOINTS),
+          mapped: Object.keys(nodeMap).length,
+          unmatched: unmatched.slice(0, MAX_REPORTED_JOINTS),
           conflicts: suggestion.conflicts.slice(0, MAX_REPORTED_JOINTS),
+          ...(selection === null
+            ? {}
+            : { included: request.included_nodes.length, partial: true }),
         },
         false,
       );
@@ -1241,16 +1455,29 @@ export function composeMotionLibrary(owner, { mode = "standalone", env = process
 
   async function actionRemove(request, revision) {
     const directory = await libraryDirectory(env);
-    const index = await readIndex(directory);
-    const entry = index.entries.find((item) => item.id === request.id);
-    if (entry === undefined) throw new LibraryError("not_found", `unknown entry ${request.id}`);
-    checkPin(entry, request.expected_updated_at);
-    await writeIndex(
-      directory,
-      index.entries.filter((item) => item.id !== entry.id),
+    // An absent index already answers `not_found`, so the lock is only taken
+    // once a stored entry is known to exist.
+    const before = await readIndex(directory);
+    if (!before.entries.some((item) => item.id === request.id)) {
+      throw new LibraryError("not_found", `unknown entry ${request.id}`);
+    }
+    const removed = await withIndexLock(directory, async () => {
+      const index = await readIndex(directory);
+      const entry = index.entries.find((item) => item.id === request.id);
+      if (entry === undefined) throw new LibraryError("not_found", `unknown entry ${request.id}`);
+      checkPin(entry, request.expected_updated_at);
+      const next = await writeIndex(
+        directory,
+        index.entries.filter((item) => item.id !== entry.id),
+        index.revision,
+      );
+      return { entry, libraryRevision: next };
+    });
+    await unlink(path.join(directory, PAYLOAD_DIRECTORY, `${removed.entry.id}.json`)).catch(() => {});
+    return textResult(
+      { ok: true, revision, removed: removed.entry.id, library_revision: removed.libraryRevision },
+      false,
     );
-    await unlink(path.join(directory, PAYLOAD_DIRECTORY, `${entry.id}.json`)).catch(() => {});
-    return textResult({ ok: true, revision, removed: entry.id }, false);
   }
 
   async function libraryCall(args) {

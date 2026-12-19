@@ -55,7 +55,7 @@ host sets these; no tool argument chooses the executable or the root.
 | `reach.mjs` | Closed argument, document and sample helpers for the additive `animator_reach` tool |
 | `preview.mjs` | Bounded document diff for `animator_apply { preview: true }` and the two-proposal sample comparison |
 | `native-preview.mjs` | Standalone-only `animator_native_preview`: strict arguments, allowed-root containment and the prebuilt Rust sidecar |
-| `motion-library.mjs` | Standalone-only `animator_motion_library`: the root-contained snapshot store, joint-map suggestion and the retarget transfer composed over the document tools |
+| `motion-library.mjs` | Standalone-only `animator_motion_library`: the root-contained, lock-serialised snapshot store, joint-map suggestion and the retarget transfer composed over the document tools |
 | `storyboard.mjs` | `animator_storyboard`: pure frame-map planning, image budget and the revision-bound handle over either preview owner |
 | `comparison.mjs` | `animator_compare`: synchronized two-row planning, header/footer labelling and the bounded sheet over either preview owner |
 | `storyboard-detail.mjs` | `animator_storyboard` details: a crop, neighbouring poses or an onion skin copied out of one stored sheet capture without rendering again |
@@ -3397,7 +3397,8 @@ them as files below one host-configured root. There is no bundled catalog, so
 `source` is fixed to `saved` and the tool never reads an example project.
 
 The whole opt-in is one environment variable, the same root the standalone
-project files use:
+project files use, with the same absolute-path, existing-directory and
+canonical-`realpath` checks:
 
 ```sh
 AVENGINE_ANIMATOR_MCP_PROJECT_ROOT="$PWD/my-project" node animator/mcp/server.mjs
@@ -3423,9 +3424,9 @@ stored.
 | `context` | none | entry count, stored bytes, limits, actions |
 | `list` | optional `query`, `category`, `offset`, `limit` | newest-first metadata page and `total` |
 | `read` | `id`, optional `updated_at`, `include_document` | metadata and provenance; the RON text on request |
-| `save` | `base_revision`, `label`, `clip`, optional `category`, `file_name`, `id`, `overwrite`, `expected_updated_at` | the stored entry, `created` and `replaced_id` |
-| `apply` | `base_revision`, `id`, `target_clip`, optional `updated_at`, `node_map`, `bake_fps`, `target_stack` | new clip id, duration, mapped and unmatched joints |
-| `remove` | `id`, optional `expected_updated_at` | the removed id |
+| `save` | `base_revision`, `label`, `clip`, optional `category`, `file_name`, `id`, `overwrite`, `expected_updated_at` | the stored entry, `created`, `replaced_id` and the index `library_revision` |
+| `apply` | `base_revision`, `id`, `target_clip`, optional `updated_at`, `node_map`, `included_nodes`, `bake_fps`, `target_stack` | new clip id, duration, mapped and unmatched joints, `included` and `partial` for a selected subset |
+| `remove` | `id`, optional `expected_updated_at` | the removed id and the index `library_revision` |
 
 `save` requires the open document's exact revision and stores the RON text that
 `animator_export` produced at that revision, so a stale caller is refused with
@@ -3436,6 +3437,27 @@ with `existing_id`, an existing id is `duplicate_id`, and an
 replaces exactly the entry that owns the label and keeps its id, so a handle
 already held by a caller keeps working. Every write replaces one file by an
 atomic rename, and the index keeps `record_version` for a future migration.
+
+Two stdio servers may share one store, so a mutation is never a blind index
+overwrite. Each `save` and `remove` takes one exclusive `index.lock`, reads the
+index inside it, and only then writes. Waiters retry for about five seconds and
+then answer `library_busy`; a lock older than thirty seconds belonged to a
+process that died and is broken, so a crash cannot wedge the library. The index
+carries a monotonic `revision` and leaves it in the mutation result as
+`library_revision`; the rename is refused with `conflict` if the on-disk index
+no longer matches the revision that was read. Two saves that start together
+therefore serialize instead of one silently dropping the other's entry, and a
+concurrent save and remove leave exactly one coherent outcome. If the index
+write fails after its payload was written, the previous payload is restored or
+the new one removed, so a retried save and a reopened store see one state.
+
+`included_nodes` mirrors the editor's partial transfer: the listed source
+joints and their ancestors take part in the joint map, only the listed joints
+contribute transform tracks, source tracks outside the selection may stay
+unmapped instead of failing, and slots, attachments, draw order and events are
+not transferred. An empty list, an unknown id or a duplicate is refused by the
+runtime with its own `kind`, and a `node_map` entry for a source joint outside
+the selection is `invalid_argument`.
 
 `apply` is the editor's own transfer: it reads the stored snapshot, suggests a
 source-to-target joint map by exact id, then normalised name, then limb role and
@@ -3623,7 +3645,7 @@ node --test animator/mcp/tests/protocol-tools.mjs     # tools.json shape and bou
 node --test animator/mcp/tests/standalone.mjs         # standalone tool surface
 node --test animator/mcp/tests/standalone-validation.mjs # malformed requests and stale revisions over the JSON-RPC loop
 node --test animator/mcp/tests/standalone-checkpoint.mjs # checkpoint save, restore, compare, isolation over real WASM
-node --test animator/mcp/tests/standalone-motion-library.mjs # saved snapshots, collisions, retarget transfer and process-to-process persistence
+node --test animator/mcp/tests/standalone-motion-library.mjs # snapshots, collisions, partial transfer, shared-store serialisation and reopen
 node --test animator/mcp/tests/standalone-variants.mjs # two-proposal sample comparison over real WASM
 node --test animator/mcp/tests/standalone-mesh-weights.mjs  # mesh weight commands over real WASM
 node --test animator/mcp/tests/standalone-mesh-correctives.mjs # corrective shapes over real WASM

@@ -26,8 +26,8 @@
 // Run with: node --test animator/mcp/tests/standalone-motion-library.mjs
 
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import { mkdtemp, readFile } from "node:fs/promises";
+import { spawn, spawnSync } from "node:child_process";
+import { mkdir, mkdtemp, readdir, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { after, describe, test } from "node:test";
@@ -246,6 +246,60 @@ async function save(surface, args) {
   const body = bodyOf(await surface.library({ action: "save", ...args }));
   assert.equal(body.ok, true, JSON.stringify(body));
   return body.entry;
+}
+
+const initialize = { jsonrpc: "2.0", id: 1, method: "initialize", params: {} };
+const call = (id, name, args) => ({
+  jsonrpc: "2.0",
+  id,
+  method: "tools/call",
+  params: { name, arguments: args },
+});
+
+/** One stdio server run, as a promise so two of them can overlap. */
+function runServer(root, lines) {
+  return new Promise((resolveRun, rejectRun) => {
+    const child = spawn(process.execPath, [serverPath], {
+      env: {
+        ...process.env,
+        AVENGINE_ANIMATOR_MCP_BRIDGE: "",
+        AVENGINE_ANIMATOR_MCP_PROJECT_ROOT: root,
+      },
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.setEncoding("utf8").on("data", (chunk) => {
+      stdout += chunk;
+    });
+    child.stderr.setEncoding("utf8").on("data", (chunk) => {
+      stderr += chunk;
+    });
+    child.on("error", rejectRun);
+    child.on("close", (status) => resolveRun({ status, stdout, stderr }));
+    child.stdin.end(`${lines.map((line) => JSON.stringify(line)).join("\n")}\n`);
+  });
+}
+
+/** Assert one run succeeded and decode its JSON-RPC replies in order. */
+function repliesOf(run) {
+  assert.equal(run.status, 0, run.stderr);
+  return run.stdout
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => JSON.parse(line));
+}
+
+/** Tool result bodies of one run, in request order, skipping initialize. */
+function bodiesOf(run) {
+  return repliesOf(run)
+    .slice(1)
+    .map((reply) => JSON.parse(reply.result.content[0].text));
+}
+
+/** Payload file names currently stored below one root. */
+function payloadsOf(root) {
+  return readdir(join(root, ".animator", "motion-library", "payloads"));
 }
 
 describe("standalone motion library", () => {
@@ -719,6 +773,338 @@ describe("standalone motion library", () => {
     const applied = JSON.parse(replies[4].result.content[0].text);
     assert.equal(applied.ok, true, JSON.stringify(applied));
     assert.equal(applied.clip_id, "from_disk");
+  });
+
+  test("serialises saves from two stdio processes without losing an entry", async () => {
+    const root = await mkdtemp(join(tmpdir(), "animator-motion-library-"));
+    const saveRun = (label) => [
+      initialize,
+      call(2, "animator_open", { content: SOURCE }),
+      call(3, "animator_motion_library", { action: "save", base_revision: 0, label, clip: "walk" }),
+    ];
+    const [left, right] = await Promise.all([
+      runServer(root, saveRun("Left Walk")),
+      runServer(root, saveRun("Right Walk")),
+    ]);
+    const saved = [left, right].map((run, index) => {
+      const body = bodiesOf(run)[1];
+      assert.equal(body.ok, true, `save ${index}: ${JSON.stringify(body)}`);
+      return body;
+    });
+    assert.deepEqual(
+      saved.map((body) => body.library_revision).sort(),
+      [1, 2],
+      "both writes bumped one shared index revision",
+    );
+    const listed = bodiesOf(
+      await runServer(root, [initialize, call(2, "animator_motion_library", { action: "list" })]),
+    )[0];
+    assert.equal(listed.total, 2);
+    assert.deepEqual(listed.entries.map((entry) => entry.label).sort(), ["Left Walk", "Right Walk"]);
+    const files = await payloadsOf(root);
+    assert.equal(files.filter((name) => name.endsWith(".json")).length, 2);
+    assert.deepEqual(files.filter((name) => !name.endsWith(".json")), [], "no temporary or lock file is left");
+  });
+
+  test("refuses the second of two concurrent saves for one label", async () => {
+    const root = await mkdtemp(join(tmpdir(), "animator-motion-library-"));
+    const saveRun = [
+      initialize,
+      call(2, "animator_open", { content: SOURCE }),
+      call(3, "animator_motion_library", { action: "save", base_revision: 0, label: "Twin Walk", clip: "walk" }),
+    ];
+    const bodies = (await Promise.all([runServer(root, saveRun), runServer(root, saveRun)])).map(
+      (run) => bodiesOf(run)[1],
+    );
+    assert.equal(bodies.filter((body) => body.ok === true).length, 1, JSON.stringify(bodies));
+    assert.deepEqual(
+      bodies.filter((body) => body.ok !== true).map((body) => body.error.code),
+      ["duplicate_label"],
+    );
+    const listed = bodiesOf(
+      await runServer(root, [initialize, call(2, "animator_motion_library", { action: "list" })]),
+    )[0];
+    assert.equal(listed.total, 1);
+    assert.equal(listed.entries[0].label, "Twin Walk");
+  });
+
+  test("serialises a concurrent overwrite and remove into one coherent store", async () => {
+    const root = await mkdtemp(join(tmpdir(), "animator-motion-library-"));
+    const entry = bodiesOf(
+      await runServer(root, [
+        initialize,
+        call(2, "animator_open", { content: SOURCE }),
+        call(3, "animator_motion_library", { action: "save", base_revision: 0, label: "Shared Walk", clip: "walk" }),
+      ]),
+    )[1].entry;
+    const [wrote, erased] = await Promise.all([
+      runServer(root, [
+        initialize,
+        call(2, "animator_open", { content: SOURCE }),
+        call(3, "animator_motion_library", {
+          action: "save",
+          base_revision: 0,
+          label: "Shared Walk",
+          clip: "walk",
+          overwrite: true,
+          expected_updated_at: entry.updated_at,
+        }),
+      ]),
+      runServer(root, [
+        initialize,
+        call(2, "animator_motion_library", {
+          action: "remove",
+          id: entry.id,
+          expected_updated_at: entry.updated_at,
+        }),
+      ]),
+    ]);
+    const results = [bodiesOf(wrote)[1], bodiesOf(erased)[0]];
+    assert.equal(results.filter((body) => body.ok === true).length, 1, JSON.stringify(results));
+    assert.deepEqual(
+      results.filter((body) => body.ok !== true).map((body) => body.error.code),
+      ["conflict"],
+    );
+    const winnerSaved = results[0].ok === true;
+    const listed = bodiesOf(
+      await runServer(root, [initialize, call(2, "animator_motion_library", { action: "list" })]),
+    )[0];
+    assert.equal(listed.total, winnerSaved ? 1 : 0);
+    const files = await payloadsOf(root);
+    assert.equal(files.filter((name) => name.endsWith(".json")).length, listed.total);
+  });
+
+  test("refuses a stale overwrite from another process and keeps the newer entry", async () => {
+    const root = await mkdtemp(join(tmpdir(), "animator-motion-library-"));
+    const saved = bodiesOf(
+      await runServer(root, [
+        initialize,
+        call(2, "animator_open", { content: SOURCE }),
+        call(3, "animator_motion_library", { action: "save", base_revision: 0, label: "Studio Walk", clip: "walk" }),
+      ]),
+    )[1];
+    const newer = bodiesOf(
+      await runServer(root, [
+        initialize,
+        call(2, "animator_open", { content: SOURCE }),
+        call(3, "animator_motion_library", {
+          action: "save",
+          base_revision: 0,
+          label: "Studio Walk",
+          clip: "walk",
+          overwrite: true,
+          expected_updated_at: saved.entry.updated_at,
+        }),
+      ]),
+    )[1];
+    assert.equal(newer.ok, true, JSON.stringify(newer));
+    assert.ok(newer.entry.updated_at > saved.entry.updated_at);
+    const refused = bodiesOf(
+      await runServer(root, [
+        initialize,
+        call(2, "animator_open", { content: SOURCE }),
+        call(3, "animator_motion_library", {
+          action: "save",
+          base_revision: 0,
+          label: "Studio Walk",
+          clip: "walk",
+          overwrite: true,
+          expected_updated_at: saved.entry.updated_at,
+        }),
+      ]),
+    )[1];
+    assert.equal(refused.error.code, "conflict");
+    assert.equal(refused.error.expected, saved.entry.updated_at);
+    assert.equal(refused.error.actual, newer.entry.updated_at);
+    const listed = bodiesOf(
+      await runServer(root, [initialize, call(2, "animator_motion_library", { action: "list" })]),
+    )[0];
+    assert.equal(listed.total, 1);
+    assert.equal(listed.entries[0].updated_at, newer.entry.updated_at);
+  });
+
+  test("reopens the store with the same pins and index revision", async () => {
+    const root = await mkdtemp(join(tmpdir(), "animator-motion-library-"));
+    const first = bodiesOf(
+      await runServer(root, [
+        initialize,
+        call(2, "animator_open", { content: SOURCE }),
+        call(3, "animator_motion_library", { action: "save", base_revision: 0, label: "Studio Walk", clip: "walk" }),
+      ]),
+    )[1];
+    assert.equal(first.library_revision, 1);
+    const reopened = bodiesOf(
+      await runServer(root, [initialize, call(2, "animator_motion_library", { action: "list" })]),
+    )[0];
+    assert.equal(reopened.total, 1);
+    const pin = reopened.entries[0].updated_at;
+    const second = bodiesOf(
+      await runServer(root, [
+        initialize,
+        call(2, "animator_open", { content: SOURCE }),
+        call(3, "animator_motion_library", {
+          action: "save",
+          base_revision: 0,
+          label: "Studio Walk",
+          clip: "walk",
+          overwrite: true,
+          expected_updated_at: pin,
+        }),
+      ]),
+    )[1];
+    assert.equal(second.ok, true, JSON.stringify(second));
+    assert.equal(second.created, false);
+    assert.equal(second.replaced_id, reopened.entries[0].id);
+    assert.equal(second.library_revision, 2);
+    assert.ok(second.entry.updated_at > pin);
+    const read = bodiesOf(
+      await runServer(root, [
+        initialize,
+        call(2, "animator_motion_library", {
+          action: "read",
+          id: reopened.entries[0].id,
+          include_document: true,
+        }),
+      ]),
+    )[0];
+    assert.equal(read.ok, true, JSON.stringify(read));
+    assert.ok(read.document.ron.includes("skeleton"));
+  });
+
+  test("keeps the store intact when a write fails", async () => {
+    const surface = await open();
+    try {
+      await load(surface, SOURCE);
+      const first = await save(surface, { base_revision: 0, label: "Studio Walk", clip: "walk" });
+      const payloads = join(surface.root, ".animator", "motion-library", "payloads");
+      // A directory at the payload path makes the atomic rename fail, which is
+      // the same failure an unwritable disk would raise.
+      await mkdir(join(payloads, "blocked.json"));
+      const failed = bodyOf(
+        await surface.library({
+          action: "save",
+          base_revision: 0,
+          label: "Blocked",
+          clip: "walk",
+          id: "blocked",
+        }),
+      );
+      assert.equal(failed.ok, false);
+      assert.equal(failed.error.code, "library_unavailable");
+      assert.deepEqual(
+        (await payloadsOf(surface.root)).sort(),
+        [`${first.id}.json`, "blocked.json"].sort(),
+        "a failed write leaves no temporary or orphan payload",
+      );
+      const listed = bodyOf(await surface.library({ action: "list" }));
+      assert.equal(listed.total, 1);
+      const read = bodyOf(
+        await surface.library({ action: "read", id: first.id, include_document: true }),
+      );
+      assert.equal(read.ok, true);
+      assert.equal(read.entry.updated_at, first.updated_at);
+    } finally {
+      await surface.close();
+    }
+  });
+
+  test("transfers only the selected source joints, matching the editor", async () => {
+    const surface = await open();
+    try {
+      const rows = [...SOURCE_NODES, ["antenna", "Antenna", "root"]];
+      const extraSource = document({
+        name: "extra_source",
+        nodes: rows,
+        clip: "walk",
+        tracks: Object.fromEntries(
+          rows.map(([id]) => [id, { rotation: rotationKeys([0, 0.3]) }]),
+        ),
+      });
+      await load(surface, extraSource);
+      const entry = await save(surface, { base_revision: 0, label: "Partial", clip: "walk" });
+      await load(surface, TARGET);
+
+      const whole = bodyOf(
+        await surface.library({ action: "apply", base_revision: 0, id: entry.id, target_clip: "whole" }),
+      );
+      assert.equal(whole.ok, false, "the antenna has no counterpart in a full-body transfer");
+      assert.equal(whole.error.code, "retarget_error");
+
+      const partial = bodyOf(
+        await surface.library({
+          action: "apply",
+          base_revision: 0,
+          id: entry.id,
+          target_clip: "arms",
+          included_nodes: ["upper_arm.L"],
+        }),
+      );
+      assert.equal(partial.ok, true, JSON.stringify(partial));
+      assert.equal(partial.revision, 1);
+      assert.equal(partial.included, 1);
+      assert.equal(partial.partial, true);
+      assert.equal(partial.mapped, 2, "the selection and its parent are mapped for hierarchy");
+      assert.deepEqual(partial.unmatched, [], "joints outside the selection are not reported");
+      const arms = bodyOf(await surface.call("animator_inspect", { mode: "snapshot" })).document.clips[1];
+      assert.deepEqual(arms.transform_tracks.map((track) => track.node), ["left_arm"]);
+
+      const descendant = bodyOf(
+        await surface.library({
+          action: "apply",
+          base_revision: 1,
+          id: entry.id,
+          target_clip: "forearm",
+          included_nodes: ["forearm.L"],
+        }),
+      );
+      assert.equal(descendant.ok, true, JSON.stringify(descendant));
+      assert.equal(descendant.mapped, 3, "selected joint, its parent and the root are mapped");
+      const forearm = bodyOf(await surface.call("animator_inspect", { mode: "snapshot" })).document.clips[2];
+      assert.deepEqual(forearm.transform_tracks.map((track) => track.node), ["left_forearm"]);
+
+      const outside = bodyOf(
+        await surface.library({
+          action: "apply",
+          base_revision: 2,
+          id: entry.id,
+          target_clip: "outside",
+          included_nodes: ["upper_arm.L"],
+          node_map: { antenna: "root" },
+        }),
+      );
+      assert.equal(outside.error.code, "invalid_argument");
+      assert.equal(outside.revision, 2, "a refused partial transfer writes nothing");
+
+      const empty = bodyOf(
+        await surface.library({
+          action: "apply",
+          base_revision: 2,
+          id: entry.id,
+          target_clip: "empty",
+          included_nodes: [],
+        }),
+      );
+      assert.equal(empty.ok, false);
+      assert.equal(empty.revision, 2);
+      assert.equal(empty.error.code, "retarget_error");
+      assert.equal(empty.error.kind, "empty_included_nodes");
+
+      const duplicate = bodyOf(
+        await surface.library({
+          action: "apply",
+          base_revision: 2,
+          id: entry.id,
+          target_clip: "duplicate",
+          included_nodes: ["upper_arm.L", "upper_arm.L"],
+        }),
+      );
+      assert.equal(duplicate.ok, false);
+      assert.equal(duplicate.error.code, "retarget_error");
+      assert.equal(duplicate.error.kind, "duplicate_included_node");
+      assert.equal(duplicate.revision, 2);
+    } finally {
+      await surface.close();
+    }
   });
 });
 

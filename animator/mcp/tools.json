@@ -5625,6 +5625,16 @@
           },
           "description": "Source joint ID to target joint ID overrides for the suggested map. Distinct targets required."
         },
+        "included_nodes": {
+          "type": "array",
+          "maxItems": 512,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "description": "Source joint IDs for a partial transfer; only these transform tracks move, ancestors are mapped for hierarchy and source tracks outside the selection may stay unmapped."
+        },
         "bake_fps": {
           "type": "integer",
           "minimum": 1,
@@ -5660,6 +5670,7 @@
             "file_name": false,
             "overwrite": false,
             "target_clip": false,
+            "included_nodes": false,
             "node_map": false,
             "bake_fps": false,
             "target_stack": false
@@ -5680,6 +5691,7 @@
             "file_name": false,
             "overwrite": false,
             "target_clip": false,
+            "included_nodes": false,
             "node_map": false,
             "bake_fps": false,
             "target_stack": false
@@ -5702,6 +5714,7 @@
             "file_name": false,
             "overwrite": false,
             "target_clip": false,
+            "included_nodes": false,
             "node_map": false,
             "bake_fps": false,
             "target_stack": false
@@ -5728,6 +5741,7 @@
             "file_name": false,
             "overwrite": false,
             "target_clip": false,
+            "included_nodes": false,
             "node_map": false,
             "bake_fps": false,
             "target_stack": false
@@ -5748,6 +5762,7 @@
             "updated_at": false,
             "include_document": false,
             "target_clip": false,
+            "included_nodes": false,
             "node_map": false,
             "bake_fps": false,
             "target_stack": false
