@@ -186,7 +186,7 @@ MCP server suites live in `animator/mcp/tests` and are listed in the
   and its `wgpu` adapter, built as a separate package so a browser without
   WebGPU loads no GPU code.
 - [`mcp/`](mcp/README.md) — Node stdio MCP server (`server.mjs`) over a
-  standalone WebAssembly store, plus its test suites and the twenty-one
+  standalone WebAssembly store, plus its test suites and the twenty-two
   `tools/list` definitions.
 - [`crates/cli/`](crates/cli/README.md) — `avengine-animator-cli`. Standalone
   batch binary for validation, inspection, sampling, RON/JSON conversion and

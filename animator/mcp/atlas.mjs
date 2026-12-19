@@ -90,6 +90,14 @@ export const MAX_PREVIEW_PIXELS = 12 * 512 * 512;
 export const MAX_PREVIEW_BYTES = 4_718_592;
 /** Transparent gutter the record reserves around every cell, in pixels. */
 export const ATLAS_PADDING = 1;
+/** Caption lines one preview cell carries: id and name, page rect, source. */
+export const PREVIEW_CAPTION_LINES = 3;
+/** Largest nearest magnification applied to one tiny preview region. */
+export const MAX_PREVIEW_UPSCALE = 4;
+/** Leading characters of a caption line that truncation never cuts. */
+const CAPTION_PREFIX_CHARS = 6;
+/** Characters of the stable region id inside one caption. */
+const SHORT_REGION_ID_CHARS = 4;
 
 const ASSET_ID_PATTERN = /^[A-Za-z_][A-Za-z0-9_.:-]{0,127}$/;
 const QUARTER_TURNS = Object.freeze([0, 90, 180, 270]);
@@ -1044,25 +1052,41 @@ function regionById(pages, id) {
  *
  * The bundled font advances six pixels per character, so a longer line is
  * shortened with an explicit ellipsis rather than clipped into a different
- * label. The geometry is recomputed for the shortened lines, which can raise
- * the font scale of a short label.
+ * label. The leading `keep` characters survive so a stable region id is never
+ * cut, and the tail survives so a meaningful suffix such as a file extension
+ * or a trim marker still names the artwork. The geometry is recomputed for
+ * the shortened lines, which can raise the font scale of a short label.
  */
-function truncateLines(lines, capacity) {
-  return lines.map((line) =>
-    line.length <= capacity ? line : `${line.slice(0, Math.max(1, capacity - 3))}...`,
-  );
+function fitLine(line, capacity, keep) {
+  if (line.length <= capacity) return line;
+  const head = Math.max(0, Math.min(keep, capacity - 1));
+  const room = capacity - head - 3;
+  if (room <= 0) return line.slice(0, capacity);
+  const tail = Math.max(1, Math.min(room, Math.ceil(room / 3)));
+  const middle = room - tail;
+  return `${line.slice(0, head)}${line.slice(head, head + middle)}...${line.slice(-tail)}`;
+}
+
+/** Fit every caption line of one cell, keeping only the first line's prefix. */
+function fitLines(lines, capacity, keep = 0) {
+  return lines.map((line, index) => fitLine(line, capacity, index === 0 ? keep : 0));
 }
 
 /**
  * Compose one labelled preview sheet from selected regions.
  *
  * The artwork keeps its own alpha on a transparent backdrop, so a trimmed
- * region shows exactly its opaque pixels. Each cell's caption band carries the
- * asset name, the page coordinates, the original source dimensions and the trim
- * or rotation marker, and never overlaps the artwork.
+ * region shows exactly its opaque pixels. Each cell's caption band reserves
+ * room for every caption line and carries the stable short id and asset name,
+ * the page coordinates, the original source dimensions and the zoom, trim or
+ * rotation markers. Artwork is centred inside the cell, so the reserved gutter
+ * keeps neighbouring sprites apart, and no label pixel can reach the artwork
+ * or run past the sheet edge.
  *
- * @param {ReadonlyArray<{lines: string[], image: object|null}>} cells Cells in
- *   row-major order; `image: null` renders a hollow cell for a missing sheet.
+ * @param {ReadonlyArray<{lines: string[], keep?: number, image: object|null}>} cells
+ *   Cells in row-major order; `image: null` renders a hollow cell for a
+ *   missing sheet, and `keep` is how many leading characters survive a
+ *   shortened first line.
  * @returns {{image: object, geometry: object, chips: object[], texts: string[][]}}
  */
 function composePreview(cells, { cellWidth, cellHeight, columns }) {
@@ -1071,12 +1095,13 @@ function composePreview(cells, { cellWidth, cellHeight, columns }) {
     cell_width: cellWidth,
     cell_height: cellHeight,
     max_chars: 1,
+    line_count: PREVIEW_CAPTION_LINES,
   });
   let capacity = Math.max(
     4,
     Math.floor((cellWidth - 2 * geometry.inset) / geometry.advance),
   );
-  let texts = cells.map((cell) => truncateLines(cell.lines, capacity));
+  let texts = cells.map((cell) => fitLines(cell.lines, capacity, cell.keep ?? 0));
   geometry = labelGeometry({
     cell_width: cellWidth,
     cell_height: cellHeight,
@@ -1084,9 +1109,10 @@ function composePreview(cells, { cellWidth, cellHeight, columns }) {
       (widest, lines) => Math.max(widest, ...lines.map((line) => line.length)),
       1,
     ),
+    line_count: PREVIEW_CAPTION_LINES,
   });
   capacity = Math.max(4, Math.floor((cellWidth - 2 * geometry.inset) / geometry.advance));
-  texts = cells.map((cell) => truncateLines(cell.lines, capacity));
+  texts = cells.map((cell) => fitLines(cell.lines, capacity, cell.keep ?? 0));
   const band = geometry.band_height;
   const width = cellWidth * columns;
   const height = rows * (cellHeight + band);
@@ -1186,6 +1212,7 @@ function limitsOf(extra) {
     max_cell_side: MAX_CELL_SIDE,
     max_preview_pixels: MAX_PREVIEW_PIXELS,
     max_preview_bytes: MAX_PREVIEW_BYTES,
+    max_preview_upscale: MAX_PREVIEW_UPSCALE,
     ...(isPlainObject(extra) ? extra : {}),
   };
 }
@@ -1265,6 +1292,15 @@ async function previewCall(root, request) {
     );
   }
   const columns = Math.min(request.columns ?? Math.min(4, cells.length), cells.length);
+  const probe = labelGeometry({
+    cell_width: request.cell_width,
+    cell_height: request.cell_height,
+    max_chars: 1,
+    line_count: PREVIEW_CAPTION_LINES,
+  });
+  // The artwork never touches its cell edge: the reserved gutter keeps
+  // neighbouring sprites apart and the caption band clear of the pixels.
+  const gutter = probe.padding;
   const prepared = [];
   const reported = [];
   for (const [index, { page, region }] of cells.entries()) {
@@ -1279,26 +1315,38 @@ async function previewCall(root, request) {
         ...regionRow(page, region, { available: false, code: error.code, message: error.message }),
         rendered: false,
       });
-      prepared.push({ image: null, lines: previewLines(index, region) });
+      prepared.push({ image: null, lines: previewLines(page, region), keep: CAPTION_PREFIX_CHARS });
       continue;
     }
-    const ratio = Math.min(
-      1,
-      request.cell_width / pixels.visible.width,
-      request.cell_height / pixels.visible.height,
+    // Small regions are magnified with nearest pixels, bounded so a single
+    // frame never fills the sheet with one sprite, and the caption states the
+    // applied zoom; larger regions still shrink to fit the cell.
+    const areaWidth = Math.max(1, request.cell_width - 2 * gutter);
+    const areaHeight = Math.max(1, request.cell_height - 2 * gutter);
+    const fit = Math.min(
+      areaWidth / pixels.visible.width,
+      areaHeight / pixels.visible.height,
+      MAX_PREVIEW_UPSCALE,
     );
     const fitted = resampleImage(
       pixels.visible,
-      Math.max(1, Math.floor(pixels.visible.width * ratio)),
-      Math.max(1, Math.floor(pixels.visible.height * ratio)),
+      Math.max(1, Math.floor(pixels.visible.width * fit)),
+      Math.max(1, Math.floor(pixels.visible.height * fit)),
     );
-    prepared.push({ image: fitted, lines: previewLines(index, region) });
+    const zoom = Number((fitted.width / pixels.visible.width).toFixed(2));
+    prepared.push({
+      image: fitted,
+      lines: previewLines(page, region, zoom),
+      keep: CAPTION_PREFIX_CHARS,
+    });
     reported.push({
       ...regionRow(page, region, pixels.alpha),
       rendered: true,
       cell: {
         width: fitted.width,
         height: fitted.height,
+        scale: zoom,
+        source: { width: pixels.visible.width, height: pixels.visible.height },
       },
     });
   }
@@ -1343,6 +1391,8 @@ async function previewCall(root, request) {
       labels: {
         geometry: composed.geometry,
         texts: composed.texts,
+        lines: PREVIEW_CAPTION_LINES,
+        gutter,
       },
       limits: limitsOf({ min_cell_side: MIN_CELL_SIDE }),
     },
@@ -1350,13 +1400,26 @@ async function previewCall(root, request) {
   );
 }
 
-/** The caption lines of one preview cell, numbered by its place in the sheet. */
-function previewLines(index, region) {
+/** Stable four-hex id of one region, distinct from its place in a preview. */
+function shortRegionId(page, region) {
+  return sha256(regionId(page, region)).slice(0, SHORT_REGION_ID_CHARS);
+}
+
+/**
+ * The caption lines of one preview cell.
+ *
+ * The first line leads with the region's stable short id, so two captions
+ * stay distinct after truncation even when their names share a prefix. The
+ * tail keeps the source dimensions, the bounded magnification applied to a
+ * tiny region and the trim or quarter-turn markers the record declares.
+ */
+function previewLines(page, region, zoom = 1) {
   const lines = [
-    `#${index + 1} ${region.asset}`,
+    `#${shortRegionId(page, region)} ${region.asset}`,
     `${region.x}:${region.y} ${region.width}x${region.height}`,
   ];
   const tail = [`src ${region.source.width}x${region.source.height}`];
+  if (zoom !== 1) tail.push(`${zoom}x`);
   if (region.rotated !== 0) tail.push(`r${region.rotated}`);
   if (region.trim !== null) tail.push(`t${region.trim.width}x${region.trim.height}`);
   lines.push(tail.join(" "));

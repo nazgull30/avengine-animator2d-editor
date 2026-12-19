@@ -278,8 +278,18 @@ export function encodePng({ width, height, pixels }) {
  * cell pixel is the ceiling, one is the floor, and the widest label steps the
  * scale down until it fits the cell width. Every value is an integer, which
  * keeps painting and `readLabelText` aligned to the same pixels.
+ *
+ * `line_count` reserves vertical room for every caption line a caller paints.
+ * Two is the storyboard default; the atlas preview asks for three so its
+ * source line never spills into the next row or past the sheet edge.
  */
-export function labelGeometry({ cell_width: cellWidth, cell_height: cellHeight, max_chars: maxChars }) {
+export function labelGeometry({
+  cell_width: cellWidth,
+  cell_height: cellHeight,
+  max_chars: maxChars,
+  line_count: lineCount = 2,
+}) {
+  const lines = Number.isSafeInteger(lineCount) && lineCount >= 1 ? lineCount : 2;
   let scale = Math.min(cellWidth, cellHeight) >= 128 ? 2 : 1;
   let inset = 2 * scale;
   const textWidth = () => maxChars * ADVANCE * scale - scale + 2 * PADDING * scale;
@@ -287,10 +297,11 @@ export function labelGeometry({ cell_width: cellWidth, cell_height: cellHeight, 
     scale -= 1;
     inset = 2 * scale;
   }
-  const textHeight = 2 * GLYPH_HEIGHT * scale + LINE_GAP * scale;
+  const textHeight = (lines * GLYPH_HEIGHT + (lines - 1) * LINE_GAP) * scale;
   return {
     scale,
     inset,
+    line_count: lines,
     advance: ADVANCE * scale,
     glyph_width: GLYPH_WIDTH * scale,
     glyph_height: GLYPH_HEIGHT * scale,

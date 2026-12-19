@@ -440,8 +440,8 @@ describe("animator_atlas preview", () => {
             `${at("props.json")}#torch`,
             `${at("props.json")}#crate`,
           ],
-          cell_width: 96,
-          cell_height: 96,
+          cell_width: 256,
+          cell_height: 256,
           columns: 2,
         },
       ],
@@ -450,8 +450,8 @@ describe("animator_atlas preview", () => {
     assert.equal(body.ok, true, JSON.stringify(body));
     assert.equal(body.returned, 4);
     assert.equal(body.columns, 2);
-    assert.equal(body.sheet.width, 192);
-    assert.ok(body.sheet.height > 2 * 96, "each row keeps a caption band below the artwork");
+    assert.equal(body.sheet.width, 512);
+    assert.ok(body.sheet.height > 2 * 256, "each row keeps a caption band below the artwork");
     const image = decodePng(Buffer.from(results.bodies.get(1).content[1].data, "base64"));
     assert.equal(image.width, body.sheet.width);
     assert.equal(image.height, body.sheet.height);
@@ -466,16 +466,29 @@ describe("animator_atlas preview", () => {
     assert.equal(hand.asset, "arm.L");
     const trimmed = body.cells[1];
     assert.deepEqual(trimmed.trim, { x: 4, y: 4, width: 8, height: 8 });
-    assert.deepEqual(trimmed.cell, { width: 8, height: 8 });
+    assert.deepEqual(trimmed.cell, {
+      width: 32,
+      height: 32,
+      scale: 4,
+      source: { width: 8, height: 8 },
+    });
     const torch = body.cells[2];
     assert.equal(torch.rotated, 90);
-    assert.deepEqual(torch.cell, { width: 10, height: 12 });
+    assert.deepEqual(torch.cell, {
+      width: 40,
+      height: 48,
+      scale: 4,
+      source: { width: 10, height: 12 },
+    });
     assert.deepEqual(torch.alpha.bbox, [1, 2, 1, 1]);
 
     // The caption of every cell names the asset, the page coordinates and the
     // original dimensions, and the returned image really carries the ink.
-    assert.deepEqual(body.labels.texts[0], ["#1 arm.L", "0:0 16x16", "src 16x16"]);
-    assert.deepEqual(body.labels.texts[2], ["#3 torch", "0:0 12x10", "src 10x12 r90"]);
+    assert.match(body.labels.texts[0][0], /^#[0-9a-f]{4} arm\.L$/);
+    assert.deepEqual(body.labels.texts[0].slice(1), ["0:0 16x16", "src 16x16 4x"]);
+    assert.match(body.labels.texts[2][0], /^#[0-9a-f]{4} torch$/);
+    assert.deepEqual(body.labels.texts[2].slice(1), ["0:0 12x10", "src 10x12 4x r90"]);
+    assert.notEqual(body.labels.texts[0][0].slice(0, 5), body.labels.texts[2][0].slice(0, 5));
     const chip = body.cells[0].chip;
     let ink = 0;
     for (let y = chip.y; y < chip.y + chip.height; y += 1) {
@@ -509,12 +522,144 @@ describe("animator_atlas preview", () => {
       body.cells.map((cell) => cell.asset),
       ["cape", "hand"],
     );
-    // A 12x12 region is copied at its own size, a 8x8 one too; nothing is
-    // enlarged past the cell.
+    // Small regions are magnified with nearest pixels, bounded by the cell
+    // and the stated zoom ceiling, so a tiny sprite stays identifiable.
+    assert.equal(body.limits.max_preview_upscale, 4);
     assert.deepEqual(body.cells.map((cell) => cell.cell), [
-      { width: 12, height: 12 },
-      { width: 8, height: 8 },
+      { width: 28, height: 28, scale: 2.33, source: { width: 12, height: 12 } },
+      { width: 28, height: 28, scale: 3.5, source: { width: 8, height: 8 } },
     ]);
+    for (const cell of body.cells) {
+      assert.ok(cell.cell.scale <= body.limits.max_preview_upscale);
+      assert.ok(cell.cell.width <= 32 - 2 * body.labels.gutter);
+    }
+  });
+  test("reserves room for all three caption lines without clipping a row", () => {
+    const results = runStdio(root, [
+      [
+        1,
+        "animator_atlas",
+        {
+          operation: "preview",
+          paths: [at("hero.json")],
+          cell_width: 32,
+          cell_height: 32,
+          columns: 2,
+        },
+      ],
+    ]);
+    const body = envelope(results, 1);
+    assert.equal(body.ok, true, JSON.stringify(body));
+    const geometry = body.labels.geometry;
+    assert.equal(body.labels.lines, 3);
+    assert.equal(geometry.line_count, 3);
+    // The band reserves three glyph rows, two gaps and both paddings.
+    assert.equal(geometry.band_height, (3 * 7 + 2 * 2) * geometry.scale + 4 * geometry.scale);
+    const image = decodePng(Buffer.from(results.bodies.get(1).content[1].data, "base64"));
+    const last = body.cells[body.cells.length - 1].chip;
+    // The final band ends exactly at the sheet edge, so nothing is cut off.
+    assert.equal(last.y + last.height, body.sheet.height);
+    for (const cell of body.cells) {
+      const chip = cell.chip;
+      assert.ok(chip.y + chip.height <= body.sheet.height, `${cell.asset} band stays on the sheet`);
+      const thirdY = chip.y + geometry.padding + 2 * (geometry.glyph_height + geometry.line_gap);
+      assert.ok(
+        thirdY + geometry.glyph_height <= chip.y + chip.height,
+        `${cell.asset} third line inside its band`
+      );
+      let ink = 0;
+      for (let y = thirdY; y < thirdY + geometry.glyph_height; y += 1) {
+        for (let x = chip.x; x < chip.x + chip.width; x += 1) {
+          const [r, g, b] = pixelAt(image, x, y);
+          if (r + g + b > 240) ink += 1;
+        }
+      }
+      assert.ok(ink > 0, `${cell.asset} third caption line is painted`);
+      assert.ok(cell.cell.width <= 32 - 2 * body.labels.gutter, `${cell.asset} keeps its gutter`);
+    }
+  });
+
+  test("magnifies a tiny region with a bounded nearest zoom and states it", () => {
+    const results = runStdio(root, [
+      [
+        1,
+        "animator_atlas",
+        {
+          operation: "preview",
+          paths: [at("props.json")],
+          regions: [`${at("props.json")}#crate`],
+          cell_width: 96,
+          cell_height: 96,
+        },
+      ],
+    ]);
+    const body = envelope(results, 1);
+    assert.equal(body.ok, true, JSON.stringify(body));
+    assert.equal(body.limits.max_preview_upscale, 4);
+    const crate = body.cells[0];
+    // A 4x4 visible region is magnified four times, never past the bound, and
+    // reports both its rendered size and its true source pixels.
+    assert.deepEqual(crate.cell, {
+      width: 16,
+      height: 16,
+      scale: 4,
+      source: { width: 4, height: 4 },
+    });
+    assert.deepEqual(crate.alpha.bbox, [2, 2, 4, 4]);
+    assert.deepEqual(body.labels.texts[0].slice(1), ["16:0 8x8", "src 8x8 4x t4x4"]);
+    assert.ok(crate.cell.width <= 96 - 2 * body.labels.gutter);
+  });
+
+  test("keeps truncated names distinct with stable short ids and suffixes", async () => {
+    await writeFile(
+      join(root, at("long.json")),
+      JSON.stringify({
+        format: "avengine.texture-atlas",
+        version: 1,
+        image: "hero.png",
+        size: { width: 64, height: 32 },
+        regions: [
+          {
+            asset: "character_upper_arm_sleeve_left",
+            x: 0,
+            y: 0,
+            width: 16,
+            height: 16,
+            source: { width: 16, height: 16 },
+          },
+          {
+            asset: "character_upper_arm_sleeve_right",
+            x: 16,
+            y: 0,
+            width: 16,
+            height: 16,
+            source: { width: 16, height: 16 },
+          },
+        ],
+      }),
+    );
+    const args = {
+      operation: "preview",
+      paths: [at("long.json")],
+      cell_width: 96,
+      cell_height: 96,
+      columns: 2,
+    };
+    const results = runStdio(root, [
+      [1, "animator_atlas", args],
+      [2, "animator_atlas", args],
+    ]);
+    const first = envelope(results, 1);
+    const second = envelope(results, 2);
+    assert.equal(first.ok, true, JSON.stringify(first));
+    // The ids come from the region, not from the place in this preview.
+    assert.deepEqual(second.labels.texts, first.labels.texts);
+    for (const lines of first.labels.texts) {
+      assert.match(lines[0], /^#[0-9a-f]{4} /);
+      assert.ok(lines[0].endsWith("ft") || lines[0].endsWith("ht"), lines[0]);
+    }
+    assert.notEqual(first.labels.texts[0][0].slice(0, 5), first.labels.texts[1][0].slice(0, 5));
+    assert.notEqual(first.labels.texts[0][0], first.labels.texts[1][0]);
   });
 });
 
@@ -541,6 +686,7 @@ describe("animator_atlas refusals", () => {
       [18, "animator_atlas", { operation: "read", paths: [at("hero.json")] }],
       [19, "animator_atlas", { operation: "pages", paths: [at("hero.json"), at("props.json")], include_sha256: "yes" }],
       [20, "animator_atlas", { operation: "preview", paths: [at("hero.json")], asset: "arm.L", limit: 1, columns: 5 }],
+      [21, "animator_atlas", { operation: "preview", paths: [at("hero.json")], regions: Array.from({ length: 13 }, () => `${at("hero.json")}#arm.L`) }],
     ]);
     const codes = [
       "path_escape",
@@ -563,6 +709,7 @@ describe("animator_atlas refusals", () => {
       "invalid_argument",
       "invalid_argument",
       "invalid_argument",
+      "too_many_regions",
     ];
     codes.forEach((code, index) => {
       const body = envelope(results, index + 1);
