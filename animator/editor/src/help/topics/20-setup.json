@@ -218,7 +218,8 @@
         "tips": [
           "Weights on one point always sum to one, so the bind pose reproduces the authored shape exactly. A driver that sits in the chain or below it is rejected as a cycle without changing the document.",
           "Toggle **Closed path** for a loop. An open path clamps the last joints and a closed one wraps them.",
-          "**Chain scale** pins the first joint to the path and stretches each bone until its tip reaches the next sampled point, so the chain spans the curve instead of keeping its authored lengths. The last bone keeps its scale and follows the tangent."
+          "**Chain scale** pins the first joint to the path and stretches each bone until its tip reaches the next sampled point, so the chain spans the curve instead of keeping its authored lengths. The last bone keeps its scale and follows the tangent.",
+          "Placement sets joint positions only. An authored shear key on a chain joint survives seating, tilts that bone and stays editable in the transform rows, so a refined slant never needs a second path."
         ]
       },
       {

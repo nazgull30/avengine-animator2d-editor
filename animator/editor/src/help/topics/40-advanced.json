@@ -418,6 +418,7 @@
         "paragraphs": [
           "A connected server acts on the editor's current session, revision and undo history. It can open a project, inspect and export the document, sample motion, analyse motion, apply commands, undo and redo, generate a breathing or walk cycle loop, and request a preview image.",
           "Remote edits pause playback and discard uncommitted inspector drafts, so a field you are still typing can be lost. Incoming opens ask before discarding unsaved changes, and cancelling preserves the project and its history. A replacement starts at revision zero with fresh selection and image bindings.",
+          "Keys the server writes are ordinary keys. Refine a mask outline, a shear value, path placement or deformation, or a tint end in the same **Animate** panels, and each committed field or stage gesture is one undo step. Undo restores the exact value the server left and advances the revision, so the next command must use the revision reported afterwards.",
           "The preview tool renders offscreen and includes locally bound images. It accepts up to twelve times and can include the skeleton overlay, and it never seeks the playhead, changes the selection or adds history.",
           "Opening a local project while connected shares that project with the server. Disconnect before opening private work."
         ]
