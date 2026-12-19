@@ -5,6 +5,101 @@ project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) for
 the editor, the portable folder and the Rust workspace, which share one version
 number.
 
+## [1.2.0] - 2026-12-20
+
+Fifth versioned release. Character assembly is complete end to end: a layered
+Photoshop document, a folder of separate PNGs and one packed sheet with its
+record are each a supported input, and the atlas, skeleton and skinning they
+produce can be corrected in the editor and by an agent over the standalone MCP
+server. Four new standalone tools cover atlas records, PSD layers, landmark
+rigs and mesh skinning, and shared pose defect diagnostics report on evaluated
+weighted geometry in both the browser and Node.
+
+### Added
+
+- Texture atlas support runs through `schema`, `document` and `runtime`: named
+  `avengine.texture-atlas` records with pages, region rectangles, quarter
+  turns, trim and pivots, bidirectional atlas-to-attachment lookup, and
+  revisioned writes that keep the record journal in document history order
+  through undo and redo.
+- The editor gains a read-only texture atlas viewer with compact attachment
+  pages that magnify tiny preview regions, a region authoring panel that
+  previews and corrects alpha suggestions before writing them, and a
+  suggestion panel that stacks at narrow widths instead of covering the stage.
+- Atlas regions author from both sides: a saved suggestion becomes an unplaced
+  declaration, accepted rows are declared on reopen, region rows link to the
+  stage and hierarchy, and following a selected row reveals a region shared by
+  several attachments.
+- `animator_atlas` opens, summarises and authors atlas pages over the
+  standalone project root, resolving records, links and measured alpha
+  coverage without a browser.
+- Layered assembly is a first-class editor surface: `AssemblyPanel` places a
+  layered source, reassigns slots and orders parts, speaks its refusals in the
+  panel language, and keeps one revision per accepted placement.
+- `animator_psd` imports Photoshop raster layers without a browser, previewing
+  the canvas, layers, textures and gaps before applying one undoable document
+  replacement.
+- Manual skeleton editing reaches Setup: a joint and limb panel with part and
+  pivot editing, a landmark suggestion panel, and bounded landmark proposals
+  that start two-bone inverse kinematics only at complete limbs and keep
+  authored rest orientations when a rerun updates a joint.
+- `animator_rig` previews or applies a skeleton built from confirmed or
+  inferred landmarks over the standalone server: parent-first hierarchy,
+  pivots, lengths, slot bindings, optional inverse kinematics, and a selected
+  subset of chains that preserves locked manual corrections.
+- Manual mesh weight authoring reaches the editor and the MCP surface: a
+  weight panel paints share cells, a rigid bind keeps locked shares, contour
+  conversion turns an image part into a textured contour mesh with an optional
+  bone chain, and `animator_mesh` exposes the same concise workflow.
+- Shared pose defect diagnostics evaluate weighted geometry: `animator_analyze`
+  and the editor's pose checks dialog report the same bounded findings list,
+  keep defects keyed at `t=0`, and explain a locked write in the panel
+  language.
+- Atlas textures, attachments and bound regions can be locked from the
+  viewer, the image registry and the MCP asset tools, so an aliased path or a
+  byte change through a lock is refused instead of silently rewritten.
+
+### Changed
+
+- `tools/list` advertises twenty-five standalone definitions; `animator_atlas`,
+  `animator_psd`, `animator_rig` and `animator_mesh` are new and no definition
+  is removed.
+- Revision refusals are unified across the editor and the standalone server, so
+  a stale or unverifiable base revision is refused the same way on file-only
+  and record-only atlas applies.
+- Skeleton and part commands are atomic: a joint, limb, part or pivot edit, and
+  a mesh conversion with its weights, land as one revision with one undo step.
+- The brush toolbar is reserved in a fit and collapses instead of overlapping
+  the stage, and the narrow inspector keeps Russian skeleton selectors
+  readable.
+- Atlas declarations and record files survive the editor-to-agent handoff, and
+  unused declarations survive edits and history.
+
+### Fixed
+
+- Partially keyed clips keep child worlds in the WASM adapter, and
+  mask-excluded clips compensate joint lengths when a joint is reset.
+- A rigid sprite bind no longer starts a contour conversion, so a whole-mesh
+  bind never rewrites shares it was asked to leave alone.
+- Renamed assets stay bound to their unchanged texture bytes, and unused atlas
+  declarations are preserved rather than dropped by a save.
+- A panel notice is dropped once the document moves past it, and the locked
+  badge and its explanation stay readable in the pose dialog.
+- The atlas viewer no longer covers the stage it links to, and a fit keeps the
+  selected Orbit stage painted for the auto-rig browser check.
+
+### Documentation
+
+- `docs/character-assembly-workflows.md` documents the three supported
+  assembly shapes, the shared identifiers and coordinates, and the project
+  handoff with its verification receipts.
+- `docs/character-assembly-atlas-audit.md` records the measured baselines, the
+  verified support matrix, the missing operations and the bounded stdio
+  response sizes behind the atlas work.
+- The animator MCP skill gains a tested rigging workflow guide, and the
+  repository, README and Pages links use the renamed
+  `nazgull30/avengine-animator2d-editor` repository.
+
 ## [1.1.0] - 2026-12-19
 
 Fourth versioned release. The editor bridge is retired, so agent work runs only
@@ -297,6 +392,7 @@ and portable folder are all published from one revision.
 - `THIRD_PARTY_NOTICES.md` gains an example-art section with the attribution and
   the noncommercial limits of the licensed packs.
 
+[1.2.0]: https://github.com/nazgull30/avengine-animator2d-editor/releases/tag/v1.2.0
 [1.1.0]: https://github.com/nazgull30/avengine-animator2d-editor/releases/tag/v1.1.0
 [1.0.1]: https://github.com/nazgull30/avengine-animator2d-editor/releases/tag/v1.0.1
 [1.0.0]: https://github.com/nazgull30/avengine-animator2d-editor/releases/tag/v1.0.0
