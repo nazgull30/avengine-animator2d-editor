@@ -79,6 +79,7 @@ const compiled = await compileModules(editor, scratch, [
   "src/renderer/overlays/skeletal.ts",
   "src/renderer/overlays/canvas.ts",
   "src/renderer/overlays/primitives.ts",
+  "src/renderer/overlays/balance.ts",
   "src/renderer/overlays/transform.ts",
   "src/overlays.ts",
   "src/motionPath.ts",
@@ -89,6 +90,7 @@ const compiled = await compileModules(editor, scratch, [
   "src/renderer/textures.ts",
   "src/decodedImage.ts",
   "src/video/render/fit.ts",
+  "src/video/capture/preview.ts",
   "src/decodedImage.ts",
 ]);
 

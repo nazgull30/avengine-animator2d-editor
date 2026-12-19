@@ -16,6 +16,20 @@ import {
   MAX_VIDEO_EXPORT_BYTES,
 } from "./bridge-protocol.mjs";
 
+/** Channel labels a bounded comparison summary may report. */
+const COMPARE_CHANNELS = Object.freeze([
+  "transform:translation",
+  "transform:rotation",
+  "transform:scale",
+  "transform:shear",
+  "attachment",
+  "draw_order",
+  "influence",
+  "mesh_deform",
+  "events",
+  "clip",
+]);
+
 /** @returns {boolean} true for `{content: [{type:"text", text}], isError}` */
 export function validToolResult(result) {
   if (!isObject(result)) return false;
@@ -758,6 +772,22 @@ export function validCheckpointToolResult(result) {
       if (!Array.isArray(clip.node_ids) || clip.node_ids.length > 32) return false;
       for (const id of clip.node_ids) {
         if (typeof id !== "string" || id === "" || id.length > 64) return false;
+      }
+      // `channels` and `detail` are the compact summary the Node owner reports.
+      // They stay optional so an editor that predates them still validates.
+      if ("channels" in clip) {
+        if (!Array.isArray(clip.channels) || clip.channels.length > 8) return false;
+        for (const channel of clip.channels) {
+          if (!COMPARE_CHANNELS.includes(channel)) return false;
+        }
+        if (new Set(clip.channels).size !== clip.channels.length) return false;
+      }
+      if ("detail" in clip) {
+        if (!Array.isArray(clip.detail) || clip.detail.length > 8) return false;
+        const listed = Array.isArray(value.changes) ? value.changes.length : 0;
+        for (const index of clip.detail) {
+          if (!isU64(index) || index >= listed) return false;
+        }
       }
     }
     const changes = value.changes;

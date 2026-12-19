@@ -1449,11 +1449,14 @@ test("a pre-existing temp path is never written or removed for a PNG", async (t)
 test("PNG tool names and out paths are validated", () => {
   assert.equal(isPngTool("animator_preview"), true);
   assert.equal(isPngTool("animator_screenshot"), true);
+  assert.equal(isPngTool("animator_storyboard"), true);
+  assert.equal(isPngTool("animator_compare"), true);
   assert.equal(isPngTool(EXPORT_TOOL), false);
   assert.deepEqual([...PNG_TOOLS], [
     "animator_preview",
     "animator_screenshot",
     "animator_storyboard",
+    "animator_compare",
   ]);
   assert.equal(PNG_MAX_BASE64_CHARS, 6 * 1024 * 1024);
 

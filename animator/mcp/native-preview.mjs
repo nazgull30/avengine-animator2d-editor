@@ -81,12 +81,17 @@ function fail(revision, code, message) {
 }
 
 /** The text envelope of one successful call followed by the PNG item. */
-function succeed(revision, times, png) {
+function succeed(revision, times, png, framing) {
   return {
     content: [
       {
         type: "text",
-        text: JSON.stringify({ ok: true, revision, times_s: times }),
+        text: JSON.stringify({
+          ok: true,
+          revision,
+          times_s: times,
+          framing: framing ?? "clip",
+        }),
       },
       { type: "image", data: png.toString("base64"), mimeType: "image/png" },
     ],
@@ -111,6 +116,7 @@ export function parseNativePreviewArgs(args) {
     "cell_width",
     "cell_height",
     "columns",
+    "framing",
   ];
   for (const key of Object.keys(args)) {
     if (FAILURE_FIELDS.has(key)) {
@@ -132,6 +138,9 @@ export function parseNativePreviewArgs(args) {
     if (args[key] !== undefined && (typeof args[key] !== "string" || args[key].length > 256)) {
       return { ok: false, message: `${key} must be a string of at most 256 characters` };
     }
+  }
+  if (args.framing !== undefined && args.framing !== "clip" && args.framing !== "document") {
+    return { ok: false, message: "framing must be clip or document" };
   }
   if (args.times_s !== undefined && args.frames !== undefined) {
     return { ok: false, message: "pass either times_s or frames, not both" };
@@ -202,6 +211,7 @@ export function parseNativePreviewArgs(args) {
       cell_width: cellWidth,
       cell_height: cellHeight,
       columns,
+      ...(args.framing !== undefined ? { framing: args.framing } : {}),
     },
   };
 }
@@ -464,11 +474,12 @@ export function composeNativePreview(owner, { mode = "standalone", env = process
       cell_width: parsed.request.cell_width,
       cell_height: parsed.request.cell_height,
       columns: parsed.request.columns,
+      ...(parsed.request.framing !== undefined ? { framing: parsed.request.framing } : {}),
     };
     const png = await runSidecar(config, body, env);
     const rows = Math.ceil(body.times_s.length / body.columns);
     validatePng(png, body.columns * body.cell_width, rows * body.cell_height);
-    return succeed(read.revision, body.times_s, png);
+    return succeed(read.revision, body.times_s, png, parsed.request.framing);
   }
 
   return {

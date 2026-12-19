@@ -94,7 +94,15 @@ describe("standalone variant comparison", () => {
       assert.equal(variant.truncated, false);
       assert.deepEqual(variant.changed_node_ids, ["pelvis"]);
       assert.deepEqual(variant.clips, [
-        { clip: "wave", first_time_s: 0.25, last_time_s: 0.25, change_count: 1, node_ids: ["pelvis"] },
+        {
+          clip: "wave",
+          first_time_s: 0.25,
+          last_time_s: 0.25,
+          change_count: 1,
+          channels: ["transform:rotation"],
+          node_ids: ["pelvis"],
+          detail: [0],
+        },
       ]);
     }
 

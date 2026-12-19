@@ -17,7 +17,7 @@
   },
   {
     "name": "animator_inspect",
-    "description": "Inspect: summary, snapshot, order, limits, symmetric pairs, contact points, bounded temporal contact windows, a bounded clip-note page or bounded rig summary.",
+    "description": "Inspect: summary, snapshot, order, limits, symmetric pairs, contact points, bounded temporal contact windows, bounded clip-note and clip-key pages, or a bounded rig summary.",
     "inputSchema": {
       "additionalProperties": false,
       "$defs": {
@@ -234,15 +234,32 @@
             "symmetry",
             "rig",
             "contact_windows",
-            "clip_notes"
+            "clip_notes",
+            "clip_keys"
           ],
           "type": "string"
         },
         "cursor": {
-          "description": "Opaque continuation token from a previous clip_notes page.",
+          "description": "Opaque continuation token from a previous clip_notes or clip_keys page.",
           "type": "string"
         },
+        "channels": {
+          "description": "clip_keys channels; default all four.",
+          "items": {
+            "enum": [
+              "translation",
+              "rotation",
+              "scale",
+              "shear"
+            ]
+          },
+          "maxItems": 4,
+          "minItems": 1,
+          "type": "array",
+          "uniqueItems": true
+        },
         "node": {
+          "description": "Node id for limits and clip_keys.",
           "type": "string"
         },
         "clip": {
@@ -3355,6 +3372,20 @@
           },
           "type": "array"
         },
+        "motion_delta": {
+          "description": "Compare existing motion diagnostics before and after a committed clip correction. Optional members follow animator_analyze.",
+          "properties": {
+            "sample_count": {
+              "maximum": 4096,
+              "minimum": 3,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "sample_count"
+          ],
+          "type": "object"
+        },
         "preview": {
           "description": "Return a bounded diff and write nothing.",
           "type": "boolean"
@@ -3493,7 +3524,7 @@
   },
   {
     "name": "animator_analyze",
-    "description": "Read-only motion or mesh triangle diagnostics; mode=\"full\" adds issues, \"report\" aggregates checks.",
+    "description": "Read-only motion or mesh triangle diagnostics; mode=\"full\" or \"issues\" lists findings, \"report\" aggregates checks.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -3516,11 +3547,17 @@
           },
           "type": "array"
         },
+        "limit": {
+          "maximum": 64,
+          "minimum": 1,
+          "type": "integer"
+        },
         "mode": {
           "default": "summary",
           "enum": [
             "summary",
             "full",
+            "issues",
             "report"
           ],
           "type": "string"
@@ -5002,7 +5039,7 @@
   },
   {
     "name": "animator_checkpoint",
-    "description": "In-session snapshots for recovering the loaded document. save captures the validated document at the current revision and refuses to overwrite an existing name unless replace is true; storage is bounded to 8 checkpoints, 64-character names and 4 MiB of snapshot text. Standalone keeps the snapshots beside the MCP document store and a successful animator_open starts an empty namespace; bridge mode forwards the call to the connected editor, which keeps one namespace per loaded document and clears it whenever that document is opened or reset. restore, given a name and base_revision, commits the snapshot as one replace_document revision: a stale base_revision returns stale_revision and writes nothing, the revision increments and the replaced document stays undoable. compare reads one saved checkpoint against the current document, or against another named checkpoint with against; it writes nothing and returns changed_node_ids, one clips entry per affected clip with first_time_s, last_time_s, change_count and node_ids, plus change_count, truncated and the bounded changes list. A null time means the clip changed without a timestamped key. restore and drop never happen implicitly, and list, drop and compare keep the revision. Returns {ok:true,revision,operation,checkpoint,checkpoints,limit,total_bytes} with snapshots sorted by name, and compare also returns target, changed_node_ids, clips, change_count, truncated and changes.",
+    "description": "In-session snapshots for recovering the loaded document. save captures the validated document at the current revision and refuses to overwrite an existing name unless replace is true; storage is bounded to 8 checkpoints, 64-character names and 4 MiB of snapshot text. Standalone keeps the snapshots beside the MCP document store and a successful animator_open starts an empty namespace; bridge mode forwards the call to the connected editor, which keeps one namespace per loaded document and clears it whenever that document is opened or reset. restore, given a name and base_revision, commits the snapshot as one replace_document revision: a stale base_revision returns stale_revision and writes nothing, the revision increments and the replaced document stays undoable. compare reads one saved checkpoint against the current document, or against another named checkpoint with against; it writes nothing and returns changed_node_ids, one clips entry per affected clip with first_time_s, last_time_s, change_count, channels, node_ids and detail, plus change_count, truncated and the bounded changes list. A null time means the clip changed without a timestamped key. restore and drop never happen implicitly, and list, drop and compare keep the revision. Returns {ok:true,revision,operation,checkpoint,checkpoints,limit,total_bytes} with snapshots sorted by name, and compare also returns target, changed_node_ids, clips, change_count, truncated and changes.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -5360,6 +5397,15 @@
           "minimum": 1,
           "maximum": 6,
           "description": "Grid columns; defaults to min(4, sample count)."
+        },
+        "framing": {
+          "type": "string",
+          "enum": [
+            "clip",
+            "document"
+          ],
+          "default": "clip",
+          "description": "clip fits the samples this request names; document fits one camera over every clip, so separate rows of one sheet share a camera and scale."
         }
       }
     }
@@ -5537,6 +5583,131 @@
               "maximum": 4718592
             }
           }
+        }
+      }
+    }
+  },
+  {
+    "name": "animator_compare",
+    "description": "Render two sides of one document into one comparison sheet: rows are variants (or a before/after pair) and columns are synchronized sample positions with shared cells and painted column headers and row labels. Basis seconds keeps explicit seconds on both rows; basis phase maps each column to its own side's duration so clips of unequal length stay comparable. Reuses the live preview renderer and never writes the document.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "sides"
+      ],
+      "properties": {
+        "sides": {
+          "description": "Exactly two rows, first A then B by default.",
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 2,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "clip"
+            ],
+            "properties": {
+              "label": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 24
+              },
+              "clip": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 256
+              },
+              "skin": {
+                "type": "string",
+                "maxLength": 256
+              }
+            }
+          }
+        },
+        "project": {
+          "description": "Standalone only: project folder under the configured asset root.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "start_s": {
+          "type": "number",
+          "minimum": 0
+        },
+        "end_s": {
+          "type": "number",
+          "minimum": 0
+        },
+        "sample_count": {
+          "default": 4,
+          "maximum": 6,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "times_s": {
+          "description": "Explicit shared sample times instead of an interval plan; implies basis seconds.",
+          "items": {
+            "minimum": 0,
+            "type": "number"
+          },
+          "maxItems": 6,
+          "minItems": 1,
+          "type": "array"
+        },
+        "phase": {
+          "description": "Explicit normalized phases 0..1 instead of even spacing; implies basis phase.",
+          "items": {
+            "maximum": 1,
+            "minimum": 0,
+            "type": "number"
+          },
+          "maxItems": 6,
+          "minItems": 1,
+          "type": "array"
+        },
+        "basis": {
+          "default": "auto",
+          "description": "auto uses seconds for equal durations and phase for unequal ones.",
+          "enum": [
+            "auto",
+            "seconds",
+            "phase"
+          ],
+          "type": "string"
+        },
+        "layout": {
+          "additionalProperties": false,
+          "properties": {
+            "cell_width": {
+              "maximum": 512,
+              "minimum": 64,
+              "type": "integer"
+            },
+            "cell_height": {
+              "maximum": 512,
+              "minimum": 64,
+              "type": "integer"
+            }
+          },
+          "type": "object"
+        },
+        "image_budget": {
+          "additionalProperties": false,
+          "properties": {
+            "max_pixels": {
+              "minimum": 1024,
+              "maximum": 3145728,
+              "type": "integer"
+            },
+            "max_bytes": {
+              "minimum": 1024,
+              "maximum": 4718592,
+              "type": "integer"
+            }
+          },
+          "type": "object"
         }
       }
     }
