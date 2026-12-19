@@ -17,7 +17,7 @@
   },
   {
     "name": "animator_inspect",
-    "description": "Inspect: summary, snapshot, order, limits, symmetric pairs, contact points, bounded temporal contact windows, bounded clip-note and clip-key pages, or a bounded rig summary.",
+    "description": "Inspect: summary, snapshot, order, limits, symmetric pairs, contact points, bounded temporal contact windows, bounded clip-note and clip-key pages, a bounded rig summary, or bounded read-only landmark proposals.",
     "inputSchema": {
       "additionalProperties": false,
       "$defs": {
@@ -234,6 +234,7 @@
             "symmetry",
             "rig",
             "contact_windows",
+            "landmarks",
             "clip_notes",
             "clip_keys"
           ],
@@ -297,6 +298,37 @@
           "maxItems": 256,
           "type": "array"
         },
+        "hints": {
+          "description": "Explicit layer-to-landmark assignments for mode landmarks; a hint that names an unknown layer or landmark, repeats a layer, or touches a locked attachment or bone is refused, not applied.",
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "landmark": {
+                "type": "string"
+              },
+              "layer": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "layer",
+              "landmark"
+            ],
+            "type": "object"
+          },
+          "maxItems": 256,
+          "type": "array"
+        },
+        "max_distance": {
+          "description": "Largest placement-to-landmark distance geometry may propose inside, in rig units; 0 disables the geometry tier.",
+          "minimum": 0,
+          "type": "number"
+        },
+        "tie_epsilon": {
+          "description": "Distance under which two geometry candidates are equal, in rig units.",
+          "minimum": 0,
+          "type": "number"
+        },
         "limit": {
           "default": 64,
           "maximum": 256,
@@ -309,7 +341,7 @@
   },
   {
     "name": "animator_apply",
-    "description": "Apply one command or atomic batch; failures roll back. Alpha: convert_image_attachment_to_mesh (alpha coverage). create_linked_mesh_attachment,detach_linked_mesh_attachment,switch_two_bone_ik_to_fk,switch_two_bone_fk_to_ik,filter_clip_motion,simplify_clip_motion,repair_clip_loop_seam,correct_contact_drift,set_slot_range_mask,remove_slot_range_mask,set_symmetric_pair,remove_symmetric_pair,set_contact_point,remove_contact_point,set_node_parent,set_locked_bones,set_locked_tracks,set_locked_keys,set_locked_time_ranges; invalid switch entries refuse; variants/sample compare batches. apply_proposed_edits accepts a layer-scoped selected key edit; Edits are bounded at 512 and selections at 128.",
+    "description": "Apply one command or atomic batch; failures roll back. Alpha: convert_image_attachment_to_mesh (alpha coverage). create_linked_mesh_attachment,detach_linked_mesh_attachment,switch_two_bone_ik_to_fk,switch_two_bone_fk_to_ik,filter_clip_motion,simplify_clip_motion,repair_clip_loop_seam,correct_contact_drift,set_slot_range_mask,remove_slot_range_mask,set_symmetric_pair,remove_symmetric_pair,set_contact_point,remove_contact_point,set_node_parent,add_node,set_node_pose,mirror_nodes,set_attachment_pivot,set_slot_default_attachment,set_locked_bones,set_locked_tracks,set_locked_keys,set_locked_time_ranges; invalid switch entries refuse; variants/sample compare batches. apply_proposed_edits accepts a layer-scoped selected key edit; Edits are bounded at 512 and selections at 128.",
     "inputSchema": {
       "$defs": {
         "locked_key": {
@@ -600,6 +632,9 @@
               "additionalProperties": false,
               "description": "Move a node under a new parent while preserving sampled worlds.",
               "properties": {
+                "keep_world": {
+                  "type": "boolean"
+                },
                 "node": {
                   "type": "string"
                 },
@@ -617,6 +652,159 @@
                 "type",
                 "node",
                 "parent"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "Create one joint under an existing parent; a locked parent refuses.",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "parent": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "local": {
+                  "$ref": "#/$defs/transform2d"
+                },
+                "rest": {
+                  "$ref": "#/$defs/transform2d"
+                },
+                "length": {
+                  "type": "number"
+                },
+                "inherit_rotation": {
+                  "type": "boolean"
+                },
+                "inherit_scale": {
+                  "type": "boolean"
+                },
+                "type": {
+                  "const": "add_node"
+                }
+              },
+              "required": [
+                "type",
+                "id",
+                "parent",
+                "local"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "Rewrite one joint local, rest and length; an explicit null length clears it and keep_world preserves children.",
+              "properties": {
+                "node": {
+                  "type": "string"
+                },
+                "local": {
+                  "$ref": "#/$defs/transform2d"
+                },
+                "rest": {
+                  "$ref": "#/$defs/transform2d"
+                },
+                "length": {
+                  "type": ["number", "null"]
+                },
+                "keep_world": {
+                  "type": "boolean"
+                },
+                "type": {
+                  "const": "set_node_pose"
+                }
+              },
+              "required": [
+                "type",
+                "node"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "Mirror base-pose locals with an explicit rest policy; a locked bone refuses.",
+              "properties": {
+                "axis": {
+                  "enum": [
+                    "x",
+                    "y"
+                  ]
+                },
+                "nodes": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "rest": {
+                  "enum": [
+                    "keep",
+                    "local"
+                  ]
+                },
+                "type": {
+                  "const": "mirror_nodes"
+                }
+              },
+              "required": [
+                "type",
+                "axis"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "Rewrite one attachment pivot only; locked attachments and assets refuse.",
+              "properties": {
+                "slot": {
+                  "type": "string"
+                },
+                "attachment": {
+                  "type": "string"
+                },
+                "pivot": {
+                  "$ref": "#/$defs/pivot"
+                },
+                "type": {
+                  "const": "set_attachment_pivot"
+                }
+              },
+              "required": [
+                "type",
+                "slot",
+                "attachment",
+                "pivot"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "Select which part one slot draws; only its default_attachment changes.",
+              "properties": {
+                "slot": {
+                  "type": "string"
+                },
+                "attachment": {
+                  "type": "string"
+                },
+                "skin": {
+                  "type": "string"
+                },
+                "type": {
+                  "const": "set_slot_default_attachment"
+                }
+              },
+              "required": [
+                "type",
+                "slot",
+                "attachment"
               ],
               "type": "object"
             },
@@ -2915,6 +3103,22 @@
               "type": "object"
             }
           ]
+        },
+        "pivot": {
+          "additionalProperties": false,
+          "properties": {
+            "offset": {
+              "$ref": "#/$defs/vec2"
+            },
+            "rotation_rad": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "offset",
+            "rotation_rad"
+          ],
+          "type": "object"
         },
         "transform2d": {
           "additionalProperties": false,

@@ -1062,6 +1062,101 @@ export type RigSummaryRequest = {
 };
 
 /**
+ * Role evidence for one layer, echoed from the shared role vocabulary.
+ * `basis` is the tier that produced the reading, such as `id` or `name`.
+ */
+export type LandmarkRole = {
+  role: string;
+  side: string | null;
+  rank: number;
+  basis: string;
+  confidence: number;
+};
+
+/**
+ * One layer and the landmark it may be bound to.
+ *
+ * A layer is one draw slot in document order: its `slot` id, the `attachment`
+ * it draws and the name the role vocabulary read. `landmark` is the settled
+ * skeleton node, `candidates` the equal-strength alternatives while the layer
+ * is ambiguous, and `hint_source` says whether a manual pin came from the
+ * request or from a persisted `landmark:<node>` slot annotation.
+ */
+export type LandmarkProposal = {
+  layer: string;
+  slot: string;
+  attachment: string | null;
+  name: string;
+  role: LandmarkRole | null;
+  landmark: string | null;
+  basis: string | null;
+  confidence: number;
+  candidates: string[];
+  hint_source: "request" | "annotation" | null;
+  layer_locked: boolean;
+  landmark_locked: boolean;
+};
+
+/** One layer whose equal-strength landmarks were reported, not settled. */
+export type LandmarkAmbiguous = {
+  layer: string;
+  slot: string;
+  candidates: string[];
+};
+
+/** One layer that stayed unassigned, with the reason it did. */
+export type LandmarkMissing = {
+  layer: string;
+  slot: string;
+  reason: string;
+  layer_locked: boolean;
+};
+
+/** One explicit assignment the adapter refused instead of applying. */
+export type LandmarkRejectedHint = {
+  layer: string;
+  landmark: string;
+  reason: string;
+};
+
+/**
+ * Read-only landmark proposals for one document, one entry per layer.
+ *
+ * `ambiguous` and `missing` stay separate instead of being folded into a
+ * single guess, and `rejected_hints` keeps every refused assignment. Each
+ * list is bounded by the request limit and reports its complete total;
+ * `truncated` is true when any list was cut.
+ */
+export type LandmarkProposals = {
+  proposals: LandmarkProposal[];
+  total_proposals: number;
+  ambiguous: LandmarkAmbiguous[];
+  total_ambiguous: number;
+  missing: LandmarkMissing[];
+  total_missing: number;
+  rejected_hints: LandmarkRejectedHint[];
+  total_rejected_hints: number;
+  truncated: boolean;
+};
+
+/**
+ * One `landmark_proposals_json` request. Every member is optional, so an
+ * empty object is the pure opt-in default: name and role evidence only, with
+ * geometry off until `max_distance` names a positive radius in rig units.
+ *
+ * `hints` are explicit layer-to-landmark assignments; a persisted slot
+ * annotation role `landmark:<node id>` carries the same evidence, and a
+ * request hint wins over an annotation.
+ */
+export type LandmarkProposalsRequest = {
+  hints?: { layer: string; landmark: string }[];
+  max_distance?: number;
+  tie_epsilon?: number;
+  limit?: number;
+};
+
+
+/**
  * One temporal contact window in clip seconds. An `explicit` entry is an
  * authored `foot_lock` interval inside the requested clip and carries its
  * constraint, enabled flag and the contact point ids authored on that node. An

@@ -42,6 +42,8 @@ use avengine_animator_schema::{
 use serde::{Deserialize, Serialize};
 use wasm_bindgen::prelude::*;
 
+pub mod rig_landmark_adapter;
+pub mod rig_landmarks;
 mod rig_roles;
 
 /// Maximum integer exactly representable by a JS `number`.
@@ -287,6 +289,96 @@ struct RigSummarySuccess<'a> {
     total_ambiguous_role_hints: usize,
     unknown: Vec<ObjectRef>,
     total_unknown: usize,
+    truncated: bool,
+}
+
+/// One `rig_landmark_proposals_json` request. Every field is optional, so an
+/// empty object is the pure opt-in default: name and role evidence only.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LandmarkProposalsJsonRequest {
+    #[serde(default)]
+    hints: Vec<LandmarkHintWire>,
+    #[serde(default)]
+    max_distance: Option<f64>,
+    #[serde(default)]
+    tie_epsilon: Option<f64>,
+    #[serde(default)]
+    limit: Option<u32>,
+}
+
+/// One explicit layer-to-landmark assignment in the request.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LandmarkHintWire {
+    layer: SlotId,
+    landmark: NodeId,
+}
+
+/// One layer's role evidence in the proposal wire contract.
+#[derive(Serialize)]
+struct LandmarkRoleWire {
+    role: &'static str,
+    side: Option<&'static str>,
+    rank: u8,
+    basis: &'static str,
+    confidence: f64,
+}
+
+/// One layer and the landmark it may be bound to.
+#[derive(Serialize)]
+struct LandmarkProposalWire {
+    layer: SlotId,
+    slot: SlotId,
+    attachment: Option<AttachmentId>,
+    name: String,
+    role: Option<LandmarkRoleWire>,
+    landmark: Option<NodeId>,
+    basis: Option<&'static str>,
+    confidence: f64,
+    candidates: Vec<NodeId>,
+    hint_source: Option<&'static str>,
+    layer_locked: bool,
+    landmark_locked: bool,
+}
+
+/// One layer whose equal-strength landmarks were reported instead of settled.
+#[derive(Serialize)]
+struct LandmarkAmbiguousWire {
+    layer: SlotId,
+    slot: SlotId,
+    candidates: Vec<NodeId>,
+}
+
+/// One layer that stayed unassigned.
+#[derive(Serialize)]
+struct LandmarkMissingWire {
+    layer: SlotId,
+    slot: SlotId,
+    reason: &'static str,
+    layer_locked: bool,
+}
+
+/// One explicit assignment that was refused.
+#[derive(Serialize)]
+struct LandmarkRejectedWire {
+    layer: SlotId,
+    landmark: NodeId,
+    reason: &'static str,
+}
+
+#[derive(Serialize)]
+struct LandmarkProposalSuccess {
+    ok: bool,
+    revision: u64,
+    proposals: Vec<LandmarkProposalWire>,
+    total_proposals: usize,
+    ambiguous: Vec<LandmarkAmbiguousWire>,
+    total_ambiguous: usize,
+    missing: Vec<LandmarkMissingWire>,
+    total_missing: usize,
+    rejected_hints: Vec<LandmarkRejectedWire>,
+    total_rejected_hints: usize,
     truncated: bool,
 }
 
@@ -1385,6 +1477,172 @@ impl AnimatorWasm {
             truncated,
         })
         .expect("rig summary envelope serializes")
+    }
+
+    /// Propose one landmark per assembled layer, read-only and opt-in.
+    ///
+    /// The request is `{ hints?, max_distance?, tie_epsilon?, limit? }`. Layers
+    /// are the document's slots in document order: a layer is the slot id, its
+    /// name is the slot name or its default attachment's name, and its placement
+    /// is the reference-pose anchor of that attachment's pivot. Landmarks are the
+    /// skeleton nodes as the authored rest pose places them, so no clip, sample
+    /// time or packed cell is read. `max_distance` is the finite non-negative
+    /// radius geometry may propose inside and defaults to `0.0`, which disables
+    /// the geometry tier until the caller opts in. `limit` bounds each returned
+    /// list to `1..=256` (default 64) while totals stay complete.
+    ///
+    /// `hints` are explicit layer-to-landmark assignments; a persisted slot
+    /// annotation role `landmark:<node id>` supplies the same evidence, and a
+    /// request hint wins over an annotation. A hint naming an unknown layer or
+    /// landmark, repeating a layer, or touching a locked attachment or a locked
+    /// bone is refused in `rejected_hints` instead of being silently applied.
+    /// Ties are reported in `ambiguous` with stable node ids and never settled by
+    /// table or input order. Read-only: revision and history never change.
+    pub fn rig_landmark_proposals_json(&self, request_json: &str) -> String {
+        let Some(store) = &self.store else {
+            return not_loaded_json();
+        };
+        let revision = store.revision();
+        let request: LandmarkProposalsJsonRequest = match serde_json::from_str(request_json) {
+            Ok(request) => request,
+            Err(error) => {
+                return failure_json(
+                    revision,
+                    ErrorCode::ParseError,
+                    format!("parse request: {error}"),
+                    None,
+                );
+            }
+        };
+        let limit = request.limit.unwrap_or(DEFAULT_SYMMETRY_LIMIT);
+        if limit == 0 || limit > MAX_SYMMETRY_LIMIT {
+            return failure_json(
+                revision,
+                ErrorCode::InvalidArgument,
+                format!("limit must be between 1 and {MAX_SYMMETRY_LIMIT}"),
+                None,
+            );
+        }
+        let limit = limit as usize;
+        let max_distance = request.max_distance.unwrap_or(0.0);
+        if !max_distance.is_finite() || max_distance < 0.0 {
+            return failure_json(
+                revision,
+                ErrorCode::InvalidArgument,
+                "max_distance must be finite and non-negative".to_owned(),
+                None,
+            );
+        }
+        let tie_epsilon = request.tie_epsilon.unwrap_or(1e-9);
+        if !tie_epsilon.is_finite() || tie_epsilon < 0.0 {
+            return failure_json(
+                revision,
+                ErrorCode::InvalidArgument,
+                "tie_epsilon must be finite and non-negative".to_owned(),
+                None,
+            );
+        }
+
+        let hints: Vec<rig_landmark_adapter::HintRef<'_>> = request
+            .hints
+            .iter()
+            .map(|hint| rig_landmark_adapter::HintRef {
+                layer: hint.layer.as_str(),
+                landmark: hint.landmark.as_str(),
+            })
+            .collect();
+        let document = store.document();
+        let report = rig_landmark_adapter::propose_document(
+            document,
+            &rig_landmark_adapter::DocumentProposalOptions {
+                hints: &hints,
+                max_distance,
+                tie_epsilon,
+            },
+        );
+
+        let mut proposals: Vec<LandmarkProposalWire> = report
+            .proposals
+            .iter()
+            .map(|proposal| LandmarkProposalWire {
+                layer: SlotId::from(proposal.layer.as_str()),
+                slot: proposal.slot.clone(),
+                attachment: proposal.attachment.clone(),
+                name: proposal.name.clone(),
+                role: proposal.role.map(|role| LandmarkRoleWire {
+                    role: role.role,
+                    side: role.side,
+                    rank: role.rank,
+                    basis: role.basis,
+                    confidence: role.confidence,
+                }),
+                landmark: proposal.landmark.clone(),
+                basis: proposal.basis.map(rig_landmarks::ProposalBasis::as_str),
+                confidence: proposal.confidence,
+                candidates: proposal.candidates.clone(),
+                hint_source: proposal.hint_source.map(|source| source.as_str()),
+                layer_locked: proposal.layer_locked,
+                landmark_locked: proposal.landmark_locked,
+            })
+            .collect();
+        let total_proposals = proposals.len();
+        proposals.truncate(limit);
+
+        let mut ambiguous: Vec<LandmarkAmbiguousWire> = report
+            .ambiguous
+            .iter()
+            .map(|entry| LandmarkAmbiguousWire {
+                layer: SlotId::from(entry.layer.as_str()),
+                slot: entry.slot.clone(),
+                candidates: entry.candidates.clone(),
+            })
+            .collect();
+        let total_ambiguous = ambiguous.len();
+        ambiguous.truncate(limit);
+
+        let mut missing: Vec<LandmarkMissingWire> = report
+            .missing
+            .iter()
+            .map(|entry| LandmarkMissingWire {
+                layer: SlotId::from(entry.layer.as_str()),
+                slot: entry.slot.clone(),
+                reason: entry.reason.as_str(),
+                layer_locked: entry.layer_locked,
+            })
+            .collect();
+        let total_missing = missing.len();
+        missing.truncate(limit);
+
+        let mut rejected_hints: Vec<LandmarkRejectedWire> = report
+            .rejected_hints
+            .iter()
+            .map(|entry| LandmarkRejectedWire {
+                layer: SlotId::from(entry.layer.as_str()),
+                landmark: NodeId::from(entry.landmark.as_str()),
+                reason: entry.reason,
+            })
+            .collect();
+        let total_rejected_hints = rejected_hints.len();
+        rejected_hints.truncate(limit);
+
+        let truncated = total_proposals > limit
+            || total_ambiguous > limit
+            || total_missing > limit
+            || total_rejected_hints > limit;
+        serde_json::to_string(&LandmarkProposalSuccess {
+            ok: true,
+            revision,
+            proposals,
+            total_proposals,
+            ambiguous,
+            total_ambiguous,
+            missing,
+            total_missing,
+            rejected_hints,
+            total_rejected_hints,
+            truncated,
+        })
+        .expect("landmark proposal envelope serializes")
     }
 
     /// Report bounded temporal contact windows in clip seconds.

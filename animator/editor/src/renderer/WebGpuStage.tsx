@@ -126,6 +126,14 @@ export type WebGpuStageProps = {
    * select tool sets this; a pose drag and preview leave it off.
    */
   boneTargets?: boolean;
+  /**
+   * Place a joint at a clicked stage point instead of selecting one.
+   *
+   * The setup skeleton panel arms this; the same camera projection the
+   * overlays use turns the click into rig units, so the joint lands under the
+   * pointer rather than at a rounded transform field.
+   */
+  place?(world: { x: number; y: number }): void;
   select(id: string): void;
   setCamera(camera: Camera): void;
   onStatus(status: RendererStatus): void;
@@ -793,10 +801,11 @@ export function WebGpuStage(props: WebGpuStageProps) {
 
   return (
     <div
-      className={"stage webgpuStage" + (props.pan ? " hand" : "")}
+      className={"stage webgpuStage" + (props.pan ? " hand" : "") + (props.place ? " placing" : "")}
       ref={host}
       data-renderer="webgpu"
       data-draft="0"
+      data-placing={props.place ? "1" : "0"}
       role="img"
       aria-label="WebGPU stage"
       onWheel={(event) => {
@@ -818,7 +827,16 @@ export function WebGpuStage(props: WebGpuStageProps) {
           };
           return;
         }
-        if (event.button === 0) selectAt(event);
+        if (event.button === 0) {
+          // Placement owns the click while the skeleton panel is armed: the
+          // same projection the overlays draw with turns it into rig units.
+          if (!props.pan && props.place) {
+            event.preventDefault();
+            props.place(screenToWorld(view(), pointer(event)));
+            return;
+          }
+          selectAt(event);
+        }
       }}
       onPointerMove={(event) => {
         const started = drag.current;

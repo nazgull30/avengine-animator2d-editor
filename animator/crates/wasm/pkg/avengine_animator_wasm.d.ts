@@ -308,6 +308,28 @@ export class Animator {
      */
     revision(): number;
     /**
+     * Propose one landmark per assembled layer, read-only and opt-in.
+     *
+     * The request is `{ hints?, max_distance?, tie_epsilon?, limit? }`. Layers
+     * are the document's slots in document order: a layer is the slot id, its
+     * name is the slot name or its default attachment's name, and its placement
+     * is the reference-pose anchor of that attachment's pivot. Landmarks are the
+     * skeleton nodes as the authored rest pose places them, so no clip, sample
+     * time or packed cell is read. `max_distance` is the finite non-negative
+     * radius geometry may propose inside and defaults to `0.0`, which disables
+     * the geometry tier until the caller opts in. `limit` bounds each returned
+     * list to `1..=256` (default 64) while totals stay complete.
+     *
+     * `hints` are explicit layer-to-landmark assignments; a persisted slot
+     * annotation role `landmark:<node id>` supplies the same evidence, and a
+     * request hint wins over an annotation. A hint naming an unknown layer or
+     * landmark, repeating a layer, or touching a locked attachment or a locked
+     * bone is refused in `rejected_hints` instead of being silently applied.
+     * Ties are reported in `ambiguous` with stable node ids and never settled by
+     * table or input order. Read-only: revision and history never change.
+     */
+    rig_landmark_proposals_json(request_json: string): string;
+    /**
      * Return a compact, bounded, deterministic rig summary without mutation.
      *
      * The request is `{ limit? }` with closed members; `limit` bounds each
@@ -441,6 +463,7 @@ export interface InitOutput {
     readonly animator_redo: (a: number, b: number) => [number, number];
     readonly animator_retarget_json: (a: number, b: number, c: number) => [number, number];
     readonly animator_revision: (a: number) => number;
+    readonly animator_rig_landmark_proposals_json: (a: number, b: number, c: number) => [number, number];
     readonly animator_rig_summary_json: (a: number, b: number, c: number) => [number, number];
     readonly animator_rotation_limits_json: (a: number, b: number, c: number) => [number, number];
     readonly animator_sample_angle_json: (a: number, b: number, c: number) => [number, number];

@@ -707,6 +707,43 @@ export class Animator {
         return ret;
     }
     /**
+     * Propose one landmark per assembled layer, read-only and opt-in.
+     *
+     * The request is `{ hints?, max_distance?, tie_epsilon?, limit? }`. Layers
+     * are the document's slots in document order: a layer is the slot id, its
+     * name is the slot name or its default attachment's name, and its placement
+     * is the reference-pose anchor of that attachment's pivot. Landmarks are the
+     * skeleton nodes as the authored rest pose places them, so no clip, sample
+     * time or packed cell is read. `max_distance` is the finite non-negative
+     * radius geometry may propose inside and defaults to `0.0`, which disables
+     * the geometry tier until the caller opts in. `limit` bounds each returned
+     * list to `1..=256` (default 64) while totals stay complete.
+     *
+     * `hints` are explicit layer-to-landmark assignments; a persisted slot
+     * annotation role `landmark:<node id>` supplies the same evidence, and a
+     * request hint wins over an annotation. A hint naming an unknown layer or
+     * landmark, repeating a layer, or touching a locked attachment or a locked
+     * bone is refused in `rejected_hints` instead of being silently applied.
+     * Ties are reported in `ambiguous` with stable node ids and never settled by
+     * table or input order. Read-only: revision and history never change.
+     * @param {string} request_json
+     * @returns {string}
+     */
+    rig_landmark_proposals_json(request_json) {
+        let deferred2_0;
+        let deferred2_1;
+        try {
+            const ptr0 = passStringToWasm0(request_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            const len0 = WASM_VECTOR_LEN;
+            const ret = wasm.animator_rig_landmark_proposals_json(this.__wbg_ptr, ptr0, len0);
+            deferred2_0 = ret[0];
+            deferred2_1 = ret[1];
+            return getStringFromWasm0(ret[0], ret[1]);
+        } finally {
+            wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+        }
+    }
+    /**
      * Return a compact, bounded, deterministic rig summary without mutation.
      *
      * The request is `{ limit? }` with closed members; `limit` bounds each

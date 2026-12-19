@@ -18,7 +18,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-import { createSession, LEGACY_TOOL_NAMES, CHECKPOINT_TOOL_NAMES, MOTION_TOOL_NAMES, REACH_TOOL_NAMES, STANDALONE_ONLY_TOOL_NAMES, STANDALONE_TOOL_NAMES, STORYBOARD_TOOL_NAMES, COMPARISON_TOOL_NAMES, PROJECT_TOOL_NAMES, TARGET_TOOL_NAMES, VARIANT_TOOL_NAMES } from '../protocol.mjs';
+import { createSession, LEGACY_TOOL_NAMES, CHECKPOINT_TOOL_NAMES, MOTION_TOOL_NAMES, PSD_TOOL_NAMES, REACH_TOOL_NAMES, STANDALONE_ONLY_TOOL_NAMES, STANDALONE_TOOL_NAMES, STORYBOARD_TOOL_NAMES, COMPARISON_TOOL_NAMES, PROJECT_TOOL_NAMES, TARGET_TOOL_NAMES, VARIANT_TOOL_NAMES } from '../protocol.mjs';
 
 const tools = JSON.parse(readFileSync(new URL('../tools.json', import.meta.url), 'utf8'));
 
@@ -42,6 +42,7 @@ const legacyTools = tools.filter(
     !COMPARISON_TOOL_NAMES.includes(tool.name) &&
     !SHARED_TOOL_NAMES.includes(tool.name) &&
     !ATLAS_TOOL_NAMES.includes(tool.name) &&
+    !PSD_TOOL_NAMES.includes(tool.name) &&
     !PROJECT_TOOL_NAMES.includes(tool.name),
 );
 const KEYS = { text: ['text', 'string'], image: ['data', 'string'] };
@@ -102,7 +103,7 @@ function initializeRequest(id) {
 
 test('declares the advertised tools in stable order: nine legacy, two additive, one checkpoint, one reach, one variant, two standalone-only, one parametric motion, one storyboard, one comparison, one project, one shared asset and one atlas reader', () => {
   assert.ok(Array.isArray(tools), 'tools.json must be a JSON array');
-  assert.equal(tools.length, 22);
+  assert.equal(tools.length, 23);
   const names = tools.map((tool) => tool.name);
   assert.deepEqual(names, [
     ...STANDALONE_TOOL_NAMES,
@@ -117,6 +118,7 @@ test('declares the advertised tools in stable order: nine legacy, two additive, 
     ...PROJECT_TOOL_NAMES,
     ...SHARED_TOOL_NAMES,
     ...ATLAS_TOOL_NAMES,
+    ...PSD_TOOL_NAMES,
   ]);
   assert.deepEqual(legacyTools.map((tool) => tool.name), [...LEGACY_TOOL_NAMES]);
   assert.equal(new Set(names).size, names.length, 'tool names must be unique');
@@ -199,6 +201,7 @@ test('animator_apply advertises the document command and constraint shapes', () 
     'path',
     'path_point_offset',
     'path_segment',
+    'pivot',
     'transform2d',
     'u16',
     'unit',
@@ -296,6 +299,11 @@ test('animator_apply advertises the document command and constraint shapes', () 
     'remove_keyframe',
     'set_node_inheritance',
     'set_node_parent',
+    'add_node',
+    'set_node_pose',
+    'mirror_nodes',
+    'set_attachment_pivot',
+    'set_slot_default_attachment',
     'add_constraint',
     'update_constraint',
     'move_constraint',
@@ -432,10 +440,80 @@ test('animator_apply advertises the document command and constraint shapes', () 
   );
   assert.ok(reparent !== undefined, 'tools.json is missing set_node_parent');
   assert.deepEqual(reparent.required, ['type', 'node', 'parent']);
-  assert.deepEqual(Object.keys(reparent.properties).sort(), ['node', 'parent', 'type']);
+  assert.deepEqual(Object.keys(reparent.properties).sort(), ['keep_world', 'node', 'parent', 'type']);
   assert.deepEqual(reparent.properties.parent, { type: ['string', 'null'] });
+  assert.deepEqual(reparent.properties.keep_world, { type: 'boolean' });
   assert.equal(reparent.additionalProperties, false);
   assert.ok(reparent.description.length > 20);
+
+  // Joint placement, pose editing, rig mirroring and attachment selection are
+  // five closed commands: required caller identity, an optional rest
+  // transform, an explicit mirror axis/rest policy and a skin-scoped default
+  // part keep the shared document layer the only writer.
+  const addNode = defs.command.oneOf.find(
+    (variant) => variant.properties.type.const === 'add_node',
+  );
+  assert.ok(addNode !== undefined, 'tools.json is missing add_node');
+  assert.deepEqual(addNode.required, ['type', 'id', 'parent', 'local']);
+  assert.deepEqual(Object.keys(addNode.properties).sort(), [
+    'id',
+    'inherit_rotation',
+    'inherit_scale',
+    'length',
+    'local',
+    'name',
+    'parent',
+    'rest',
+    'type',
+  ]);
+  assert.deepEqual(addNode.properties.local, { $ref: '#/$defs/transform2d' });
+  assert.deepEqual(addNode.properties.parent, { type: ['string', 'null'] });
+  assert.equal(addNode.additionalProperties, false);
+  const pose = defs.command.oneOf.find(
+    (variant) => variant.properties.type.const === 'set_node_pose',
+  );
+  assert.ok(pose !== undefined, 'tools.json is missing set_node_pose');
+  assert.deepEqual(pose.required, ['type', 'node']);
+  assert.deepEqual(Object.keys(pose.properties).sort(), [
+    'keep_world',
+    'length',
+    'local',
+    'node',
+    'rest',
+    'type',
+  ]);
+  assert.equal(pose.additionalProperties, false);
+  // A reset is explicit: `null` clears the authored length, while an absent
+  // field leaves it untouched.
+  assert.deepEqual(pose.properties.length, { type: ['number', 'null'] });
+  const mirror = defs.command.oneOf.find(
+    (variant) => variant.properties.type.const === 'mirror_nodes',
+  );
+  assert.ok(mirror !== undefined, 'tools.json is missing mirror_nodes');
+  assert.deepEqual(mirror.required, ['type', 'axis']);
+  assert.deepEqual(mirror.properties.axis, { enum: ['x', 'y'] });
+  assert.deepEqual(mirror.properties.rest, { enum: ['keep', 'local'] });
+  assert.equal(mirror.additionalProperties, false);
+  const pivotCommand = defs.command.oneOf.find(
+    (variant) => variant.properties.type.const === 'set_attachment_pivot',
+  );
+  assert.ok(pivotCommand !== undefined, 'tools.json is missing set_attachment_pivot');
+  assert.deepEqual(pivotCommand.required, ['type', 'slot', 'attachment', 'pivot']);
+  assert.deepEqual(pivotCommand.properties.pivot, { $ref: '#/$defs/pivot' });
+  assert.deepEqual(defs.pivot.required, ['offset', 'rotation_rad']);
+  assert.equal(pivotCommand.additionalProperties, false);
+  const selectPart = defs.command.oneOf.find(
+    (variant) => variant.properties.type.const === 'set_slot_default_attachment',
+  );
+  assert.ok(selectPart !== undefined, 'tools.json is missing set_slot_default_attachment');
+  assert.deepEqual(selectPart.required, ['type', 'slot', 'attachment']);
+  assert.deepEqual(Object.keys(selectPart.properties).sort(), [
+    'attachment',
+    'skin',
+    'slot',
+    'type',
+  ]);
+  assert.equal(selectPart.additionalProperties, false);
 
   // The alpha command is discoverable: its description names the explicit
   // coverage and the alpha shape proves it is required, not a bound file.
@@ -1067,6 +1145,7 @@ test('the symmetric pair commands and inspect symmetry mode stay closed and comp
     'symmetry',
     'rig',
     'contact_windows',
+    'landmarks',
     'clip_notes',
     'clip_keys',
   ]);
@@ -1319,7 +1398,11 @@ test('the advertised list stays inside its size budget', () => {
   // the bridge projection only and keep one compatible schema instead of a
   // second tool name, so that ceiling takes the measured step to 78 KiB
   // (79872 B).
-  const legacyKiB = 43; // 44032 B; the gait and library surfaces widened the lists
+  // The skeleton authoring commands add five closed arms with their shared
+  // transform and pivot references (2112 B measured on the legacy projection),
+  // so the legacy ceiling takes one measured 2 KiB step to 45 KiB (46080 B)
+  // instead of dropping a command from discovery.
+  const legacyKiB = 45; // 46080 B; the skeleton commands widened the list
   const checkpointKiB = 2; // 2048 B, 191 B of headroom over 1857 B
   const reachKiB = 2; // 2048 B, 953 B of headroom over 1095 B
   const variantKiB = 2; // 2048 B, 381 B of headroom over 1667 B
@@ -1335,7 +1418,10 @@ test('the advertised list stays inside its size budget', () => {
     standalone.length < legacyKiB * 1024,
     `legacy standalone tools/list grew to ${standalone.length} B`,
   );
-  assert.ok(additive.length < 12 * 1024, `the additive tools grew to ${additive.length} B`);
+  // The attachment create and update shapes raised this additive projection to
+  // 13490 B, so the additive ceiling takes one measured 1 KiB step to 14 KiB
+  // (14336 B) instead of dropping the attachment patch surface.
+  assert.ok(additive.length < 14 * 1024, `the additive tools grew to ${additive.length} B`);
   assert.ok(
     checkpoint.length < checkpointKiB * 1024,
     `the shared checkpoint tool grew to ${checkpoint.length} B`,
@@ -1479,7 +1565,7 @@ test('animator_motion is standalone-only with a closed bounded schema', () => {
 test('session tool names match the advertised list', async () => {
   const call = async () => ({ content: [{ type: 'text', text: '{}' }] });
   const session = createSession({ tools, call });
-  assert.deepEqual(session.toolNames(), [...STANDALONE_TOOL_NAMES, ...TARGET_TOOL_NAMES, ...CHECKPOINT_TOOL_NAMES, ...REACH_TOOL_NAMES, ...VARIANT_TOOL_NAMES, ...STANDALONE_ONLY_TOOL_NAMES, ...MOTION_TOOL_NAMES, ...STORYBOARD_TOOL_NAMES, ...COMPARISON_TOOL_NAMES, ...PROJECT_TOOL_NAMES, ...SHARED_TOOL_NAMES, ...ATLAS_TOOL_NAMES]);
+  assert.deepEqual(session.toolNames(), [...STANDALONE_TOOL_NAMES, ...TARGET_TOOL_NAMES, ...CHECKPOINT_TOOL_NAMES, ...REACH_TOOL_NAMES, ...VARIANT_TOOL_NAMES, ...STANDALONE_ONLY_TOOL_NAMES, ...MOTION_TOOL_NAMES, ...STORYBOARD_TOOL_NAMES, ...COMPARISON_TOOL_NAMES, ...PROJECT_TOOL_NAMES, ...SHARED_TOOL_NAMES, ...ATLAS_TOOL_NAMES, ...PSD_TOOL_NAMES]);
 });
 
 test('content items keep the MCP tool result shape', async () => {

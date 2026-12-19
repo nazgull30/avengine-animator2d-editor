@@ -186,6 +186,7 @@ fn reparent_preserves_world_at_base_and_clip_keys() {
             Command::SetNodeParent {
                 node: NodeId::from("upper_arm.L"),
                 parent: Some(NodeId::from("root")),
+                keep_world: true,
             },
         )
         .expect("reparent succeeds");
@@ -249,6 +250,7 @@ fn reparent_honors_independent_inheritance_flags() {
             Command::SetNodeParent {
                 node: NodeId::from("upper_arm.L"),
                 parent: Some(NodeId::from("root")),
+                keep_world: true,
             },
         )
         .expect("flagged reparent succeeds");
@@ -284,6 +286,7 @@ fn reparent_rejects_cycles_self_parents_and_missing_nodes_atomically() {
                 Command::SetNodeParent {
                     node: NodeId::from(node),
                     parent: parent.map(NodeId::from),
+                    keep_world: true,
                 },
             )
             .expect_err("rejected");
@@ -317,6 +320,7 @@ fn reparent_rejects_a_required_shear_atomically() {
             Command::SetNodeParent {
                 node: NodeId::from("upper_arm.L"),
                 parent: Some(NodeId::from("anchor")),
+                keep_world: true,
             },
         )
         .expect_err("unrepresentable local rejected");
@@ -337,6 +341,7 @@ fn reparent_is_one_undo_step_and_redo_replays_it() {
             Command::SetNodeParent {
                 node: NodeId::from("upper_arm.L"),
                 parent: Some(NodeId::from("root")),
+                keep_world: true,
             },
         )
         .expect("reparent succeeds");
@@ -370,6 +375,7 @@ fn reparent_preserves_worlds_when_only_ancestors_are_keyed() {
             Command::SetNodeParent {
                 node: NodeId::from("upper_arm.L"),
                 parent: Some(NodeId::from("root")),
+                keep_world: true,
             },
         )
         .expect("reparent succeeds");
@@ -436,6 +442,7 @@ fn reparent_includes_descendant_key_times_in_each_clip() {
             Command::SetNodeParent {
                 node: NodeId::from("upper_arm.L"),
                 parent: Some(NodeId::from("root")),
+                keep_world: true,
             },
         )
         .expect("reparent succeeds");
@@ -461,6 +468,7 @@ fn reparent_survives_json_and_ron_persistence() {
             Command::SetNodeParent {
                 node: NodeId::from("upper_arm.L"),
                 parent: Some(NodeId::from("root")),
+                keep_world: true,
             },
         )
         .expect("reparent succeeds");
@@ -542,6 +550,7 @@ fn reparent_keeps_a_mask_bound_to_its_moved_bone() {
             Command::SetNodeParent {
                 node: NodeId::from("clip_bone"),
                 parent: Some(NodeId::from("arm")),
+                keep_world: true,
             },
         )
         .expect("reparenting the mask bone succeeds");
