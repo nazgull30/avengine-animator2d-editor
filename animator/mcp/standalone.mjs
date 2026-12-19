@@ -1070,6 +1070,10 @@ export async function createStandalone() {
         appliedRevision === undefined ? current : current + (appliedRevision - shadowRevision);
       const after = field(sortedTree(parseTree(shadow.snapshot_json())), "document");
       const diff = diffDocuments(plainValue(baseline), plainValue(after));
+      // The bounded change list plus the compact summary over it: a caller reads
+      // the changed channels and clip time ranges without the entries, and each
+      // summary entry names the changes-list positions that produced it.
+      const summary = summarizeDocumentDiff(diff);
       return toolText(
         emitTree(
           sortedTree(
@@ -1079,13 +1083,16 @@ export async function createStandalone() {
               ["next_revision", num(nextRevision)],
               ["preview", bool(true)],
               ["change_count", num(diff.change_count)],
-              ["truncated", bool(diff.truncated)],
+              ["truncated", bool(summary.truncated)],
+              ["changed_node_ids", array(summary.changed_node_ids.map((id) => str(id)))],
+              ["clips", array(summary.clips.map(compareClipTree()))],
               ["changes", array(diff.changes.map(changeTree))],
             ]),
           ),
         ),
         false,
       );
+
     } finally {
       shadow.free();
     }
@@ -1342,13 +1349,16 @@ export async function createStandalone() {
     if (change.before !== undefined) entries.push(["before", str(change.before)]);
     if (change.after !== undefined) entries.push(["after", str(change.after)]);
     entries.push(["change", str(change.change)]);
+    if (change.detail !== undefined) entries.push(["detail", str(change.detail)]);
     entries.push(["path", str(change.path)]);
     return object(entries);
   }
 
-  /// One `clips` entry in a checkpoint comparison: the affected clip, its
-  /// changed time span (null when only an untimed whole track changed) and the
-  /// bounded node ids that changed inside it.
+
+  /// One `clips` entry in a comparison: the affected clip, its changed time
+  /// span (null when only an untimed whole track changed), the bounded channels
+  /// and node ids that changed inside it, and the positions in the bounded
+  /// change list that produced the entry.
   function compareClipTree() {
     return (clip) =>
       object([
@@ -1356,7 +1366,9 @@ export async function createStandalone() {
         ["first_time_s", clip.first_time_s === null ? { kind: "null" } : num(clip.first_time_s)],
         ["last_time_s", clip.last_time_s === null ? { kind: "null" } : num(clip.last_time_s)],
         ["change_count", num(clip.change_count)],
+        ["channels", array(clip.channels.map((channel) => str(channel)))],
         ["node_ids", array(clip.node_ids.map((id) => str(id)))],
+        ["detail", array(clip.detail.map((index) => num(index)))],
       ]);
   }
 

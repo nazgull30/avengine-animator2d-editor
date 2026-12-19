@@ -406,8 +406,23 @@ describe("standalone surface", () => {
     assert.equal([...long.changes[0].after].length, 12);
     assert.ok(long.changes[0].after.endsWith("..."));
     assert.equal(diffDocuments({ name: "a" }, { name: "a" }).change_count, 0);
+    // A bound stops the walk, but the remaining subtree is still compared as one
+    // value, so a deep change is reported coarsely instead of vanishing.
     const deep = diffDocuments({ a: { b: { c: 1 } } }, { a: { b: { c: 2 } } }, { max_depth: 1 });
-    assert.deepEqual(deep, { changes: [], change_count: 0, truncated: true });
+    assert.deepEqual(deep, {
+      changes: [
+        {
+          path: "/a",
+          change: "changed",
+          before: '{"b":{"c":1}}',
+          after: '{"b":{"c":2}}',
+          detail: "coarse",
+        },
+      ],
+      change_count: 1,
+      truncated: true,
+    });
+
   });
 
   test("apply rejects payload errors at the command that failed", async () => {

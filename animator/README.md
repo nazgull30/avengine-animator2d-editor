@@ -1511,7 +1511,7 @@ The editor reads and writes notes through `replace_document` and keeps every
 other clip's entries untouched; no typed document command is required. The
 MCP surface reads them only through one bounded
 `animator_inspect { mode: "clip_notes" }` page per clip, as described in
-[the MCP guide](mcp/README.md#clip-note-pages-and-the-authorized-layer-scope).
+[the MCP guide](mcp/README.md#bounded-clip-pages-and-the-authorized-layer-scope).
 
 ## Validation guarantees
 

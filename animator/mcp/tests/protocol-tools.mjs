@@ -1131,7 +1131,18 @@ test('the symmetric pair commands and inspect symmetry mode stay closed and comp
     'symmetry',
     'rig',
     'clip_notes',
+    'clip_keys',
   ]);
+  assert.deepEqual(inspect.inputSchema.properties.channels, {
+    description: 'clip_keys channels; default all four.',
+    items: {
+      enum: ['translation', 'rotation', 'scale', 'shear'],
+    },
+    maxItems: 4,
+    minItems: 1,
+    type: 'array',
+    uniqueItems: true,
+  });
   assert.equal(
     inspect.inputSchema.properties.cursor.type,
     'string',

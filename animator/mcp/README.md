@@ -28,7 +28,7 @@ result with `isError: true` and a canonical JSON envelope in `content[0].text`.
 `0` leaves requests unbounded, which is the parity default.
 `AVENGINE_ANIMATOR_MCP_SCOPE_CLIP` is the standalone-only authorized layer clip
 described in
-[Clip note pages and the authorized layer scope](#clip-note-pages-and-the-authorized-layer-scope);
+[Bounded clip pages and the authorized layer scope](#bounded-clip-pages-and-the-authorized-layer-scope);
 bridge mode resolves the same scope from the editor selection instead.
 `AVENGINE_ANIMATOR_MCP_SCOPED_EDITING=1` (or `true`) is the host's explicit
 opt-in to strict scoped editing: every write that cannot be proven inside that
@@ -51,7 +51,7 @@ host sets these; no tool argument chooses the executable or the root.
 | `protocol-stdio.mjs` | Newline framing over stdin/stdout and clean EOF exit |
 | `standalone.mjs` | In-process store over `../crates/wasm/pkg`; `createStandalone()` |
 | `targets.mjs` | Targeted read/patch helpers and their two additive tool definitions |
-| `scope.mjs` | Bounded clip-note pages, the authorized-layer gate over the typed selected-edit command and the strict scoped-editing policy |
+| `scope.mjs` | Bounded clip-note and clip-key pages, the authorized-layer gate over the typed selected-edit command and the strict scoped-editing policy |
 | `reach.mjs` | Closed argument, document and sample helpers for the additive `animator_reach` tool |
 | `preview.mjs` | Bounded document diff for `animator_apply { preview: true }` and the two-proposal sample comparison |
 | `native-preview.mjs` | Standalone-only `animator_native_preview`: strict arguments, allowed-root containment and the prebuilt Rust sidecar |
@@ -177,8 +177,12 @@ Stable error codes match the document store: `stale_revision`,
   [Rig summary inspection](#rig-summary-inspection).
   Explicit `mode: "clip_notes"` returns one bounded page of
   `{ ok, revision, clip, total, returned, truncated, next_cursor, notes }`
-  for one clip's `clip_notes` entries, described in
-  [Clip note pages and the authorized layer scope](#clip-note-pages-and-the-authorized-layer-scope).
+  for one clip's `clip_notes` entries, and `mode: "clip_keys"` returns one
+  bounded page of
+  `{ ok, revision, clip, duration_s, total, returned, truncated, next_cursor, channels, keys }`
+  for one clip's transform keys. Both are described in
+  [Bounded clip pages and the authorized layer scope](#bounded-clip-pages-and-the-authorized-layer-scope).
+  Every other inspect mode also refuses fields it does not own.
 - `animator_apply { base_revision, command? | commands? }` — apply one
   revisioned canonical `Command` (`replace_document`, `set_keyframe`,
   `move_keyframe`, `remove_keyframe`, the two symmetric pair commands in
@@ -203,7 +207,7 @@ Stable error codes match the document store: `stale_revision`,
   the four authoring lock commands in
   [Authoring locks over MCP](#authoring-locks-over-mcp), the layer-scoped
   `apply_proposed_edits` command in
-  [Clip note pages and the authorized layer scope](#clip-note-pages-and-the-authorized-layer-scope), `batch`)
+  [Bounded clip pages and the authorized layer scope](#bounded-clip-pages-and-the-authorized-layer-scope), `batch`)
   or the `commands`
   array shorthand as one atomic `batch`. The convert command replaces one
   existing image attachment with a textured mesh traced from caller-provided
@@ -577,6 +581,12 @@ fails. The reply is a success envelope in the usual canonical JSON form:
   "preview": true,
   "change_count": 2,
   "truncated": false,
+  "changed_node_ids": ["pelvis", "upper_arm.L"],
+  "clips": [
+    {"clip": "wave", "first_time_s": 0.25, "last_time_s": 0.5,
+     "change_count": 2, "channels": ["transform:rotation"],
+     "node_ids": ["pelvis", "upper_arm.L"], "detail": [0, 1]}
+  ],
   "changes": [
     {
       "path": "/clips/wave/transform_tracks/pelvis/rotation/0.5/value",
@@ -603,9 +613,22 @@ is compared positionally.
 
 The diff is bounded on purpose (`preview.mjs`): at most 32 changes are listed,
 one rendered value is cut at 120 characters, and the traversal stops after
-20000 visited values. `change_count` counts every difference seen and
-`truncated` reports that a bound cut the list or the traversal short, so a client
-never reads a partial list as the whole change set.
+20000 visited values or 16 levels of nesting. A subtree the scan stopped in is
+still compared as one value, so an exhausted scan reports a coarse `changed`
+entry for it (carrying `"detail": "coarse"`) instead of answering
+`change_count: 0` for a document that does differ. `change_count` therefore
+counts every difference seen, one coarse entry per unexamined subtree, and
+`truncated` reports that a bound cut the list or the traversal short, so a
+client never reads a partial list as the whole change set.
+
+The reply also carries the compact summary a checkpoint comparison reports:
+`changed_node_ids` in first-seen order and one `clips` entry per affected clip
+with `clip`, `first_time_s`, `last_time_s`, `change_count`, `channels`,
+`node_ids` and `detail`. A channel is `transform:translation`,
+`transform:rotation`, `transform:scale`, `transform:shear`, `attachment`,
+`draw_order`, `influence`, `mesh_deform`, `events` or `clip`; `detail` holds
+the positions in the bounded `changes` list that produced the entry, so a
+summary line always resolves to its own evidence in the same reply.
 
 ## Comparing two proposals
 
@@ -730,13 +753,17 @@ included.
 
 `changed_node_ids` collects node ids from skeleton entries, pose entries and
 transform tracks in first-seen order. Each `clips` entry is
-`{clip, first_time_s, last_time_s, change_count, node_ids}`: times come from
-the `time_s` keys of transform, attachment, draw-order, influence and
-deform tracks and from events, so a changed key reports the touched span
-rather than the whole clip. A clip that changed without a timestamped key,
-such as an added whole track, reports `null` times and still appears with its
-change count. The diff uses the preview bounds and the summary caps node ids
-at 32, clips at 16 and node ids per clip at 32; any cap sets `truncated`.
+`{clip, first_time_s, last_time_s, change_count, channels, node_ids, detail}`:
+times come from the `time_s` keys of transform, attachment, draw-order,
+influence and deform tracks and from events, so a changed key reports the
+touched span rather than the whole clip. `channels` names the affected
+channels (`transform:rotation`, `attachment`, `events` and the rest) and
+`detail` lists the positions in the bounded `changes` list that produced the
+entry. A clip that changed without a timestamped key, such as an added whole
+track, reports `null` times and still appears with its change count. The diff
+uses the preview bounds and the summary caps node ids at 32, clips at 16,
+node ids per clip at 32, channels per clip at 8 and detail references per clip
+at 8; any cap sets `truncated`.
 Bridge mode forwards the same comparison to the editor's checkpoint namespace,
 so both owners answer the same schema.
 
@@ -1857,9 +1884,10 @@ needed to serve new document variants from the standalone MCP process, since
 the adapter already forwards whole command JSON to the document store.
 
 
-## Clip note pages and the authorized layer scope
+## Bounded clip pages and the authorized layer scope
 
-`document.clip_notes` is commentary anchored to one clip; it never changes a
+`document.clip_notes` is commentary anchored to one clip and
+`document.clips[].transform_tracks` holds its keys; neither read changes a
 pose, key or event. Two additive behaviours sit above the document owner in
 [`scope.mjs`](scope.mjs) and work the same way in both modes.
 
@@ -1882,6 +1910,34 @@ clip's own filtered list. Fields from another inspect mode are refused.
   `invalid_cursor`, and a token from another revision `stale_cursor`.
 - A note that does not belong to `clip` is never in the page, so reading is
   bounded by one clip rather than the whole commentary list.
+
+### Reading a clip's transform keys
+
+`animator_inspect { mode: "clip_keys", clip?, node?, channels?, cursor?, limit? }`
+returns `{ ok, revision, clip, duration_s, total, returned, truncated,
+next_cursor, channels, keys }`. It is the bounded replacement for the
+document-sized `mode: "snapshot"` read: a caller sees the keys of one clip
+without the rest of the document.
+
+- Keys are enumerated in a fixed order — `transform_tracks` in document order,
+  then `translation`, `rotation`, `scale` and `shear`, then the stored time
+  order — so `index` and a cursor address the same key across calls.
+- Each entry is `{ index, node, channel, time_s, value, interpolation, locked }`.
+  `value` is `{ x, y }` for the two-dimensional channels and a number for
+  `rotation` and `shear`. `locked` is true when a bone, track, key or time-range
+  lock covers that key, so a caller knows which listed keys an edit cannot
+  move before it proposes one.
+- `channels` narrows the page to one or more of the four transform channels;
+  `node` narrows it to one skeleton node and an unknown id is `unknown_node`.
+- `channels` in the reply summarises each listed channel with `key_count`,
+  `first_time_s`, `last_time_s` and `locked_key_count`, so the affected range of
+  a clip is readable without paging its keys.
+- `limit` is `1..=128` and defaults to `32`; a page is also narrowed until the
+  serialized keys fit 16 KiB, and a key is never split.
+- `clip` defaults to the authorized layer clip (below). The cursor works like
+  the note cursor: `invalid_cursor` for a malformed or cross-clip token,
+  `stale_cursor` for a token from another revision or one past the current key
+  list because the traversal has to restart.
 
 ### Editing only on the authorized layer
 

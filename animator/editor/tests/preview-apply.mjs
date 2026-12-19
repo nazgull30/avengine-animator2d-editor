@@ -244,7 +244,15 @@ test("variant preview compares two proposals without writing", async (t) => {
     assert.equal(variant.truncated, false);
     assert.deepEqual(variant.changed_node_ids, ["tip"]);
     assert.deepEqual(variant.clips, [
-      { clip: "wave", first_time_s: 0.25, last_time_s: 0.25, change_count: 1, node_ids: ["tip"] },
+      {
+        clip: "wave",
+        first_time_s: 0.25,
+        last_time_s: 0.25,
+        change_count: 1,
+        channels: ["transform:rotation"],
+        node_ids: ["tip"],
+        detail: [0],
+      },
     ]);
   }
   assert.deepEqual(

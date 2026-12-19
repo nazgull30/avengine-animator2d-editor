@@ -395,9 +395,11 @@ describe("standalone checkpoint recovery", () => {
       first_time_s: 0.5,
       last_time_s: 0.9,
       change_count: compared.change_count,
+      channels: ["transform:rotation"],
       node_ids: compared.clips[0].node_ids,
+      detail: compared.clips[0].detail,
     });
-    assert.deepEqual([...compared.clips[0].node_ids].sort(), ["chest", "forearm.L"]);
+    assert.deepEqual(compared.clips[0].detail, [0, 1, 2, 3]);
     const paths = compared.changes.map((change) => change.path);
     assert.ok(paths.includes("/clips/wave/transform_tracks/chest/rotation/0.9"));
     assert.ok(paths.includes("/clips/wave/transform_tracks/chest/rotation/0.75"));
