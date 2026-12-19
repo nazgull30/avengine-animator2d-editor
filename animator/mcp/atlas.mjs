@@ -41,6 +41,33 @@
 //   that page rectangle, so one sheet's 40 rectangles never all match its 78
 //   attachments. Two regions that share one page rectangle stay distinct
 //   through their stable region ids and a shared-rectangle count.
+// - `apply` authors one record in place. One ordered `changes` list carries
+//   `create`, `crop`, `rename`, `adjust` and `import`, so a region is added,
+//   trimmed, renamed, re-pivoted, given a quarter turn or replaced wholesale
+//   from a packed record, and each step is validated against the same contract
+//   the planner reads. A region rename is record-side; `document: true` also
+//   renames the asset id across textures and attachments. `placements` names
+//   the document attachments that sample the sheet: they are created or
+//   re-pointed by one `import_atlas_metadata` command at the caller's
+//   `base_revision`, so the edit is one revision and one undo step.
+//   `preview: true` runs the identical record edits and the identical document
+//   batch on a throwaway store and writes neither side; a commit validates the
+//   document batch first, re-reads the record bytes it planned against, writes
+//   the record atomically and then commits, restoring the record when the store
+//   refuses.
+//
+// An atlas edit spans two files that one document revision cannot hold: the
+// record is a download and the placements live in the document. The composed
+// tool therefore keeps the record states its own edits produced beside the
+// placement states they were written for, so `animator_undo` and
+// `animator_redo` move the record back in step with the attachments they
+// restore instead of leaving the document describing a record it no longer
+// matches. That journal is in memory and bounded, and it only covers records
+// this session wrote: a record another editor changed is reported and never
+// reverted, and a record-only edit that committed no revision is reported as
+// outside document history instead of guessed at. `lock` and `unlock` name
+// document attachments to authoring-lock in the same batch, and every reply
+// states which lock kind the edit answered to.
 //
 // Paths are never guessed. Every atlas record and every sheet is resolved
 // through the shared project guards in `project.mjs` (relative paths only,
@@ -64,13 +91,46 @@ import {
   parseProjectPath,
   resolveProjectFile,
   resolveProjectRoot,
+  resolveProjectTarget,
+  writeAtomically,
 } from "./project.mjs";
 
 /** The tool this module implements. */
 export const ATLAS_TOOL_NAME = "animator_atlas";
 
 /** Actions the standalone server implements. */
-export const ATLAS_OPERATIONS = Object.freeze(["pages", "regions", "preview", "links"]);
+export const ATLAS_OPERATIONS = Object.freeze([
+  "pages",
+  "regions",
+  "preview",
+  "links",
+  "apply",
+]);
+
+/** Change kinds one `apply` call carries, each validated on its own. */
+export const ATLAS_CHANGE_KINDS = Object.freeze([
+  "create",
+  "crop",
+  "rename",
+  "adjust",
+  "import",
+]);
+
+/** Most changes one `apply` call may carry. */
+export const MAX_APPLY_CHANGES = 32;
+/** Most document placements one `apply` call may bind. */
+export const MAX_PLACEMENTS = 32;
+/** Most attachments one `apply` call may lock or unlock. */
+export const MAX_LOCK_ATTACHMENTS = 32;
+/**
+ * Document states the in-memory journal keeps, with the record bytes of each.
+ *
+ * An undo, redo or checkpoint restore restores the record one document state
+ * was written with, and the store's own history is bounded, so this timeline is
+ * bounded with it. A state older than the bound refuses before mutation rather
+ * than restoring a record it cannot pair.
+ */
+const JOURNAL_LIMIT = 64;
 
 /** Metadata format this reader understands. */
 export const ATLAS_FORMAT = "avengine.texture-atlas";
@@ -121,6 +181,16 @@ const CAPTION_PREFIX_CHARS = 6;
 const SHORT_REGION_ID_CHARS = 4;
 
 const ASSET_ID_PATTERN = /^[A-Za-z_][A-Za-z0-9_.:-]{0,127}$/;
+/** Attachment, slot and skin ids share the document id grammar. */
+const ID_PATTERN = ASSET_ID_PATTERN;
+/** Largest accepted attachment name or region source path. */
+const MAX_NAME_CHARS = 128;
+/** Largest accepted source path a region may carry. */
+const MAX_SOURCE_PATH_CHARS = 512;
+/** Largest integer a JSON-safe revision or bound may use. */
+const MAX_JS_SAFE_INTEGER = 9_007_199_254_740_991;
+/** Largest absolute pivot or size coordinate accepted, in source pixels. */
+const MAX_COORDINATE = 1_000_000;
 const QUARTER_TURNS = Object.freeze([0, 90, 180, 270]);
 /** Largest accepted search string. */
 const MAX_QUERY_CHARS = 64;
@@ -359,6 +429,19 @@ export function parseAtlasArguments(args) {
       "cursor",
       "limit",
     ],
+    apply: [
+      "operation",
+      "path",
+      "base_revision",
+      "preview",
+      "sheet",
+      "sheet_path",
+      "skin",
+      "placements",
+      "changes",
+      "lock",
+      "unlock",
+    ],
   }[operation];
   for (const key of Object.keys(args)) {
     if (!allowed.includes(key)) {
@@ -369,6 +452,7 @@ export function parseAtlasArguments(args) {
       );
     }
   }
+  if (operation === "apply") return parseApplyArguments(args);
   const request = { operation, paths: pathsOf(args) };
   if (operation === "pages") {
     if (args.include_sha256 !== undefined) {
@@ -474,6 +558,433 @@ export function parseAtlasArguments(args) {
   }
   if (args.regions !== undefined) {
     request.regions = regionIdsField(args.regions, MAX_PREVIEW_CELLS, "preview");
+  }
+  return request;
+}
+
+// --- apply arguments --------------------------------------------------------
+
+/** One document asset id, with a stated field name. */
+function assetField(value, field) {
+  if (typeof value !== "string" || !ASSET_ID_PATTERN.test(value)) {
+    throw new AtlasError(
+      "invalid_argument",
+      `arguments.${field} must match the document asset id grammar`,
+      { path: `arguments.${field}` },
+    );
+  }
+  return value;
+}
+
+/** One attachment, slot or skin id, with a stated field name. */
+function idField(value, field) {
+  if (typeof value !== "string" || !ID_PATTERN.test(value)) {
+    throw new AtlasError(
+      "invalid_argument",
+      `arguments.${field} must be an id of at most 128 characters starting with a letter or underscore`,
+      { path: `arguments.${field}` },
+    );
+  }
+  return value;
+}
+
+/** One bounded finite coordinate, with a stated field name. */
+function coordinateField(value, field) {
+  if (typeof value !== "number" || !Number.isFinite(value) || Math.abs(value) > MAX_COORDINATE) {
+    throw new AtlasError(
+      "invalid_argument",
+      `arguments.${field} must be a finite number within ±${MAX_COORDINATE}`,
+      { path: `arguments.${field}` },
+    );
+  }
+  return value;
+}
+
+/** One bounded optional string member, with a stated field name. */
+function textField(value, field, max) {
+  if (typeof value !== "string" || value.length === 0 || value.length > max) {
+    throw new AtlasError(
+      "invalid_argument",
+      `arguments.${field} must be a non-empty string of at most ${max} characters`,
+      { path: `arguments.${field}` },
+    );
+  }
+  return value;
+}
+
+/** One source-pixel rectangle named by a change, in page or source pixels. */
+function changeRectField(value, field) {
+  if (!isPlainObject(value)) {
+    throw new AtlasError("invalid_argument", `arguments.${field} must be a rectangle object`, {
+      path: `arguments.${field}`,
+    });
+  }
+  for (const key of Object.keys(value)) {
+    if (!["x", "y", "width", "height"].includes(key)) {
+      throw new AtlasError(
+        "invalid_argument",
+        `unknown argument ${key} for ${field}; allowed: x, y, width, height`,
+        { path: `arguments.${field}.${key}` },
+      );
+    }
+  }
+  return {
+    x: integerField(value.x, `${field}.x`, { min: 0, max: MAX_PAGE_DIMENSION }),
+    y: integerField(value.y, `${field}.y`, { min: 0, max: MAX_PAGE_DIMENSION }),
+    width: integerField(value.width, `${field}.width`, { min: 1, max: MAX_PAGE_DIMENSION }),
+    height: integerField(value.height, `${field}.height`, { min: 1, max: MAX_PAGE_DIMENSION }),
+  };
+}
+
+/** One source size named by a change, in source pixels. */
+function changeSizeField(value, field) {
+  if (!isPlainObject(value)) {
+    throw new AtlasError("invalid_argument", `arguments.${field} must be a size object`, {
+      path: `arguments.${field}`,
+    });
+  }
+  for (const key of Object.keys(value)) {
+    if (!["width", "height"].includes(key)) {
+      throw new AtlasError(
+        "invalid_argument",
+        `unknown argument ${key} for ${field}; allowed: width, height`,
+        { path: `arguments.${field}.${key}` },
+      );
+    }
+  }
+  return {
+    width: integerField(value.width, `${field}.width`, { min: 1, max: MAX_PAGE_DIMENSION }),
+    height: integerField(value.height, `${field}.height`, { min: 1, max: MAX_PAGE_DIMENSION }),
+  };
+}
+
+/** One source-pixel pivot named by a change. */
+function changePivotField(value, field) {
+  if (!isPlainObject(value)) {
+    throw new AtlasError("invalid_argument", `arguments.${field} must be a pivot object`, {
+      path: `arguments.${field}`,
+    });
+  }
+  for (const key of Object.keys(value)) {
+    if (!["x", "y"].includes(key)) {
+      throw new AtlasError(
+        "invalid_argument",
+        `unknown argument ${key} for ${field}; allowed: x, y`,
+        { path: `arguments.${field}.${key}` },
+      );
+    }
+  }
+  return {
+    x: coordinateField(value.x, `${field}.x`),
+    y: coordinateField(value.y, `${field}.y`),
+  };
+}
+
+/** One document attachment pivot override, in the document's own shape. */
+function documentPivotField(value, field) {
+  if (!isPlainObject(value)) {
+    throw new AtlasError("invalid_argument", `arguments.${field} must be a pivot object`, {
+      path: `arguments.${field}`,
+    });
+  }
+  for (const key of Object.keys(value)) {
+    if (!["offset", "rotation_rad"].includes(key)) {
+      throw new AtlasError(
+        "invalid_argument",
+        `unknown argument ${key} for ${field}; allowed: offset, rotation_rad`,
+        { path: `arguments.${field}.${key}` },
+      );
+    }
+  }
+  const offset = value.offset;
+  if (!isPlainObject(offset)) {
+    throw new AtlasError("invalid_argument", `arguments.${field}.offset must be { x, y }`, {
+      path: `arguments.${field}.offset`,
+    });
+  }
+  for (const key of Object.keys(offset)) {
+    if (!["x", "y"].includes(key)) {
+      throw new AtlasError(
+        "invalid_argument",
+        `unknown argument ${key} for ${field}.offset; allowed: x, y`,
+        { path: `arguments.${field}.offset.${key}` },
+      );
+    }
+  }
+  return {
+    offset: {
+      x: coordinateField(offset.x, `${field}.offset.x`),
+      y: coordinateField(offset.y, `${field}.offset.y`),
+    },
+    rotation_rad: coordinateField(value.rotation_rad, `${field}.rotation_rad`),
+  };
+}
+
+/** One displayed-size override, in rig units. */
+function documentSizeField(value, field) {
+  if (!isPlainObject(value)) {
+    throw new AtlasError("invalid_argument", `arguments.${field} must be a size object`, {
+      path: `arguments.${field}`,
+    });
+  }
+  for (const key of Object.keys(value)) {
+    if (!["x", "y"].includes(key)) {
+      throw new AtlasError(
+        "invalid_argument",
+        `unknown argument ${key} for ${field}; allowed: x, y`,
+        { path: `arguments.${field}.${key}` },
+      );
+    }
+  }
+  const size = {
+    x: coordinateField(value.x, `${field}.x`),
+    y: coordinateField(value.y, `${field}.y`),
+  };
+  if (!(size.x > 0) || !(size.y > 0)) {
+    throw new AtlasError("invalid_argument", `arguments.${field} must be positive`, {
+      path: `arguments.${field}`,
+    });
+  }
+  return size;
+}
+
+/** One document placement binding an atlas region to an attachment. */
+function parsePlacement(value, index) {
+  const label = `placements[${index}]`;
+  if (!isPlainObject(value)) {
+    throw new AtlasError("invalid_argument", `arguments.${label} must be an object`, {
+      path: `arguments.${label}`,
+    });
+  }
+  const allowed = ["attachment", "slot", "asset", "name", "size", "pivot"];
+  for (const key of Object.keys(value)) {
+    if (!allowed.includes(key)) {
+      throw new AtlasError(
+        "invalid_argument",
+        `unknown argument ${key} for ${label}; allowed: ${allowed.join(", ")}`,
+        { path: `arguments.${label}.${key}` },
+      );
+    }
+  }
+  const placement = {
+    attachment: idField(value.attachment, `${label}.attachment`),
+    slot: idField(value.slot, `${label}.slot`),
+    asset: assetField(value.asset, `${label}.asset`),
+  };
+  if (value.name !== undefined) placement.name = textField(value.name, `${label}.name`, MAX_NAME_CHARS);
+  if (value.size !== undefined) placement.size = documentSizeField(value.size, `${label}.size`);
+  if (value.pivot !== undefined) placement.pivot = documentPivotField(value.pivot, `${label}.pivot`);
+  return placement;
+}
+
+/** One ordered record change. */
+function parseAtlasChange(value, index) {
+  const label = `changes[${index}]`;
+  if (!isPlainObject(value)) {
+    throw new AtlasError("invalid_argument", `arguments.${label} must be an object`, {
+      path: `arguments.${label}`,
+    });
+  }
+  const kind = value.kind;
+  if (typeof kind !== "string" || !ATLAS_CHANGE_KINDS.includes(kind)) {
+    throw new AtlasError(
+      "invalid_argument",
+      `arguments.${label}.kind must be one of ${ATLAS_CHANGE_KINDS.join(", ")}`,
+      { path: `arguments.${label}.kind` },
+    );
+  }
+  const allowed = {
+    create: [
+      "kind",
+      "asset",
+      "path",
+      "x",
+      "y",
+      "width",
+      "height",
+      "source",
+      "trim",
+      "rotated",
+      "pivot",
+    ],
+    crop: ["kind", "asset", "rect"],
+    rename: ["kind", "from", "to", "document"],
+    adjust: ["kind", "asset", "x", "y", "source", "rotated", "trim", "pivot"],
+    import: ["kind", "from"],
+  }[kind];
+  for (const key of Object.keys(value)) {
+    if (!allowed.includes(key)) {
+      throw new AtlasError(
+        "invalid_argument",
+        `unknown argument ${key} for ${kind}; allowed: ${allowed.join(", ")}`,
+        { path: `arguments.${label}.${key}` },
+      );
+    }
+  }
+  if (kind === "import") {
+    return { kind, from: pathField(value.from, `${label}.from`) };
+  }
+  if (kind === "rename") {
+    const change = {
+      kind,
+      from: assetField(value.from, `${label}.from`),
+      to: assetField(value.to, `${label}.to`),
+      document: value.document === undefined ? false : booleanField(value.document, `${label}.document`),
+    };
+    return change;
+  }
+  const change = { kind, asset: assetField(value.asset, `${label}.asset`) };
+  if (kind === "crop") {
+    if (!Object.hasOwn(value, "rect")) {
+      throw new AtlasError(
+        "invalid_argument",
+        `arguments.${label}.rect must be a rectangle, or null to clear the trim`,
+        { path: `arguments.${label}.rect` },
+      );
+    }
+    change.rect = value.rect === null ? null : changeRectField(value.rect, `${label}.rect`);
+    return change;
+  }
+  if (kind === "create") {
+    for (const key of ["x", "y", "width", "height"]) {
+      const min = key === "width" || key === "height" ? 1 : 0;
+      change[key] = integerField(value[key], `${label}.${key}`, {
+        min,
+        max: MAX_PAGE_DIMENSION,
+      });
+    }
+    if (value.path !== undefined) {
+      change.path = textField(value.path, `${label}.path`, MAX_SOURCE_PATH_CHARS);
+    }
+  } else {
+    if (value.x !== undefined) {
+      change.x = integerField(value.x, `${label}.x`, { min: 0, max: MAX_PAGE_DIMENSION });
+    }
+    if (value.y !== undefined) {
+      change.y = integerField(value.y, `${label}.y`, { min: 0, max: MAX_PAGE_DIMENSION });
+    }
+    if (value.x === undefined && value.y === undefined && value.source === undefined
+      && value.rotated === undefined && value.trim === undefined && value.pivot === undefined) {
+      throw new AtlasError(
+        "invalid_argument",
+        `arguments.${label} must change at least one of x, y, source, rotated, trim or pivot`,
+        { path: `arguments.${label}` },
+      );
+    }
+  }
+  if (value.source !== undefined) change.source = changeSizeField(value.source, `${label}.source`);
+  if (value.rotated !== undefined) {
+    if (!QUARTER_TURNS.includes(value.rotated)) {
+      throw new AtlasError(
+        "invalid_argument",
+        `arguments.${label}.rotated must be one of ${QUARTER_TURNS.join(", ")}`,
+        { path: `arguments.${label}.rotated` },
+      );
+    }
+    change.rotated = value.rotated;
+  }
+  if (Object.hasOwn(value, "trim")) {
+    change.trim = value.trim === null ? null : changeRectField(value.trim, `${label}.trim`);
+  }
+  if (Object.hasOwn(value, "pivot")) {
+    change.pivot = value.pivot === null ? null : changePivotField(value.pivot, `${label}.pivot`);
+  }
+  return change;
+}
+
+/** One ordered change list. */
+function parseAtlasChanges(value) {
+  if (!Array.isArray(value) || value.length === 0) {
+    throw new AtlasError("invalid_argument", "changes must be a non-empty array", {
+      path: "arguments.changes",
+    });
+  }
+  if (value.length > MAX_APPLY_CHANGES) {
+    throw new AtlasError(
+      "too_many_changes",
+      `at most ${MAX_APPLY_CHANGES} changes may be applied per call, got ${value.length}`,
+      { path: "arguments.changes", max_changes: MAX_APPLY_CHANGES },
+    );
+  }
+  return value.map((change, index) => parseAtlasChange(change, index));
+}
+
+/** One `apply` argument object. */
+function parseApplyArguments(args) {
+  if (args.path === undefined) {
+    throw new AtlasError("invalid_argument", "apply needs one record path in path", {
+      path: "arguments.path",
+    });
+  }
+  const path = pathField(args.path, "path");
+  // A lock or unlock alone is a complete edit: an empty change list is refused
+  // only when the call names no other work.
+  const locksRequested =
+    (Array.isArray(args.lock) && args.lock.length > 0) ||
+    (Array.isArray(args.unlock) && args.unlock.length > 0);
+  const request = {
+    operation: "apply",
+    paths: [path],
+    path,
+    base_revision: integerField(args.base_revision, "base_revision", {
+      min: 0,
+      max: MAX_JS_SAFE_INTEGER,
+    }),
+    preview: args.preview === undefined ? false : booleanField(args.preview, "preview"),
+    changes:
+      locksRequested && Array.isArray(args.changes) && args.changes.length === 0
+        ? []
+        : parseAtlasChanges(args.changes),
+  };
+  if (args.sheet !== undefined) request.sheet = assetField(args.sheet, "sheet");
+  if (args.sheet_path !== undefined) request.sheet_path = pathField(args.sheet_path, "sheet_path");
+  if (args.skin !== undefined) request.skin = idField(args.skin, "skin");
+  if (args.placements !== undefined) {
+    if (!Array.isArray(args.placements)) {
+      throw new AtlasError("invalid_argument", "placements must be an array", {
+        path: "arguments.placements",
+      });
+    }
+    if (args.placements.length > MAX_PLACEMENTS) {
+      throw new AtlasError(
+        "too_many_placements",
+        `at most ${MAX_PLACEMENTS} placements may be applied per call, got ${args.placements.length}`,
+        { path: "arguments.placements", max_placements: MAX_PLACEMENTS },
+      );
+    }
+    request.placements = args.placements.map((placement, index) =>
+      parsePlacement(placement, index),
+    );
+  }
+  for (const key of ["lock", "unlock"]) {
+    if (args[key] === undefined) continue;
+    if (!Array.isArray(args[key])) {
+      throw new AtlasError("invalid_argument", `${key} must be an array of attachment ids`, {
+        path: `arguments.${key}`,
+      });
+    }
+    if (args[key].length > MAX_LOCK_ATTACHMENTS) {
+      throw new AtlasError(
+        "too_many_locks",
+        `at most ${MAX_LOCK_ATTACHMENTS} attachments may be ${key === "lock" ? "locked" : "unlocked"} per call, got ${args[key].length}`,
+        { path: `arguments.${key}`, max_locks: MAX_LOCK_ATTACHMENTS },
+      );
+    }
+    const ids = [];
+    for (const [index, value] of args[key].entries()) {
+      const id = idField(value, `${key}[${index}]`);
+      if (!ids.includes(id)) ids.push(id);
+    }
+    if (ids.length > 0) request[key] = ids;
+  }
+  for (const id of request.lock ?? []) {
+    if ((request.unlock ?? []).includes(id)) {
+      throw new AtlasError(
+        "invalid_argument",
+        `${id} cannot be both locked and unlocked by one call`,
+        { path: "arguments.lock", attachment: id },
+      );
+    }
   }
   return request;
 }
@@ -758,7 +1269,18 @@ async function loadPage(root, requested) {
       path: file.relative,
     });
   }
-  return validateRecord(record, file.relative);
+  // The parsed object and the exact text stay beside the validated view: the
+  // authoring path re-uses untouched members verbatim, restores the previous
+  // bytes when a document commit is refused after the record was written, and
+  // compares this digest with the file again before it writes, so a record
+  // another editor replaced in between is refused instead of overwritten.
+  const validated = validateRecord(record, file.relative);
+  return {
+    ...validated,
+    raw: record,
+    text,
+    digest: sha256(Buffer.from(text, "utf8")),
+  };
 }
 
 /**
@@ -1814,6 +2336,1060 @@ async function previewCall(root, request) {
   );
 }
 
+// --- record authoring -------------------------------------------------------
+
+/** Normalized deep copy of one validated region. */
+function regionModel(region) {
+  return {
+    asset: region.asset,
+    path: region.path,
+    x: region.x,
+    y: region.y,
+    width: region.width,
+    height: region.height,
+    source: { width: region.source.width, height: region.source.height },
+    trim: region.trim === null ? null : { ...region.trim },
+    rotated: region.rotated,
+    pivot: region.pivot === null ? null : { ...region.pivot },
+  };
+}
+
+/**
+ * Working copy of one validated record that a change mutates in place.
+ *
+ * The raw parsed record is kept beside the normalized model so a write re-uses
+ * every untouched region object as it was read and preserves any member this
+ * reader does not know about: an edit is a difference in the record, never a
+ * rewrite of it.
+ */
+function modelOf(page, raw) {
+  return {
+    raw,
+    format: page.format,
+    version: page.version,
+    image: page.image,
+    size: { width: page.size.width, height: page.size.height },
+    padding: page.padding,
+    assets: Array.isArray(raw.assets)
+      ? raw.assets.map((entry) => (isPlainObject(entry) ? { ...entry } : { asset: entry }))
+      : null,
+    regions: page.regions.map(regionModel),
+    touched: new Set(),
+  };
+}
+
+/** One modelled region by asset id, refusing an undeclared asset. */
+function findRegionModel(model, asset, recordPath) {
+  const region = model.regions.find((candidate) => candidate.asset === asset);
+  if (region === undefined) {
+    throw new AtlasError(
+      "unknown_region",
+      `${recordPath} declares no region ${asset}; read ids from operation: "regions"`,
+      { path: recordPath, asset },
+    );
+  }
+  return region;
+}
+
+/** Cell extents a source takes after its packing quarter turn. */
+function turnedExtents(source, rotated) {
+  return rotated === 90 || rotated === 270
+    ? { width: source.height, height: source.width }
+    : { width: source.width, height: source.height };
+}
+
+/** Add one region; the final validation checks its bounds and dimensions. */
+function createRegion(model, change, recordPath) {
+  if (model.regions.some((region) => region.asset === change.asset)) {
+    throw new AtlasError(
+      "duplicate_asset",
+      `${recordPath} already declares region ${change.asset}; adjust it instead of creating it`,
+      { path: recordPath, asset: change.asset },
+    );
+  }
+  const rotated = change.rotated ?? 0;
+  const source = change.source ?? turnedExtents(
+    { width: change.width, height: change.height },
+    rotated,
+  );
+  const region = {
+    asset: change.asset,
+    path: change.path ?? null,
+    x: change.x,
+    y: change.y,
+    width: change.width,
+    height: change.height,
+    source: { width: source.width, height: source.height },
+    trim: change.trim ?? null,
+    rotated,
+    pivot: change.pivot ?? null,
+  };
+  model.regions.push(region);
+  model.touched.add(region.asset);
+  if (model.assets !== null && !model.assets.some((entry) => entry.asset === region.asset)) {
+    model.assets.push({ asset: region.asset });
+  }
+  return `created ${region.asset} at ${region.x}:${region.y} ${region.width}x${region.height}`;
+}
+
+/** Set or clear one region's opaque sub-rectangle. */
+function cropRegion(model, change, recordPath) {
+  const region = findRegionModel(model, change.asset, recordPath);
+  region.trim = change.rect === null ? null : { ...change.rect };
+  model.touched.add(region.asset);
+  if (change.rect === null) return `cleared the trim of ${region.asset}`;
+  const { x, y, width, height } = change.rect;
+  return `cropped ${region.asset} to ${x}:${y} ${width}x${height}`;
+}
+
+/**
+ * Rename one region, and the page asset index entry that names it.
+ *
+ * The record's region key is a source-part id, which the document does not
+ * carry, so a region rename is record-side unless the caller also asks for the
+ * document asset of the same id to be renamed across textures and attachments.
+ */
+function renameRegion(model, change, recordPath) {
+  const declared = model.regions.find((candidate) => candidate.asset === change.from);
+  if (change.to !== change.from && model.regions.some((candidate) => candidate.asset === change.to)) {
+    throw new AtlasError(
+      "duplicate_asset",
+      `${recordPath} already declares region ${change.to}`,
+      { path: recordPath, asset: change.to },
+    );
+  }
+  if (declared === undefined) {
+    if (!change.document) {
+      throw new AtlasError(
+        "unknown_region",
+        `${recordPath} declares no region ${change.from}; pass document: true to rename only the document asset`,
+        { path: recordPath, asset: change.from },
+      );
+    }
+    return `renamed document asset ${change.from} to ${change.to}`;
+  }
+  declared.asset = change.to;
+  model.touched.add(change.to);
+  if (model.assets !== null) {
+    for (const entry of model.assets) if (entry.asset === change.from) entry.asset = change.to;
+  }
+  return change.document
+    ? `renamed region and document asset ${change.from} to ${change.to}`
+    : `renamed region ${change.from} to ${change.to}`;
+}
+
+/** Move one region, or re-derive its cell from a new source or quarter turn. */
+function adjustRegion(model, change, recordPath) {
+  const region = findRegionModel(model, change.asset, recordPath);
+  const notes = [];
+  if (change.source !== undefined) {
+    region.source = { width: change.source.width, height: change.source.height };
+    notes.push(`source ${region.source.width}x${region.source.height}`);
+  }
+  if (change.rotated !== undefined) {
+    region.rotated = change.rotated;
+    notes.push(`rotated ${region.rotated}`);
+  }
+  // The cell always follows the packed source, exactly like the schema's own
+  // quarter-turn edit, so a record can never carry a cell that disagrees.
+  const extents = turnedExtents(region.source, region.rotated);
+  region.width = extents.width;
+  region.height = extents.height;
+  if (change.x !== undefined) {
+    region.x = change.x;
+    notes.push(`x ${region.x}`);
+  }
+  if (change.y !== undefined) {
+    region.y = change.y;
+    notes.push(`y ${region.y}`);
+  }
+  if (change.trim !== undefined) {
+    region.trim = change.trim === null ? null : { ...change.trim };
+    notes.push(region.trim === null ? "trim cleared" : "trim set");
+  }
+  if (change.pivot !== undefined) {
+    region.pivot = change.pivot === null ? null : { ...change.pivot };
+    notes.push(region.pivot === null ? "pivot cleared" : "pivot set");
+  }
+  model.touched.add(region.asset);
+  return `adjusted ${region.asset}: ${notes.join(", ")}`;
+}
+
+/** Replace the whole record from one packed sheet record on disk. */
+async function importRecord(model, change, root) {
+  const imported = await loadPage(root, change.from);
+  model.raw = imported.raw;
+  model.format = imported.format;
+  model.version = imported.version;
+  model.image = imported.image;
+  model.size = { width: imported.size.width, height: imported.size.height };
+  model.padding = imported.padding;
+  model.assets = Array.isArray(imported.raw.assets)
+    ? imported.raw.assets.map((entry) => (isPlainObject(entry) ? { ...entry } : { asset: entry }))
+    : null;
+  model.regions = imported.regions.map(regionModel);
+  model.touched = new Set(model.regions.map((region) => region.asset));
+  return `imported ${model.regions.length} regions from ${change.from}`;
+}
+
+/** Apply one parsed change to the working model. */
+async function applyChange(model, change, root, recordPath) {
+  switch (change.kind) {
+    case "create":
+      return createRegion(model, change, recordPath);
+    case "crop":
+      return cropRegion(model, change, recordPath);
+    case "rename":
+      return renameRegion(model, change, recordPath);
+    case "adjust":
+      return adjustRegion(model, change, recordPath);
+    default:
+      return importRecord(model, change, root);
+  }
+}
+
+/** One region as the writer emits it, in the schema's member order. */
+function regionObject(region, original) {
+  const known = ["asset", "path", "x", "y", "width", "height", "source", "trim", "rotated", "pivot"];
+  const out = { asset: region.asset };
+  if (region.path !== null) out.path = region.path;
+  out.x = region.x;
+  out.y = region.y;
+  out.width = region.width;
+  out.height = region.height;
+  // A source is written only when it carries information the cell does not: a
+  // rotated region names the untrimmed extents it was packed from, and a
+  // record that already declared a source keeps declaring it. A version 1
+  // record that names none stays exactly as the legacy planner wrote it.
+  const declared = isPlainObject(original) && Object.hasOwn(original, "source");
+  if (declared || region.rotated !== 0) {
+    out.source = { width: region.source.width, height: region.source.height };
+  }
+  if (region.trim !== null) out.trim = { ...region.trim };
+  if (region.rotated !== 0) out.rotated = region.rotated;
+  if (region.pivot !== null) out.pivot = { ...region.pivot };
+  // Members this reader does not model survive the edit; a member it does model
+  // is written from the model only, so clearing one never resurrects the old
+  // value from the record that was read.
+  for (const [key, value] of Object.entries(isPlainObject(original) ? original : {})) {
+    if (!known.includes(key)) out[key] = value;
+  }
+  return out;
+}
+
+/** The record object one model writes and one document command carries. */
+function recordObjectOf(model) {
+  const raw = isPlainObject(model.raw) ? model.raw : {};
+  const out = { ...raw };
+  out.format = model.format;
+  out.version = model.version;
+  out.image = model.image;
+  out.size = { width: model.size.width, height: model.size.height };
+  // A record that leaves `padding` out keeps leaving it out: the default is the
+  // schema's own, so writing it back would change bytes without changing
+  // meaning, and a legacy planner record would stop round-tripping.
+  if (Object.hasOwn(raw, "padding") || model.padding !== ATLAS_PADDING) {
+    out.padding = model.padding;
+  } else {
+    delete out.padding;
+  }
+  const originals = new Map();
+  for (const entry of Array.isArray(raw.regions) ? raw.regions : []) {
+    if (isPlainObject(entry) && typeof entry.asset === "string") originals.set(entry.asset, entry);
+  }
+  out.regions = [...model.regions]
+    .sort((left, right) => (left.asset < right.asset ? -1 : left.asset > right.asset ? 1 : 0))
+    .map((region) => {
+      const original = originals.get(region.asset);
+      if (original !== undefined && !model.touched.has(region.asset)) return original;
+      return regionObject(region, original);
+    });
+  if (model.assets === null) delete out.assets;
+  else out.assets = model.assets.map((entry) => ({ ...entry }));
+  return out;
+}
+
+/** Validate one model through the same contract the reader applies to disk. */
+function validateModel(model, recordPath) {
+  const record = recordObjectOf(model);
+  return { record, page: validateRecord(record, recordPath) };
+}
+
+/** Map one continuous source-pixel point into its packed cell. */
+function sourcePointToCell(source, turns, x, y) {
+  switch (turns) {
+    case 90:
+      return [source.height - y, x];
+    case 180:
+      return [source.width - x, source.height - y];
+    case 270:
+      return [y, source.width - x];
+    default:
+      return [x, y];
+  }
+}
+
+/** Map one source-pixel rectangle into its packed cell, as the schema does. */
+function sourceRectToCell(source, turns, rect) {
+  const corners = [
+    sourcePointToCell(source, turns, rect.x, rect.y),
+    sourcePointToCell(source, turns, rect.x + rect.width, rect.y),
+    sourcePointToCell(source, turns, rect.x, rect.y + rect.height),
+    sourcePointToCell(source, turns, rect.x + rect.width, rect.y + rect.height),
+  ];
+  const xs = corners.map((corner) => corner[0]);
+  const ys = corners.map((corner) => corner[1]);
+  const minX = Math.min(...xs);
+  const minY = Math.min(...ys);
+  return {
+    x: Math.round(minX),
+    y: Math.round(minY),
+    width: Math.round(Math.max(...xs) - minX),
+    height: Math.round(Math.max(...ys) - minY),
+  };
+}
+
+/**
+ * Where one region puts its artwork on the sheet, in document terms.
+ *
+ * This mirrors the schema's own placement derivation: the attachment samples
+ * the visible cell and carries the packing turn, and its pivot offset is the
+ * untrimmed source centre re-expressed against the record pivot, so a crop
+ * moves the sampled pixels without moving the drawn artwork.
+ */
+function placementOf(region) {
+  const source = region.source;
+  const trim = region.trim ?? { x: 0, y: 0, width: source.width, height: source.height };
+  const cell = sourceRectToCell(source, region.rotated, trim);
+  const pivot = region.pivot ?? { x: source.width / 2, y: source.height / 2 };
+  return {
+    region: [region.x + cell.x, region.y + cell.y, cell.width, cell.height],
+    size: { x: cell.width, y: cell.height },
+    pivot: {
+      offset: { x: source.width / 2 - pivot.x, y: pivot.y - source.height / 2 },
+      rotation_rad: (region.rotated * Math.PI) / 180,
+    },
+  };
+}
+
+/** Resolve every named placement against the edited record. */
+function resolvePlacements(page, placements) {
+  return placements.map((placement) => {
+    const region = page.regions.find((candidate) => candidate.asset === placement.asset);
+    if (region === undefined) {
+      throw new AtlasError(
+        "unknown_region",
+        `placement ${placement.attachment} names asset ${placement.asset}, which ${page.path} does not declare`,
+        { path: "arguments.placements", attachment: placement.attachment, asset: placement.asset },
+      );
+    }
+    const resolved = placementOf(region);
+    return {
+      attachment: placement.attachment,
+      slot: placement.slot,
+      asset: placement.asset,
+      ...(placement.name === undefined ? {} : { name: placement.name }),
+      region: resolved.region,
+      size: placement.size ?? resolved.size,
+      pivot: placement.pivot ?? resolved.pivot,
+      rotated: region.rotated,
+      trimmed: region.trim !== null,
+    };
+  });
+}
+
+/** The document commands one `apply` call carries, in commit order. */
+function commandsOf(request, record, plan) {
+  const commands = [];
+  // An unlock runs before the placement commands, because the store refuses an
+  // edit to an attachment that is still listed, and the matching lock runs last,
+  // so unlocking, editing and re-locking stay one atomic batch.
+  if (plan !== null && plan.unlockCommand !== null) commands.push(plan.unlockCommand);
+  for (const change of request.changes) {
+    if (change.kind !== "rename" || !change.document) continue;
+    commands.push({ type: "rename_asset", from: change.from, to: change.to });
+  }
+  const placements = request.placements ?? [];
+  if (placements.length > 0) {
+    commands.push({
+      type: "import_atlas_metadata",
+      atlas: record,
+      sheet: request.sheet,
+      ...(request.sheet_path === undefined ? {} : { sheet_path: request.sheet_path }),
+      skin: request.skin,
+      placements: placements.map((placement) => ({
+        attachment: placement.attachment,
+        name: placement.name ?? "",
+        slot: placement.slot,
+        asset: placement.asset,
+        ...(placement.size === undefined ? {} : { size: placement.size }),
+        ...(placement.pivot === undefined ? {} : { pivot: placement.pivot }),
+      })),
+    });
+  }
+  if (plan !== null && plan.lockCommand !== null) commands.push(plan.lockCommand);
+  return commands;
+}
+
+/**
+ * Measure the sheet the edited record names.
+ *
+ * A readable sheet must agree with the declared size, because a record whose
+ * size disagrees places every region on the wrong pixels. A sheet that cannot
+ * be read is reported instead of refusing the edit: a record stays authorable
+ * while the artwork is still being packed.
+ */
+async function sheetCheck(root, recordPath, model) {
+  const sheet = declaredImagePath(recordPath, model.image);
+  if (sheet === null) {
+    throw new AtlasError("invalid_atlas", `${recordPath} has no image path`, { path: recordPath });
+  }
+  let header;
+  try {
+    header = await sheetHeader(root, { sheet }, false);
+  } catch (error) {
+    if (!(error instanceof AtlasError) && !(error instanceof ProjectError)) throw error;
+    return { path: sheet, readable: false, code: error.code, message: error.message };
+  }
+  if (header.width !== model.size.width || header.height !== model.size.height) {
+    throw new AtlasError(
+      "sheet_mismatch",
+      `${recordPath} declares a ${model.size.width}x${model.size.height} sheet but ${sheet} measures ${header.width}x${header.height}`,
+      { path: recordPath, declared: { ...model.size }, measured: { width: header.width, height: header.height } },
+    );
+  }
+  return { path: sheet, readable: true, format: header.format, bytes: header.bytes, width: header.width, height: header.height };
+}
+
+/** Bounded before/after summary of one record's regions. */
+function recordSummary(before, after, limit = 16) {
+  const beforeByAsset = new Map(before.map((region) => [region.asset, region]));
+  const afterByAsset = new Map(after.map((region) => [region.asset, region]));
+  const added = after.filter((region) => !beforeByAsset.has(region.asset));
+  const removed = before.filter((region) => !afterByAsset.has(region.asset));
+  const changed = [];
+  for (const region of after) {
+    const previous = beforeByAsset.get(region.asset);
+    if (previous === undefined) continue;
+    const fields = ["path", "x", "y", "width", "height", "source", "trim", "rotated", "pivot"]
+      .filter((key) => JSON.stringify(previous[key]) !== JSON.stringify(region[key]));
+    if (fields.length > 0) changed.push({ asset: region.asset, fields });
+  }
+  const cap = (rows) => rows.slice(0, limit);
+  return {
+    count_before: before.length,
+    count_after: after.length,
+    added: cap(added.map((region) => region.asset)),
+    removed: cap(removed.map((region) => region.asset)),
+    changed: cap(changed),
+    truncated:
+      added.length > limit || removed.length > limit || changed.length > limit,
+  };
+}
+
+
+/** One `animator_apply` request for the commands of this edit. */
+function applyPayload(commands, request, preview) {
+  const command = commands.length === 1 ? commands[0] : { type: "batch", commands };
+  return {
+    base_revision: request.base_revision,
+    command,
+    ...(preview ? { preview: true } : {}),
+  };
+}
+
+/** Run one document batch through the store, or refuse loudly. */
+async function documentCall(inner, payload) {
+  let result;
+  try {
+    result = await inner.call("animator_apply", payload);
+  } catch (error) {
+    throw new AtlasError(
+      "document_unavailable",
+      `the document tool failed: ${error instanceof Error ? error.message : String(error)}`,
+      { path: "arguments.base_revision" },
+    );
+  }
+  const envelope = envelopeOf(result);
+  if (envelope === null) {
+    throw new AtlasError(
+      "document_unavailable",
+      "the document tool returned a reply that is not an envelope",
+      { path: "arguments.base_revision" },
+    );
+  }
+  return envelope;
+}
+
+/** The compact preview block of one document dry run. */
+function documentPreviewOf(envelope) {
+  return {
+    revision: envelope.revision,
+    next_revision: envelope.next_revision,
+    change_count: envelope.change_count,
+    truncated: envelope.truncated === true,
+    changed_node_ids: Array.isArray(envelope.changed_node_ids)
+      ? envelope.changed_node_ids.slice(0, 16)
+      : [],
+  };
+}
+
+/** Re-emit one document refusal with its stable code and bounded fields. */
+function documentRefusal(envelope, baseRevision, extra = {}) {
+  const error = isPlainObject(envelope.error) ? envelope.error : {};
+  const code = typeof error.code === "string" ? error.code : "document_refused";
+  const message =
+    typeof error.message === "string" ? error.message : "the document refused the atlas edit";
+  const document = { base_revision: baseRevision };
+  if (Number.isSafeInteger(envelope.revision)) document.revision = envelope.revision;
+  for (const key of ["expected", "actual", "path", "tool"]) {
+    if (typeof error[key] === "string" || Number.isSafeInteger(error[key])) {
+      document[key] = error[key];
+    }
+  }
+  return new AtlasError(code, message, { document, ...extra });
+}
+
+/** The document history tools whose step this module keeps in step. */
+const HISTORY_TOOL_NAMES = Object.freeze(["animator_undo", "animator_redo"]);
+
+/** Whether one forwarded call adopts a different document. */
+function replacesDocument(name, args) {
+  if (name === "animator_open") return true;
+  return name === "animator_project" && isPlainObject(args) && args.operation === "open";
+}
+
+/** Digest of one record text, lowercase hex. */
+function digestOfText(text) {
+  return sha256(Buffer.from(text, "utf8"));
+}
+
+/** One snapshot document from the document tool, or null when it has none. */
+async function journalSnapshot(inner) {
+  let result;
+  try {
+    result = await inner.call("animator_inspect", { mode: "snapshot" });
+  } catch {
+    return null;
+  }
+  const envelope = envelopeOf(result);
+  if (envelope === null || envelope.ok !== true || !isPlainObject(envelope.document)) return null;
+  return envelope.document;
+}
+
+/** Start tracking one record path, so a history step keeps it in step. */
+function journalOf(session, path) {
+  let record = session.records.get(path);
+  if (record === undefined) {
+    record = {};
+    session.records.set(path, record);
+  }
+  return record;
+}
+
+/** One independent copy of one state's record bytes. */
+function stateCopy(state) {
+  return new Map(state ?? []);
+}
+
+/** The state the journal is currently on, created on first use. */
+function currentState(session) {
+  if (session.cursor < 0) {
+    session.states.push(new Map());
+    session.cursor = 0;
+  }
+  return session.states[session.cursor];
+}
+
+/** Drop every state after the cursor, the redo tail a new edit invalidates. */
+function trimStates(session) {
+  if (session.cursor >= 0) session.states.length = session.cursor + 1;
+}
+
+/** Keep the observed states bounded like the store's own undo history. */
+function boundStates(session) {
+  while (session.states.length > JOURNAL_LIMIT) {
+    if (session.states.length - 1 > session.cursor) session.states.pop();
+    else {
+      session.states.shift();
+      session.cursor -= 1;
+    }
+  }
+}
+
+/** Drop the whole journal, for a document that just went away. */
+function clearJournal(session) {
+  session.records.clear();
+  session.states.length = 0;
+  session.cursor = -1;
+  session.checkpoints.clear();
+  session.revision = null;
+}
+
+/** One record text with the digest the guard compares. */
+function recordText(text) {
+  return { text, sha256: digestOfText(text) };
+}
+
+/** Record one page's bytes on the state the journal is currently on. */
+function journalState(session, path, text) {
+  currentState(session).set(path, recordText(text));
+}
+
+/**
+ * Follow one committed revision with the record bytes it wrote.
+ *
+ * The document state before the edit is the state the journal is on, so its
+ * record bytes are replaced there and the state after the edit is appended.
+ * A new commit drops the redo tail, exactly as the store's own history does.
+ */
+function journalCommit(session, path, beforeText, afterText) {
+  journalOf(session, path);
+  trimStates(session);
+  currentState(session).set(path, recordText(beforeText));
+  const after = stateCopy(session.states[session.cursor]);
+  after.set(path, recordText(afterText));
+  session.states.push(after);
+  session.cursor += 1;
+  boundStates(session);
+}
+
+/** Read one tracked record as it is on disk now, or null when it is gone. */
+async function currentRecordText(root, path) {
+  const target = await resolveProjectTarget(root, path);
+  if (target.info === null) return null;
+  return readFile(target.path, "utf8");
+}
+
+/** Add one block to a forwarded tool reply without changing its verdict. */
+function annotate(result, block) {
+  const envelope = envelopeOf(result);
+  if (envelope === null || !Array.isArray(result.content)) return result;
+  const content = [...result.content];
+  const first = content[0];
+  if (!isPlainObject(first) || typeof first.text !== "string") return result;
+  content[0] = { ...first, text: JSON.stringify({ ...envelope, atlas_record: block }) };
+  return { ...result, content };
+}
+
+/**
+ * Refuse a step when a tracked record holds bytes this session never wrote.
+ *
+ * The record is external state, so nothing may be reverted over an edit that
+ * arrived from outside: every tracked record is read before the document moves
+ * and bytes the journal does not hold refuse the whole step.
+ */
+async function refuseExternalWrites(root, session, operation) {
+  const state = session.states[session.cursor];
+  for (const path of session.records.keys()) {
+    const entry = state === undefined ? undefined : state.get(path);
+    if (entry === undefined) {
+      throw new AtlasError(
+        "atlas_unreconciled",
+        `${path} is tracked but the current document state has no journaled record for it, so the ${operation} was refused and nothing was written`,
+        { path, operation },
+      );
+    }
+    let text = null;
+    try {
+      text = await currentRecordText(root, path);
+    } catch (error) {
+      if (!(error instanceof ProjectError)) throw error;
+      text = null;
+    }
+    const digest = text === null ? null : digestOfText(text);
+    if (digest !== entry.sha256) {
+      throw new AtlasError(
+        "atlas_changed",
+        `${path} was written outside this session, so the ${operation} was refused rather than reverted over that edit`,
+        { path, operation },
+      );
+    }
+  }
+}
+
+/** The record bytes one step needs, refusing what the journal cannot prove. */
+function plannedTexts(session, state, operation) {
+  const texts = new Map();
+  for (const path of session.records.keys()) {
+    const entry = state === undefined ? undefined : state.get(path);
+    if (entry === undefined) {
+      throw new AtlasError(
+        "atlas_unreconciled",
+        `${path} has no journaled record for the document state the ${operation} returns to, so the ${operation} was refused before the document moved`,
+        { path, operation },
+      );
+    }
+    texts.set(path, entry);
+  }
+  return texts;
+}
+
+/** Move every tracked record to the bytes one journaled state holds. */
+async function writeRecordTexts(root, texts) {
+  const reports = [];
+  for (const [path, entry] of texts) {
+    let current = null;
+    try {
+      current = await currentRecordText(root, path);
+    } catch (error) {
+      if (!(error instanceof ProjectError)) throw error;
+    }
+    if (current !== null && digestOfText(current) === entry.sha256) {
+      reports.push({ path, restored: true, written: false, sha256: entry.sha256 });
+      continue;
+    }
+    try {
+      const target = await resolveProjectTarget(root, path);
+      const written = await writeAtomically(target.path, entry.text, target.info);
+      reports.push({
+        path,
+        restored: true,
+        written: true,
+        bytes: written.bytes,
+        sha256: written.sha256,
+      });
+    } catch (error) {
+      if (!(error instanceof ProjectError)) throw error;
+      reports.push({ path, restored: false, code: error.code, reason: error.message });
+    }
+  }
+  return reports;
+}
+
+/** The record bytes the journal holds for the current state. */
+function capturedCheckpoint(session) {
+  const state = session.states[session.cursor];
+  const texts = new Map();
+  for (const path of session.records.keys()) {
+    const entry = state === undefined ? undefined : state.get(path);
+    if (entry !== undefined) texts.set(path, entry);
+  }
+  return texts;
+}
+
+/** Track one forwarded call whose revision moved, without inspecting it. */
+function observeForwarded(name, args, result, session) {
+  const envelope = envelopeOf(result);
+  if (envelope === null || envelope.ok !== true) return;
+  const revision = typeof envelope.revision === "number" ? envelope.revision : null;
+  if (revision !== null) {
+    if (session.revision === null) {
+      session.revision = revision;
+    } else if (revision !== session.revision) {
+      const delta = revision - session.revision;
+      if (session.records.size > 0) {
+        if (delta > 0) {
+          trimStates(session);
+          const base = stateCopy(session.states[session.cursor]);
+          for (let step = 0; step < delta; step += 1) {
+            session.states.push(new Map(base));
+            session.cursor += 1;
+          }
+          boundStates(session);
+        } else {
+          clearJournal(session);
+        }
+      }
+      session.revision = revision;
+    }
+  }
+  if (name === "animator_checkpoint" && isPlainObject(args)) {
+    const operation = args.operation;
+    const checkpoint = typeof args.name === "string" ? args.name : null;
+    if (operation === "save" && checkpoint !== null && session.records.size > 0) {
+      session.checkpoints.set(checkpoint, capturedCheckpoint(session));
+    } else if (operation === "drop" && checkpoint !== null) {
+      session.checkpoints.delete(checkpoint);
+    }
+  }
+}
+
+/**
+ * Run one undo or redo with the records this session wrote kept in step.
+ *
+ * The journal mirrors the store's history one state at a time, so a step is
+ * planned from the state it returns to rather than guessed from the document
+ * afterwards: the destination must hold journaled bytes for every tracked page,
+ * and a redo tail or a state older than the journal refuses before mutation.
+ * Every tracked record is read first, so bytes from outside are reported
+ * instead of reverted.
+ */
+async function historyWithRecords(inner, root, name, args, session) {
+  if (session.records.size === 0) return inner.call(name, args);
+  const step = name === HISTORY_TOOL_NAMES[0] ? "undo" : "redo";
+  const destinationIndex = session.cursor + (step === "undo" ? -1 : 1);
+  const destination = session.states[destinationIndex];
+  if (destination === undefined) {
+    throw new AtlasError(
+      "atlas_unreconciled",
+      `this session holds no journaled record for the document state the ${step} returns to, so the ${step} was refused before the document moved`,
+      { operation: step },
+    );
+  }
+  const texts = plannedTexts(session, destination, step);
+  await refuseExternalWrites(root, session, step);
+  const result = await inner.call(name, args);
+  const envelope = envelopeOf(result);
+  if (envelope === null || envelope.ok !== true) return result;
+  session.cursor = destinationIndex;
+  session.revision = typeof envelope.revision === "number" ? envelope.revision : session.revision;
+  return annotate(result, await writeRecordTexts(root, texts));
+}
+
+/**
+ * Restore one checkpoint with the record bytes its state was paired with.
+ *
+ * A restore commits a forward revision, so it is planned like a new edit: the
+ * saved checkpoint is read only when the journal paired it with record bytes,
+ * the tracked records are checked for outside writes first, and the restored
+ * state is appended to the journal as the new current state.
+ */
+async function checkpointWithRecords(inner, root, args, session) {
+  const name = typeof args.name === "string" ? args.name : null;
+  const saved = name === null ? undefined : session.checkpoints.get(name);
+  if (saved === undefined) {
+    throw new AtlasError(
+      "atlas_unreconciled",
+      `checkpoint ${name === null ? "" : name} was not saved while the journal paired its record bytes, so the restore was refused before the document moved`,
+      { operation: "restore" },
+    );
+  }
+  const texts = plannedTexts(session, saved, "restore");
+  await refuseExternalWrites(root, session, "restore");
+  const result = await inner.call("animator_checkpoint", args);
+  const envelope = envelopeOf(result);
+  if (envelope === null || envelope.ok !== true) return result;
+  trimStates(session);
+  const state = stateCopy(session.states[session.cursor]);
+  for (const [path, entry] of texts) state.set(path, entry);
+  session.states.push(state);
+  session.cursor += 1;
+  boundStates(session);
+  session.revision = typeof envelope.revision === "number" ? envelope.revision : session.revision;
+  return annotate(result, await writeRecordTexts(root, texts));
+}
+
+/** The document lock list of one snapshot, empty when it declares none. */
+function lockedAttachmentsOf(document) {
+  const list = isPlainObject(document) ? document.locked_attachments : null;
+  return Array.isArray(list) ? list.filter((id) => typeof id === "string") : [];
+}
+
+/** The `set_locked_attachments` commands one `apply` call carries, in order. */
+function lockPlanOf(request, document) {
+  const lock = request.lock ?? [];
+  const unlock = request.unlock ?? [];
+  if (lock.length === 0 && unlock.length === 0) return null;
+  const current = lockedAttachmentsOf(document);
+  const remaining = current.filter((id) => !unlock.includes(id));
+  const final = [...remaining];
+  for (const id of lock) if (!final.includes(id)) final.push(id);
+  const same = (left, right) =>
+    left.length === right.length && left.every((id, index) => id === right[index]);
+  return {
+    current,
+    final,
+    requested: { lock, unlock },
+    unlockCommand: same(remaining, current)
+      ? null
+      : { type: "set_locked_attachments", attachments: remaining },
+    lockCommand: same(final, remaining)
+      ? null
+      : { type: "set_locked_attachments", attachments: final },
+  };
+}
+
+/** Which placements this edit names that the document already locks. */
+function lockedPlacementsOf(plan, placements) {
+  if (plan === null) return [];
+  return placements
+    .map((placement) => placement.attachment)
+    .filter((attachment, index, list) => list.indexOf(attachment) === index)
+    .filter((attachment) => plan.current.includes(attachment));
+}
+
+/** What guards one image-side edit, stated in every reply. */
+function guardOf(baseRevision, { locked = [], locks = false } = {}) {
+  return {
+    base_revision: baseRevision,
+    lock_kinds: locks || locked.length > 0 ? "attachment" : "none",
+    locked_attachments: locked,
+    note:
+      locked.length > 0
+        ? `attachment locks cover image-side state: ${locked.join(", ")} ${locked.length === 1 ? "is" : "are"} locked, so the batch is refused until it is unlocked, and nothing is written on either side`
+        : "no attachment this edit names is locked, so the base_revision check and the single atomic batch guard the edit",
+  };
+}
+
+/**
+ * One `apply` call: edit the record, bind the document, preview or commit.
+ */
+async function applyCall(inner, root, request, session) {
+  const page = await loadPage(root, request.path);
+  const before = page.regions.map(regionModel);
+  const model = modelOf(page, page.raw);
+  const steps = [];
+  for (const [index, change] of request.changes.entries()) {
+    let result;
+    try {
+      result = await applyChange(model, change, root, request.path);
+      validateModel(model, request.path);
+    } catch (error) {
+      if (error instanceof AtlasError) {
+        throw new AtlasError(
+          error.code,
+          `changes[${index}] (${change.kind}): ${error.message}`,
+          { ...error.details, change: index, kind: change.kind },
+        );
+      }
+      throw error;
+    }
+    steps.push({ index, kind: change.kind, result });
+  }
+  const record = recordObjectOf(model);
+  const edited = validateRecord(record, request.path);
+  const placements = request.placements ?? [];
+  if (placements.length > 0 && (request.sheet === undefined || request.skin === undefined)) {
+    throw new AtlasError(
+      "invalid_argument",
+      "placements need both sheet and skin, so the record is bound to one texture id and one skin",
+      { path: "arguments.placements" },
+    );
+  }
+  const sheet = await sheetCheck(root, request.path, model);
+  const resolved = resolvePlacements(edited, placements);
+  // The document lock list decides the lock commands and the guard, and the
+  // snapshot before the edit is the placement state the old record belongs to.
+  const snapshotBefore =
+    request.lock !== undefined || request.unlock !== undefined || placements.length > 0
+      ? await journalSnapshot(inner)
+      : null;
+  const plan = lockPlanOf(request, snapshotBefore);
+  const summary = recordSummary(before, edited.regions);
+  const commands = commandsOf(request, record, plan);
+  const limits = limitsOf({
+    max_apply_changes: MAX_APPLY_CHANGES,
+    max_placements: MAX_PLACEMENTS,
+  });
+  const base = {
+    operation: "apply",
+    page: request.path,
+    changes: steps,
+    regions: edited.regions.length,
+    record: { path: request.path, ...summary },
+    sheet,
+    placements: resolved,
+    commands: commands.map((command) => command.type),
+    guard: guardOf(request.base_revision, {
+      locks: plan !== null,
+      locked: lockedPlacementsOf(plan, resolved),
+    }),
+    locks: plan === null ? null : { requested: plan.requested, locked_after: plan.final },
+    limits,
+  };
+  const document = { base_revision: request.base_revision, applied: false };
+  if (request.preview) {
+    if (commands.length > 0) {
+      const dry = await documentCall(inner, applyPayload(commands, request, true));
+      if (dry.ok !== true) throw documentRefusal(dry, request.base_revision);
+      document.preview = documentPreviewOf(dry);
+    } else {
+      document.reason = "no rename was requested and no placement binds an attachment";
+    }
+    return succeed({
+      ...base,
+      preview: true,
+      applied: false,
+      record: { ...base.record, written: false, bytes: null, sha256: null },
+      document,
+    });
+  }
+  if (commands.length === 0) {
+    document.reason = "no rename was requested and no placement binds an attachment";
+  }
+  if (commands.length > 0) {
+    // The document batch is proven against the live revision before the record
+    // changes, so a refused placement never leaves a half-applied edit behind.
+    const dry = await documentCall(inner, applyPayload(commands, request, true));
+    if (dry.ok !== true) throw documentRefusal(dry, request.base_revision);
+    document.preview = documentPreviewOf(dry);
+  }
+  const target = await resolveProjectTarget(root, request.path);
+  // Another editor may have written the same record after this call read it.
+  // Those bytes are the newer authored state, so the edit stops here with both
+  // sides untouched instead of overwriting an edit this call never saw.
+  const current = await readFile(target.path, "utf8");
+  const currentDigest = digestOfText(current);
+  if (currentDigest !== page.digest) {
+    throw new AtlasError(
+      "atlas_changed",
+      `${request.path} changed on disk after it was read, so the edit was refused and nothing was written`,
+      {
+        path: request.path,
+        expected_sha256: page.digest,
+        actual_sha256: currentDigest,
+        document: { base_revision: request.base_revision, applied: false },
+      },
+    );
+  }
+  const text = `${JSON.stringify(record, null, 2)}\n`;
+  let written;
+  try {
+    written = await writeAtomically(target.path, text, target.info);
+  } catch (error) {
+    if (error instanceof ProjectError) {
+      throw new AtlasError(error.code, error.message, error.details);
+    }
+    throw error;
+  }
+  let journaled = false;
+  if (commands.length > 0) {
+    const applied = await documentCall(inner, applyPayload(commands, request, false));
+    if (applied.ok !== true) {
+      let rollback = "the previous record bytes were restored";
+      try {
+        await writeAtomically(target.path, page.text, target.info);
+      } catch (error) {
+        rollback = `the record could not be restored: ${
+          error instanceof Error ? error.message : String(error)
+        }`;
+        // The two sides may no longer agree, so no history step may restore a
+        // record this session cannot vouch for any more.
+        session.records.delete(request.path);
+      }
+      throw documentRefusal(applied, request.base_revision, { rollback });
+    }
+    document.applied = true;
+    document.revision = applied.revision;
+    // One commit is one observed state: the bytes before the edit stay on the
+    // current state and the bytes after it become the new current state.
+    journalCommit(session, request.path, page.text, text);
+    journaled = true;
+    session.revision = applied.revision;
+    document.undo_record =
+      "one undo restores the placements and the record bytes this edit replaced";
+  } else {
+    // A record-only edit commits no revision, so it is outside document
+    // history. A page the journal already tracks adopts the new bytes on the
+    // current state, so a history step still restores the bytes before it.
+    if (session.records.has(request.path)) journalState(session, request.path, text);
+  }
+  return succeed({
+    ...base,
+    preview: false,
+    applied: true,
+    record: {
+      ...base.record,
+      written: true,
+      bytes: written.bytes,
+      sha256: written.sha256,
+      undo: journaled,
+    },
+    document,
+  });
+}
+
 /** Stable four-hex id of one region, distinct from its place in a preview. */
 function shortRegionId(page, region) {
   return sha256(regionId(page, region)).slice(0, SHORT_REGION_ID_CHARS);
@@ -1840,6 +3416,16 @@ function previewLines(page, region, zoom = 1) {
   return lines;
 }
 
+/** The guarded project root, or one stated refusal. */
+async function projectRoot(env) {
+  try {
+    return await resolveProjectRoot(env);
+  } catch (error) {
+    if (error instanceof ProjectError) throw error;
+    throw new AtlasError("project_unavailable", error.message);
+  }
+}
+
 /**
  * Compose the standalone atlas tool over one document owner.
  *
@@ -1852,36 +3438,68 @@ export function composeAtlas(owner, { env = process.env } = {}) {
     throw new TypeError("composeAtlas(owner) requires an owner with { call }");
   }
   const inner = owner;
+  // The journal mirrors the document history: one observed state carries the
+  // record bytes authored with it, the cursor is the current state, and the
+  // checkpoint map pairs a saved name with the bytes it was saved beside.
+  const session = {
+    records: new Map(),
+    states: [],
+    cursor: -1,
+    checkpoints: new Map(),
+    revision: null,
+  };
 
   async function dispatch(request) {
-    let root;
-    try {
-      root = await resolveProjectRoot(env);
-    } catch (error) {
-      if (error instanceof ProjectError) throw error;
-      throw new AtlasError("project_unavailable", error.message);
-    }
+    const root = await projectRoot(env);
     if (request.operation === "pages") return pagesCall(root, request);
     if (request.operation === "regions") return regionsCall(root, request);
+    if (request.operation === "preview") return previewCall(root, request);
     if (request.operation === "links") return linksCall(root, request, inner);
-    return previewCall(root, request);
+    return applyCall(inner, root, request, session);
+  }
+
+  /** One owner refusal in the atlas failure shape. */
+  function forwardedFailure(error) {
+    if (error instanceof AtlasError) return fail(error.code, error.message, error.details);
+    if (error instanceof ProjectError) return fail(error.code, error.message, error.details);
+    return fail("atlas_failed", error instanceof Error ? error.message : String(error));
+  }
+
+  /**
+   * Forward one call, keeping the journal in step with the document history.
+   *
+   * Undo, redo and checkpoint restore are planned from the journal state they
+   * return to; every other call is forwarded and then observed, so an unrelated
+   * edit between two atlas edits stays on the timeline instead of shifting it.
+   */
+  async function forward(name, args) {
+    if (name === "animator_checkpoint" && isPlainObject(args)) {
+      if (args.operation === "restore" && session.records.size > 0) {
+        return checkpointWithRecords(inner, await projectRoot(env), args, session);
+      }
+    }
+    if (name === ATLAS_TOOL_NAME) return dispatch(parseAtlasArguments(args ?? {}));
+    if (HISTORY_TOOL_NAMES.includes(name) && session.records.size > 0) {
+      return historyWithRecords(inner, await projectRoot(env), name, args, session);
+    }
+    const result = await inner.call(name, args);
+    if (replacesDocument(name, args) && envelopeOf(result)?.ok === true) {
+      // Loading another document drops the journal: the record states it kept
+      // belong to the document states of the document that just went away.
+      clearJournal(session);
+    } else {
+      observeForwarded(name, args, result, session);
+    }
+    return result;
   }
 
   return {
     async call(name, args) {
-      if (name !== ATLAS_TOOL_NAME) return inner.call(name, args);
       try {
-        return await dispatch(parseAtlasArguments(args ?? {}));
+        return await forward(name, args);
       } catch (error) {
-        if (error instanceof AtlasError) return fail(error.code, error.message, error.details);
-        if (error instanceof ProjectError) {
-          return fail(error.code, error.message, error.details);
-        }
         if (error instanceof LabelError) return fail(error.code, error.message);
-        return fail(
-          "atlas_failed",
-          error instanceof Error ? error.message : String(error),
-        );
+        return forwardedFailure(error);
       }
     },
     ...(typeof owner.close === "function"

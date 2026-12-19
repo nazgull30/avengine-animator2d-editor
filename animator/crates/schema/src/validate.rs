@@ -3135,6 +3135,84 @@ fn validate_locked_bones(doc: &AnimDocument) -> Result<(), ValidationError> {
     Ok(())
 }
 
+/// Validate the optional top-level `locked_attachments` list.
+///
+/// Attachment locks are version-neutral: every supported schema version may
+/// carry them, the field is skipped while empty, and a legacy rig keeps
+/// validating. Each entry must name an existing attachment in any skin, at most
+/// once; the list order is the authored order and is not normalized because the
+/// lock list is replaced as a whole by `set_locked_attachments`.
+fn validate_locked_attachments(doc: &AnimDocument) -> Result<(), ValidationError> {
+    let attachment_ids: HashSet<&str> = doc
+        .skins
+        .iter()
+        .flat_map(|skin| skin.slots.iter())
+        .flat_map(|slot_skin| slot_skin.attachments.iter())
+        .map(|attachment| attachment.id.as_str())
+        .collect();
+    let mut seen: HashSet<&str> = HashSet::new();
+    for (i, attachment) in doc.locked_attachments.iter().enumerate() {
+        let path = format!("locked_attachments[{i}]");
+        check_reference(
+            "attachment",
+            &path,
+            attachment.as_str(),
+            attachment_ids.contains(attachment.as_str()),
+        )?;
+        if !seen.insert(attachment.as_str()) {
+            return Err(ValidationError::DuplicateReference {
+                kind: "locked attachment",
+                path: "locked_attachments".to_owned(),
+                target: attachment.0.clone(),
+            });
+        }
+    }
+    Ok(())
+}
+
+/// Validate the optional top-level `locked_assets` list.
+///
+/// Asset locks are version-neutral: every supported schema version may carry
+/// them, the field is skipped while empty, and a legacy rig keeps validating.
+/// Each entry must name an asset the document declares in `textures` or samples
+/// from at least one attachment, at most once; the list order is the authored
+/// order and is not normalized because the lock list is replaced as a whole by
+/// `set_locked_assets`. An asset with no attachments yet is valid and protects
+/// the unused sheet it declares.
+fn validate_locked_assets(doc: &AnimDocument) -> Result<(), ValidationError> {
+    let mut known: HashSet<&str> = doc.textures.keys().map(|key| key.as_str()).collect();
+    for skin in &doc.skins {
+        for slot_skin in &skin.slots {
+            for attachment in &slot_skin.attachments {
+                let asset = match &attachment.kind {
+                    AttachmentKind::Image { asset, .. }
+                    | AttachmentKind::Mesh { asset, .. }
+                    | AttachmentKind::LinkedMesh { asset, .. } => Some(asset),
+                    AttachmentKind::Rect { .. }
+                    | AttachmentKind::Circle { .. }
+                    | AttachmentKind::Polygon { .. } => None,
+                };
+                if let Some(asset) = asset {
+                    known.insert(asset.as_str());
+                }
+            }
+        }
+    }
+    let mut seen: HashSet<&str> = HashSet::new();
+    for (i, asset) in doc.locked_assets.iter().enumerate() {
+        let path = format!("locked_assets[{i}]");
+        check_reference("asset", &path, asset.as_str(), known.contains(asset.as_str()))?;
+        if !seen.insert(asset.as_str()) {
+            return Err(ValidationError::DuplicateReference {
+                kind: "locked asset",
+                path: "locked_assets".to_owned(),
+                target: asset.0.clone(),
+            });
+        }
+    }
+    Ok(())
+}
+
 /// Validate the optional top-level `locked_tracks` list.
 ///
 /// Track locks are version-neutral: every supported schema version may carry
@@ -3548,6 +3626,8 @@ pub fn validate_document(doc: &AnimDocument) -> Result<(), ValidationError> {
     validate_symmetric_pairs(doc)?;
     validate_segment_masses(doc)?;
     validate_locked_bones(doc)?;
+    validate_locked_attachments(doc)?;
+    validate_locked_assets(doc)?;
     validate_locked_tracks(doc)?;
     validate_locked_keys(doc)?;
     validate_locked_time_ranges(doc)?;

@@ -23,7 +23,10 @@
 //   keeping its id and every attachment that names it. The new image must still
 //   hold every explicit `image`, `mesh` or `linked_mesh` region that samples the
 //   asset; a refusal happens before the target is touched, so the previous
-//   bytes and the document revision stay exactly as they were.
+//   bytes and the document revision stay exactly as they were. A target that
+//   any locked asset declares, directly or through another asset id on the same
+//   resolved file, is refused with `invalid_argument` before any byte is read
+//   from the source.
 // - `unbind` removes the declaration and optionally the file, refusing a shared
 //   path.
 // - `convert` replaces one image attachment with a textured mesh traced from the
@@ -182,6 +185,48 @@ function declaredPath(context, path) {
     );
   }
   return parseProjectPath(rest);
+}
+
+/**
+ * Locked asset ids whose declared texture resolves to one target file.
+ *
+ * The lock list protects authored bytes, so a replacement or a file removal
+ * compares the resolved target with every declared path, not only the id the
+ * caller named: two asset ids may declare the same file, and a different
+ * document-relative spelling still resolves to it. Resolving both sides through
+ * the shared project guards is what makes that comparison an alias check.
+ */
+async function lockedTargetsOf(context, document, targetPath) {
+  const textures = isPlainObject(document.textures) ? document.textures : {};
+  const locked = Array.isArray(document.locked_assets) ? document.locked_assets : [];
+  const found = [];
+  for (const asset of locked) {
+    if (typeof asset !== "string" || found.includes(asset)) continue;
+    const declared = textures[asset];
+    if (typeof declared !== "string") continue;
+    let resolved;
+    try {
+      resolved = await resolveProjectTarget(context.root, documentPath(context, declared));
+    } catch {
+      // A declaration that no longer resolves cannot alias the target; the
+      // document guard still protects its own path.
+      continue;
+    }
+    if (resolved.path === targetPath) found.push(asset);
+  }
+  return found;
+}
+
+/** Refuse a byte change on a file that any locked asset declares. */
+async function ensureTargetUnlocked(context, document, targetPath, relativePath) {
+  const locked = await lockedTargetsOf(context, document, targetPath);
+  if (locked.length === 0) return;
+  const [first] = locked;
+  throw new AssetError(
+    "invalid_argument",
+    `asset ${JSON.stringify(first)} is locked; unlock it with set_locked_assets before editing ${relativePath}`,
+    { asset: first, path: relativePath, locked },
+  );
 }
 
 /** Validate one asset id. */
@@ -731,6 +776,7 @@ export function composeAssets(owner, { env = process.env } = {}) {
         path: declared,
       });
     }
+    await ensureTargetUnlocked(context, snapshot.document, target.path, declared);
     const source = await readImage(context.root, request.source);
     if (source.file.path === target.path) {
       throw new AssetError(
@@ -798,6 +844,7 @@ export function composeAssets(owner, { env = process.env } = {}) {
     let target = null;
     if (request.remove_file === true) {
       target = await resolveProjectTarget(context.root, documentPath(context, declared));
+      await ensureTargetUnlocked(context, snapshot.document, target.path, declared);
       const shared = Object.entries(textures)
         .filter(([asset, value]) => asset !== request.asset && value === declared)
         .map(([asset]) => asset);

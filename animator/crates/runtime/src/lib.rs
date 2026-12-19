@@ -54,6 +54,7 @@ use clip_time::source_time;
 
 mod alpha_contours;
 mod alpha_triangulation;
+mod atlas_regions;
 mod angle;
 mod balance;
 mod chain_phase;
@@ -96,6 +97,11 @@ pub use alpha_triangulation::{
     MAX_ALPHA_TRIANGULATION_INPUT_VERTICES, MAX_ALPHA_TRIANGULATION_TRIANGLES,
     MAX_ALPHA_TRIANGULATION_VERTICES, triangulate_alpha_contours,
     triangulate_alpha_contours_with_options,
+};
+pub use atlas_regions::{
+    AtlasRegionAttachmentRow, AtlasRegionPreview, AtlasRegionQuery, AtlasRegionRow,
+    AtlasRegionViolation, MAX_ATLAS_REGION_ATTACHMENTS, MAX_ATLAS_REGION_ROWS,
+    preview_atlas_regions, validate_atlas_regions,
 };
 pub use angle::{
     ANGLE_MODIFIER_MAX_FADE_FRACTION, ANGLE_MODIFIER_MAX_LIMIT_DEGREES, ANGLE_MODIFIER_MAX_WEIGHT,

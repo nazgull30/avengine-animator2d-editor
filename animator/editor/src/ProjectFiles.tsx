@@ -1,14 +1,22 @@
-import { useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from "react";
+import {
+  useEffect,
+  useImperativeHandle,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { newRig } from "./RigSetup";
 import { Shortcuts } from "./shortcuts/Shortcuts";
 import { Help } from "./help/Help";
 import { CharacterPicker, exampleLabel } from "./CharacterPicker";
-import type { ImageAssets } from "./imageAssets";
+import { adoptAssetRenames, type ImageAssets } from "./imageAssets";
 import { ProjectMenu } from "./projectUi/ProjectMenu";
 import { ProjectLoading, type LoadingState } from "./projectUi/Loading";
 import { AtlasDialog } from "./projectUi/AtlasDialog";
-import { AtlasViewer } from "./projectUi/AtlasViewer";
+import { AtlasViewer, type AtlasViewerEdit } from "./projectUi/AtlasViewer";
 import type { AtlasHighlight } from "./projectUi/atlasPages";
+import type { Command } from "./session/commands";
 import {
   directoryPicker,
   downloadBlob,
@@ -171,6 +179,86 @@ export function ProjectFiles({
   const [folder, setFolder] = useState(project.folder);
   const [atlasOpen, showAtlas] = useState(false);
   const [viewerOpen, showViewer] = useState(false);
+  // The atlas viewer writes through the shared document store like every other
+  // panel. Both depth counters live here so the undo and redo buttons stay
+  // honest without a second history, and every change republishes this file so
+  // the viewer re-reads the snapshot and keeps its selection.
+  const atlasHistory = useRef({ undo: 0, redo: 0 });
+  // Textures map before the last atlas write, so an asset rename can move the
+  // browser binding to the new id without re-reading unchanged bytes.
+  const atlasTextures = useRef<Readonly<Record<string, string>>>(
+    session.snapshot().document.textures ?? {},
+  );
+  const [atlasHistoryState, setAtlasHistoryState] = useState({
+    undo: false,
+    redo: false,
+  });
+  // A new project starts from its own textures; no rename crosses projects.
+  useEffect(() => {
+    atlasTextures.current = session.snapshot().document.textures ?? {};
+  }, [session]);
+  const atlasEditApi = useMemo<AtlasViewerEdit>(() => {
+    const sync = () =>
+      setAtlasHistoryState({
+        undo: atlasHistory.current.undo > 0,
+        redo: atlasHistory.current.redo > 0,
+      });
+    const publish = () => {
+      const next = session.snapshot().document.textures ?? {};
+      adoptAssetRenames(registry, atlasTextures.current, next);
+      atlasTextures.current = next;
+    };
+    return {
+      apply(command: Command) {
+        try {
+          session.apply(session.revision, command);
+        } catch (failure) {
+          return {
+            ok: false as const,
+            message: failure instanceof Error ? failure.message : String(failure),
+          };
+        }
+        atlasHistory.current.undo += 1;
+        atlasHistory.current.redo = 0;
+        publish();
+        sync();
+        return { ok: true as const };
+      },
+      undo() {
+        try {
+          session.undo(session.revision);
+        } catch {
+          atlasHistory.current.undo = 0;
+          sync();
+          return;
+        }
+        atlasHistory.current.undo = Math.max(0, atlasHistory.current.undo - 1);
+        atlasHistory.current.redo += 1;
+        publish();
+        sync();
+      },
+      redo() {
+        try {
+          session.redo(session.revision);
+        } catch {
+          atlasHistory.current.redo = 0;
+          sync();
+          return;
+        }
+        atlasHistory.current.redo = Math.max(0, atlasHistory.current.redo - 1);
+        atlasHistory.current.undo += 1;
+        publish();
+        sync();
+      },
+      get canUndo() {
+        return atlasHistoryState.undo;
+      },
+      get canRedo() {
+        return atlasHistoryState.redo;
+      },
+    };
+  }, [session, atlasHistoryState]);
+
   const folderInput = useRef<HTMLInputElement>(null);
   const zipInput = useRef<HTMLInputElement>(null);
   const stamp = () => ({
@@ -607,6 +695,7 @@ export function ProjectFiles({
             onAtlasHighlight?.(null);
             showViewer(false);
           }}
+          edit={atlasEditApi}
         />
       )}
       <Recovery

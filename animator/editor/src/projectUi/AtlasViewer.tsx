@@ -42,6 +42,22 @@ import {
   type AtlasSkin,
   type AtlasSlot,
 } from "./atlasPages";
+import { AtlasAuthoringPanel, type DraftRegion } from "./AtlasAuthoringPanel";
+import {
+  adjustCommand,
+  densitySize,
+  drawCommand,
+  handlePoints,
+  hitRegion,
+  rectFromPoints,
+  resizeRegion,
+  type ExistingAttachment,
+  type PageSize,
+  type Rect,
+  type RegionHandle,
+} from "./atlasAuthoring";
+import type { Command } from "../session/commands";
+import type { Vec2 } from "../session/types";
 import "./atlasViewer.css";
 
 type Language = "en" | "ru";
@@ -52,6 +68,8 @@ export const ALPHA_VIEW_MAX_PIXELS = 4194304;
 /** Region outline colour, matching the stage's mint accents. */
 const OUTLINE = "#73e5c4";
 const SELECTED = "#ffd166";
+/** Colour of the rectangle being drawn or adjusted, and of its handles. */
+const DRAFT = "#7cc4ff";
 /** Rows linked to the selection: shared cell, same slot, same bone. */
 const LINKED = "#8fd8ff";
 /** Regions the current skin does not draw but the page still holds. */
@@ -62,6 +80,22 @@ const MIN_ZOOM = 0.02;
 const MAX_ZOOM = 32;
 /** Fit never magnifies past this, so a 12 px page is not blown up 32 times. */
 const FIT_MAX_ZOOM = 8;
+
+/**
+ * Revisioned write access the editor lends the viewer.
+ *
+ * Every authoring control leaves as exactly one document command, so a drag or
+ * an import is one undo step and a refusal leaves the document, the revision
+ * and both history stacks untouched. A viewer mounted without it stays the
+ * read-only inspector it has always been.
+ */
+export type AtlasViewerEdit = {
+  apply(command: Command): { ok: true } | { ok: false; message: string };
+  undo(): void;
+  redo(): void;
+  readonly canUndo: boolean;
+  readonly canRedo: boolean;
+};
 
 /** Project state the viewer reads; opening it never mutates the document. */
 export type AtlasViewerDocument = {
@@ -163,6 +197,11 @@ const COPY = {
     en: "{shown} of {total} regions · {rectangles} rectangles",
     ru: "{shown} из {total} регионов · {rectangles} прямоугольников",
   },
+  applied: { en: "Written in one revision.", ru: "Записано одной ревизией." },
+  noSlot: {
+    en: "This project declares no slot to draw into.",
+    ru: "В проекте нет слота, в который можно рисовать.",
+  },
   links: { en: "Links", ru: "Связи" },
   linkedRectangle: { en: "shared rectangle", ru: "общий прямоугольник" },
   linkedAttachment: { en: "same attachment", ru: "то же вложение" },
@@ -256,6 +295,8 @@ export function AtlasViewer({
   document: projectDocument,
   filename,
   close,
+  edit,
+  onSelect,
   selectedBone,
   skin,
   selectBone,
@@ -266,6 +307,10 @@ export function AtlasViewer({
   document: AtlasViewerDocument;
   filename: string;
   close: () => void;
+  /** Omitted by read-only mounts, which then hide every authoring control. */
+  edit?: AtlasViewerEdit;
+  /** Selection relay; the stage-links work listens instead of duplicating it. */
+  onSelect?: (region: AtlasPageRegion | null, asset: string) => void;
   /** Bone the stage or hierarchy has selected, so the page can follow it. */
   selectedBone?: string;
   /** Skin the editor draws; regions from other skins are marked unused. */
@@ -325,6 +370,23 @@ export function AtlasViewer({
   const drag = useRef<{ id: number; x: number; y: number; vx: number; vy: number } | null>(
     null,
   );
+  const [editing, setEditing] = useState(false);
+  const [drawing, setDrawing] = useState(false);
+  const [draft, setDraft] = useState<DraftRegion | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  /** `"applied"` is a code so the status follows the interface language. */
+  const [message, setMessage] = useState<"applied" | null>(null);
+  const [newSlot, setNewSlot] = useState("");
+  const [newSize, setNewSize] = useState({ x: 1, y: 1 });
+  /** One gesture at a time: drawing a rectangle or dragging the selection. */
+  const regionDrag = useRef<{
+    id: number;
+    mode: "draw" | "adjust";
+    handle: RegionHandle;
+    start: { x: number; y: number };
+    rect: Rect;
+  } | null>(null);
 
   useLayoutEffect(() => {
     // Non-modal on purpose: the stage and the hierarchy stay usable, so a
@@ -333,6 +395,36 @@ export function AtlasViewer({
   }, []);
 
   const regions = current?.regions ?? [];
+  const skins = documentOf(projectDocument).skins.map((skin) => ({
+    id: skin.id,
+    name: skin.name,
+  }));
+  const slots = documentOf(projectDocument).slots;
+  /** Attachments the document locks; every authoring control respects them. */
+  const lockedAttachments = useMemo(() => {
+    const declared = (projectDocument as { locked_attachments?: unknown })
+      .locked_attachments;
+    return Array.isArray(declared)
+      ? declared.filter((id): id is string => typeof id === "string")
+      : [];
+  }, [projectDocument]);
+  /** Every asset the document declares or an attachment samples. */
+  const assets = useMemo(() => {
+    const ids = new Set(Object.keys(textures));
+    const documentSkins = projectDocument?.skins ?? [];
+    for (const skin of documentSkins)
+      for (const slotSkin of skin.slots)
+        for (const attachment of slotSkin.attachments)
+          if (
+            attachment.kind.kind === "image" ||
+            attachment.kind.kind === "mesh" ||
+            attachment.kind.kind === "linked_mesh"
+          )
+            ids.add(attachment.kind.asset);
+    return [...ids].sort();
+    // `textures` and the document are the only inputs; the registry generation
+    // rebuilds pages, not this list.
+  }, [textures, projectDocument]);
   const shown = useMemo(() => filterRegions(regions, query), [regions, query]);
   const selectedRegion =
     regions.find((region) => atlasRegionKey(region) === selected) ?? null;
@@ -509,6 +601,8 @@ export function AtlasViewer({
     fitted.current = current.asset;
     setSelected(null);
     setProbe(null);
+    setDraft(null);
+    setDrawing(false);
     fit(current, viewport.width, viewport.height);
   }, [current, viewport.width, viewport.height, fit]);
 
@@ -649,6 +743,7 @@ export function AtlasViewer({
   function choose(region: AtlasPageRegion) {
     setSelected(atlasRegionKey(region));
     zoomTo(region);
+    onSelect?.(region, region.kind === "image" ? "" : "");
     // Selecting a region selects its slot's bone in the hierarchy and on the
     // stage, so both directions read the same identity. A region whose slot
     // does not resolve leaves the editor selection alone.
@@ -670,6 +765,135 @@ export function AtlasViewer({
     }
     const at = hits.findIndex((region) => atlasRegionKey(region) === selected);
     choose(hits[(at + 1) % hits.length]);
+  }
+
+  const writable = Boolean(edit);
+
+  /** Page-space point of a pointer position, without clamping to the page. */
+  function pagePoint(x: number, y: number) {
+    return { x: (x - view.x) / view.zoom, y: (y - view.y) / view.zoom };
+  }
+
+  /** Rig-unit density of the first explicit region on the page, if any. */
+  function densitySample(): { region: Rect; size: Vec2 } | null {
+    for (const region of regions) {
+      if (region.kind !== "image" || !region.source || !region.rigSize) continue;
+      return {
+        region: { ...region.source },
+        size: { x: region.rigSize.width, y: region.rigSize.height },
+      };
+    }
+    return null;
+  }
+
+  /** Attachment ids are document-wide, so a drawn id never collides. */
+  function uniqueAttachmentId(slot: string) {
+    const skins = documentOf(projectDocument).skins as readonly AtlasSkin[];
+    const taken = new Set(
+      skins.flatMap((skin) =>
+        skin.slots.flatMap((slotSkin) =>
+          slotSkin.attachments.map((attachment) => attachment.id),
+        ),
+      ),
+    );
+    const base = `${slot}.${current?.asset ?? "region"}`;
+    if (!taken.has(base)) return base;
+    let suffix = 2;
+    while (taken.has(`${base}.${suffix}`)) suffix += 1;
+    return `${base}.${suffix}`;
+  }
+
+  /** Attachments one slot already holds, so an import updates instead of adds. */
+  function slotAttachments(slot: string): ExistingAttachment[] {
+    const found: ExistingAttachment[] = [];
+    for (const skin of documentOf(projectDocument).skins)
+      for (const slotSkin of skin.slots)
+        if (slotSkin.slot === slot)
+          for (const attachment of slotSkin.attachments)
+            found.push({
+              id: attachment.id,
+              name: attachment.name,
+              kind: attachment.kind.kind,
+              asset:
+                attachment.kind.kind === "image" ||
+                attachment.kind.kind === "mesh" ||
+                attachment.kind.kind === "linked_mesh"
+                  ? attachment.kind.asset
+                  : "",
+            });
+    return found;
+  }
+
+  /** The document's slots, in authored order, for the slot pickers. */
+  function documentSlots() {
+    return documentOf(projectDocument).slots;
+  }
+
+  /** Apply one command through the editor; a refusal is shown, never hidden. */
+  function run(command: Command) {
+    if (!edit) return false;
+    setBusy(true);
+    setError(null);
+    setMessage(null);
+    try {
+      const result = edit.apply(command);
+      if (!result.ok) {
+        setError(result.message);
+        return false;
+      }
+      setMessage("applied");
+      return true;
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : String(failure));
+      return false;
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  /** Recognize the drawn or dragged rectangle as one atomic edit. */
+  function applyDraft() {
+    if (!draft || !current?.size) return;
+    if (draft.source === "draw") {
+      const slot = newSlot || documentSlots()[0]?.id;
+      if (!slot) {
+        setError(text.noSlot);
+        return;
+      }
+      const attachment = uniqueAttachmentId(slot);
+      const applied = run(
+        drawCommand({
+          slot,
+          asset: current.asset,
+          attachment,
+          rect: draft.rect,
+          size: newSize,
+        }),
+      );
+      if (applied) setDraft(null);
+      return;
+    }
+    if (!selectedRegion) return;
+    const old = selectedRegion.source;
+    const size =
+      selectedRegion.kind === "image" && old && selectedRegion.rigSize
+        ? densitySize(draft.rect, {
+            region: { ...old },
+            size: {
+              x: selectedRegion.rigSize.width,
+              y: selectedRegion.rigSize.height,
+            },
+          })
+        : null;
+    const applied = run(
+      adjustCommand({
+        slot: selectedRegion.slot,
+        attachment: selectedRegion.attachment,
+        rect: draft.rect,
+        size,
+      }),
+    );
+    if (applied) setDraft(null);
   }
 
   // Paint: checkerboard, page bitmap, outlines, labels and the selection.
@@ -870,9 +1094,46 @@ export function AtlasViewer({
     } else {
       element.dataset.captions = "";
     }
+
+    // The drawing draft and the selection's handles are painted last, above
+    // every outline and caption, so a drag is never hidden by the sheet.
+    const handles =
+      editing && selectedRegion?.explicit && selectedRegion.source
+        ? { rect: selectedRegion.source as Rect, solid: true }
+        : null;
+    if (editing && size && (draft || handles)) {
+      context.setTransform(ratio, 0, 0, ratio, 0, 0);
+      const paint = (rect: Rect, solid: boolean) => {
+        const x = view.x + rect.x * view.zoom;
+        const y = view.y + rect.y * view.zoom;
+        const w = Math.max(1, rect.width * view.zoom);
+        const h = Math.max(1, rect.height * view.zoom);
+        context.strokeStyle = DRAFT;
+        context.lineWidth = 1.5;
+        context.setLineDash(solid ? [] : [5, 3]);
+        context.strokeRect(x, y, w, h);
+        context.setLineDash([]);
+        for (const handle of handlePoints(rect)) {
+          const hx = view.x + handle.x * view.zoom;
+          const hy = view.y + handle.y * view.zoom;
+          context.fillStyle = DRAFT;
+          context.fillRect(hx - 3, hy - 3, 6, 6);
+        }
+      };
+      if (handles) paint(handles.rect, true);
+      if (draft) paint(draft.rect, false);
+      context.setLineDash([]);
+      element.dataset.draft = draft
+        ? `${draft.rect.x},${draft.rect.y},${draft.rect.width},${draft.rect.height}`
+        : "";
+    } else {
+      element.dataset.draft = "";
+    }
   }, [
     alpha,
     current,
+    draft,
+    editing,
     followed,
     followedRows,
     images,
@@ -1120,6 +1381,47 @@ export function AtlasViewer({
                 aria-label={`${pageLabel}`}
                 onPointerDown={(event) => {
                   event.currentTarget.setPointerCapture(event.pointerId);
+                  const point = pointerPosition(event);
+                  const pixel = pagePoint(point.x, point.y);
+                  if (editing && current?.size) {
+                    const source =
+                      selectedRegion?.explicit ? selectedRegion.source : null;
+                    const handle =
+                      !drawing && source
+                        ? hitRegion(
+                            source as Rect,
+                            pixel,
+                            6 / Math.max(view.zoom, MIN_ZOOM),
+                          )
+                        : null;
+                    if (drawing || handle) {
+                      const start = {
+                        x: Math.max(0, Math.min(Math.floor(pixel.x), current.size.width - 1)),
+                        y: Math.max(0, Math.min(Math.floor(pixel.y), current.size.height - 1)),
+                      };
+                      const rect: Rect =
+                        handle && source
+                          ? { ...(source as Rect) }
+                          : { x: start.x, y: start.y, width: 1, height: 1 };
+                      regionDrag.current = {
+                        id: event.pointerId,
+                        mode: handle ? "adjust" : "draw",
+                        handle: handle ?? "se",
+                        start,
+                        rect,
+                      };
+                      setDraft({
+                        rect,
+                        source: handle ? "adjust" : "draw",
+                      });
+                      if (!handle) {
+                        setNewSize(
+                          densitySize(rect, densitySample()),
+                        );
+                      }
+                      return;
+                    }
+                  }
                   drag.current = {
                     id: event.pointerId,
                     x: event.clientX,
@@ -1129,6 +1431,24 @@ export function AtlasViewer({
                   };
                 }}
                 onPointerMove={(event) => {
+                  const region = regionDrag.current;
+                  if (region && region.id === event.pointerId && current?.size) {
+                    const point = pointerPosition(event);
+                    const pixel = pagePoint(point.x, point.y);
+                    const size = current.size as PageSize;
+                    const dx = pixel.x - region.start.x;
+                    const dy = pixel.y - region.start.y;
+                    const rect =
+                      region.mode === "draw"
+                        ? rectFromPoints(region.start, pixel, size)
+                        : resizeRegion(region.rect, region.handle, dx, dy, size);
+                    if (rect)
+                      setDraft({
+                        rect,
+                        source: region.mode === "draw" ? "draw" : "adjust",
+                      });
+                    return;
+                  }
                   const active = drag.current;
                   if (active && active.id === event.pointerId) {
                     setView((previous) => ({
@@ -1142,6 +1462,30 @@ export function AtlasViewer({
                   sample(point.x, point.y);
                 }}
                 onPointerUp={(event) => {
+                  const region = regionDrag.current;
+                  if (region && region.id === event.pointerId) {
+                    const point = pointerPosition(event);
+                    const pixel = pagePoint(point.x, point.y);
+                    if (!current?.size) return;
+                    const size = current.size as PageSize;
+                    const rect =
+                      region.mode === "draw"
+                        ? rectFromPoints(region.start, pixel, size)
+                        : resizeRegion(
+                            region.rect,
+                            region.handle,
+                            pixel.x - region.start.x,
+                            pixel.y - region.start.y,
+                            size,
+                          );
+                    regionDrag.current = null;
+                    if (rect)
+                      setDraft({
+                        rect,
+                        source: region.mode === "draw" ? "draw" : "adjust",
+                      });
+                    return;
+                  }
                   if (drag.current?.id !== event.pointerId) return;
                   const moved =
                     Math.abs(event.clientX - drag.current.x) +
@@ -1155,6 +1499,7 @@ export function AtlasViewer({
                 }}
                 onPointerCancel={() => {
                   drag.current = null;
+                  regionDrag.current = null;
                 }}
                 onPointerLeave={() => setProbe(null)}
                 onWheel={(event) => {
@@ -1234,7 +1579,7 @@ export function AtlasViewer({
                           data-link={reason ?? undefined}
                           data-followed={isFollowed ? "on" : undefined}
                           data-unused={isUnused ? "on" : undefined}
-                          title={`${region.attachment} · ${region.slotName} · ${region.skinName}`}
+                          title={`${region.attachment} · ${region.slotName} · ${region.skinName} · ${region.name}`}
                           onClick={() => choose(region)}
                         >
                           <span className="atlasViewerName">
@@ -1257,13 +1602,15 @@ export function AtlasViewer({
               {selectedRegion ? (
                 <dl className="atlasViewerDetails" aria-label={text.details}>
                   <dt>{text.attachment}</dt>
-                  <dd>{selectedRegion.attachment}</dd>
+                  <dd title={selectedRegion.attachment}>
+                    {selectedRegion.attachment}
+                  </dd>
                   <dt>{text.slot}</dt>
-                  <dd>
+                  <dd title={`${selectedRegion.slotName} (${selectedRegion.slot})`}>
                     {selectedRegion.slotName} ({selectedRegion.slot})
                   </dd>
                   <dt>{text.skin}</dt>
-                  <dd>
+                  <dd title={`${selectedRegion.skinName} (${selectedRegion.skin})`}>
                     {selectedRegion.skinName} ({selectedRegion.skin})
                   </dd>
                   <dt>{text.kind}</dt>
@@ -1273,7 +1620,7 @@ export function AtlasViewer({
                   {current.path && (
                     <>
                       <dt>{text.path}</dt>
-                      <dd>{current.path}</dd>
+                      <dd title={current.path}>{current.path}</dd>
                     </>
                   )}
                   <dt>{text.source}</dt>
@@ -1325,6 +1672,69 @@ export function AtlasViewer({
               ) : (
                 <p className="atlasViewerNote">{text.noSelection}</p>
               )}
+              {edit ? (
+                <AtlasAuthoringPanel
+                  language={language}
+                  asset={current.asset}
+                  assetPath={current.path}
+                  pageSize={current.size}
+                  skin={selectedRegion?.skin ?? skins[0]?.id ?? ""}
+                  skins={skins}
+                  slots={slots}
+                  assets={assets}
+                  selected={selectedRegion}
+                  draft={draft}
+                  editing={editing}
+                  drawing={drawing}
+                  busy={busy}
+                  writable={writable}
+                  canUndo={edit.canUndo}
+                  canRedo={edit.canRedo}
+                  message={message === "applied" ? text.applied : null}
+                  error={error}
+                  newSlot={newSlot || slots[0]?.id || ""}
+                  newSize={newSize}
+                  lockedAttachments={lockedAttachments}
+                  slotAttachments={slotAttachments}
+                  onEditing={(value) => {
+                    setEditing(value);
+                    setError(null);
+                    setMessage(null);
+                    if (!value) {
+                      setDraft(null);
+                      setDrawing(false);
+                      regionDrag.current = null;
+                    }
+                  }}
+                  onDrawing={(value) => {
+                    setDrawing(value);
+                    if (!value) setDraft(null);
+                  }}
+                  onDraft={(rect, source) =>
+                    setDraft(rect ? { rect, source: source ?? "adjust" } : null)
+                  }
+                  onApplyDraft={applyDraft}
+                  onCancelDraft={() => setDraft(null)}
+                  onNewSlot={setNewSlot}
+                  onNewSize={setNewSize}
+                  onCommand={run}
+                  onUndo={() => {
+                    // A history step replaces the document, so a draft drawn
+                    // against the old one is dropped; the selection, the page
+                    // and an opened record file stay.
+                    setDraft(null);
+                    setError(null);
+                    setMessage(null);
+                    edit.undo();
+                  }}
+                  onRedo={() => {
+                    setDraft(null);
+                    setError(null);
+                    setMessage(null);
+                    edit.redo();
+                  }}
+                />
+              ) : null}
             </aside>
           </div>
           <footer className="atlasViewerStatus" role="status">
