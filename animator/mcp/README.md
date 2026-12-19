@@ -3717,6 +3717,12 @@ concurrent save and remove leave exactly one coherent outcome. If the index
 write fails after its payload was written, the previous payload is restored or
 the new one removed, so a retried save and a reopened store see one state.
 
+See [`tests/standalone-project-library.mjs`](tests/standalone-project-library.mjs)
+for the shared-root check: one process opens a real project, saves one clip and
+the project file, a second process reopens both and transfers the stored clip
+into the reopened project, and a third process reopens the saved file and finds
+the transferred clip.
+
 `included_nodes` mirrors the editor's partial transfer: the listed source
 joints and their ancestors take part in the joint map, only the listed joints
 contribute transform tracks, source tracks outside the selection may stay
