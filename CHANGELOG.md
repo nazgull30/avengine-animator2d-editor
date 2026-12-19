@@ -5,17 +5,35 @@ project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) for
 the editor, the portable folder and the Rust workspace, which share one version
 number.
 
-## [Unreleased]
+## [1.0.1] - 2026-12-19
+
+Third versioned release. Five defects in the studio workflow are corrected, and
+the release carries the same JSON adapter and both renderer packages rebuilt
+from this revision.
 
 ### Fixed
 
 - The tank example opens. A drawable whose bone scale collapses it to no area,
   which is how the rig hides its muzzle smoke until a clip fires, is omitted from
   the frame instead of being reported as non-finite geometry and ending the
-  stage with the unexpected-stop sentence on WebGPU, WebGL2 and WebKit.
-- A renderer failure keeps its own message: the status line carries it in the
+  stage with the unexpected-stop sentence on WebGPU, WebGL2 and WebKit. A
+  renderer failure keeps its own message: the status line carries it in the
   element title and in `data-renderer-detail` instead of discarding it, so a
   defect and a lost device are no longer the same sentence.
+- A collapsed joint row in the Animate timeline draws one summary diamond per
+  keyed time as a real control: clicking it selects the key instead of scrubbing
+  the playhead, and a key moved by drag or Shift+arrow keeps focus so the next
+  keystroke still lands on it.
+- Setup selects a joint by clicking the joint the skeleton draws, through the
+  same shared camera pick the stage and Animate use, instead of requiring the rig
+  tree.
+- Setup samples the bind pose without clip-driven slot range masks, so the
+  Spineboy aperture no longer clips the visible rig in half, and entering Setup
+  refits the stage camera instead of keeping the framing of the clip that was
+  live before it.
+- The influenced mesh opens in the geometry editor from its own entry point, and
+  Alt-drag pans the stage while mesh vertices are being edited, so a vertex drag
+  is no longer mistaken for a camera drag.
 
 ## [1.0.0] - 2026-12-19
 
@@ -136,5 +154,6 @@ and portable folder are all published from one revision.
 - `THIRD_PARTY_NOTICES.md` gains an example-art section with the attribution and
   the noncommercial limits of the licensed packs.
 
+[1.0.1]: https://github.com/nazgull30/avengine-animator2d-editor./releases/tag/v1.0.1
 [1.0.0]: https://github.com/nazgull30/avengine-animator2d-editor./releases/tag/v1.0.0
 [0.1.0]: https://github.com/nazgull30/avengine-animator2d-editor./releases/tag/v0.1.0
