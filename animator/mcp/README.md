@@ -468,9 +468,32 @@ Stable error codes match the document store: `stale_revision`,
   (`unknown_clip`, `unknown_skin`, `unknown_pose`, `invalid_duration`,
   `invalid_sample_count`, `invalid_threshold`, `binding`, `sampling`). The
   reported times are ordinary clip times, so `animator_storyboard { times_s }`
-  or `animator_native_preview` plans the existing contact sheet for the bend,
-  twist and extreme clips instead of a second sheet format; reads never mutate
-  the document, revision, weight locks or undo history.
+  or `animator_native_preview` renders the existing contact sheet for the bend,
+  twist and extreme clips instead of a second sheet format. With the sidecar
+  configured, `tests/standalone-pose-sheets.mjs` pages each clip's findings,
+  hands their unique `time_s` values (or the evaluated grid for a healthy
+  control) to `animator_native_preview` unchanged, and writes one PNG per case
+  plus a numeric manifest below `runs/pose-diagnostics/`; it reads only PNG
+  header sizes, never pixels:
+
+  ```sh
+  AVENGINE_ANIMATOR_NATIVE_PREVIEW=/abs/path/avengine-animator-native-preview \
+  AVENGINE_ANIMATOR_NATIVE_PREVIEW_ROOT=$PWD \
+  node --test animator/mcp/tests/standalone-pose-sheets.mjs
+  ```
+
+  Pose and mesh diagnostics accept 1 to 512 samples at runtime; the pose schema
+  branch narrows the shared advertised floor to 1 for pose requests only,
+  without changing the motion or mesh bounds. `sample_count: 1` evaluates
+  exactly the clip's `t = 0` pose,
+  reports `samples_evaluated: 1` and `sample_dt_s: 0`, and adds no padded
+  duplicate, while a two-sample non-looping clip covers `t = 0` and
+  `t = duration_s`. Reads never mutate the document, revision, weight locks
+  or undo history.
+  reports `samples_evaluated: 1` and `sample_dt_s: 0`, and adds no padded
+  duplicate, while a two-sample non-looping clip covers `t = 0` and
+  `t = duration_s`. Reads never mutate the document, revision, weight locks
+  or undo history.
 
 
   [`tests/fixtures/mesh-defects/`](tests/fixtures/mesh-defects/) is the weighted
@@ -486,8 +509,12 @@ Stable error codes match the document store: `stale_revision`,
   gap, detached, clipped, folded and unstable-weight cases, the healthy
   controls, bounded pages and complete counts, relaxed thresholds, explicit
   refusals that write nothing, persistent locks that keep a hard split through
-  a correction, two undos that return the baseline report, and finding times
-  that plan the existing contact sheet for the bend, twist and extreme clips.
+  a correction, two undos that return the baseline report, a locked and a
+  stale write refused before one selective key edit resolves a clip while its
+  sibling stays unchanged and one undo restores the baseline exactly, one- and
+  two-sample evaluations without padding, and finding times that plan and
+  render the existing native contact sheets for the bend, twist and extreme
+  clips.
 
   `mode: "report"` aggregates every check into one ordered, bounded report
   instead of a summary or the raw report. The sampling members are unchanged, so

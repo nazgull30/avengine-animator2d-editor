@@ -24,7 +24,11 @@
 //   8. persistent locks protect a correction, and two undos return the original
 //      baseline report;
 //   9. the reported times plan the existing native contact sheet for the bend,
-//      twist and extreme clips instead of a second sheet format.
+//      twist and extreme clips instead of a second sheet format;
+//  10. one sample evaluates exactly one pose at t=0 without a padded duplicate,
+//      while a two-sample non-looping clip still covers both endpoints;
+//  11. one locked or stale write is refused, a single key edit resolves one
+//      clip's defects without touching its sibling, and one undo is exact.
 //
 // Run with: node --test animator/mcp/tests/standalone-pose-diagnostics.mjs
 
@@ -389,4 +393,126 @@ describe("standalone pose defect diagnostics", () => {
       assert.equal(planned.request.mode, "times");
     }
   });
+
+  test("one sample evaluates one pose without padding", async () => {
+    // The runtime accepts 1..=512 samples for pose diagnostics; one sample
+    // must evaluate exactly t=0, not a duplicated or interpolated pose, and
+    // must report a zero step so a caller cannot mistake it for a grid.
+    const single = await analyze({ clip: "gap_open", sample_count: 1 });
+    assert.equal(single.summary.samples_evaluated, 1);
+    assert.equal(single.summary.sample_count, 1);
+    assert.equal(single.summary.sample_dt_s, 0);
+    assert.equal(single.summary.healthy, true, "t=0 is the closed seam");
+    assert.equal(single.summary.finding_count, 0);
+
+    const extremeOne = await analyze({ clip: "extreme_pose", sample_count: 1 });
+    assert.equal(extremeOne.summary.healthy, true, "the extreme pose is not at t=0");
+    const extremeGrid = await analyze({ clip: "extreme_pose", sample_count: 3 });
+    assert.equal(extremeGrid.summary.healthy, false);
+    assert.ok(extremeGrid.summary.clipping_count > 0);
+
+    // A two-sample non-looping clip covers both endpoints, never a padded
+    // midpoint, and matches the endpoint slice of the three-sample grid.
+    const endpoints = await full("fold_inverted", { sample_count: 2 });
+    assert.equal(endpoints.samples_evaluated, 2);
+    assert.equal(endpoints.sample_dt_s, 1);
+    assert.deepEqual(
+      [...new Set(endpoints.findings.map((finding) => finding.time_s))],
+      [1],
+    );
+    const grid = await full("fold_inverted", { sample_count: 3 });
+    assert.deepEqual(
+      endpoints.findings.map((finding) => [finding.id, finding.time_s]),
+      grid.findings
+        .filter((finding) => finding.time_s === 1)
+        .map((finding) => [finding.id, finding.time_s]),
+    );
+  });
+
+  test("a locked or stale write is refused and one selective edit resolves one clip", async () => {
+    const baseline = await full("gap_open");
+    const baselineIds = ids(baseline.findings);
+    const sibling = await full("clip_overlap");
+    const siblingIds = ids(sibling.findings);
+    assert.ok(baselineIds.length > 0, "the gap clip owns detected defects");
+
+    const locked = await server.call("animator_apply", {
+      base_revision: 0,
+      command: {
+        type: "set_locked_keys",
+        keys: [{ clip: "gap_open", node: "gap_bone", channel: "rotation", time_s: 1 }],
+      },
+    });
+    assert.equal(locked.ok, true, JSON.stringify(locked));
+    assert.equal(locked.revision, 1);
+
+    const edit = {
+      type: "set_keyframe",
+      clip: "gap_open",
+      node: "gap_bone",
+      channel: "rotation",
+      time_s: 1,
+      value: 0.1,
+    };
+    const lockedWrite = await refusal("animator_apply", { base_revision: 1, command: edit });
+    assert.equal(lockedWrite.error.code, "invalid_argument");
+    assert.match(lockedWrite.error.message, /is locked; unlock it with set_locked_keys/);
+    assert.equal(lockedWrite.revision, 1);
+    assert.deepEqual(ids((await full("gap_open")).findings), baselineIds);
+
+    const staleWrite = await refusal("animator_apply", { base_revision: 0, command: edit });
+    assert.equal(staleWrite.error.code, "stale_revision");
+    assert.equal(staleWrite.error.expected, 0);
+    assert.equal(staleWrite.error.actual, 1);
+    assert.deepEqual(ids((await full("gap_open")).findings), baselineIds);
+
+    const unlocked = await server.call("animator_apply", {
+      base_revision: 1,
+      command: { type: "set_locked_keys", keys: [] },
+    });
+    assert.equal(unlocked.ok, true, JSON.stringify(unlocked));
+    assert.equal(unlocked.revision, 2);
+    const beforeEdit = await server.call("animator_inspect", { mode: "snapshot" });
+
+    const applied = await server.call("animator_apply", { base_revision: 2, command: edit });
+    assert.equal(applied.ok, true, JSON.stringify(applied));
+    assert.equal(applied.revision, 3);
+
+    const resolved = await full("gap_open");
+    assert.equal(resolved.healthy, true, "the selective edit closes the seam");
+    assert.deepEqual(resolved.findings, []);
+    assert.deepEqual(resolved.counts, {
+      gap: 0,
+      detached_part: 0,
+      clipping: 0,
+      inverted_triangle: 0,
+      unstable_weights: 0,
+    });
+
+    const siblingAfter = await full("clip_overlap");
+    assert.deepEqual(ids(siblingAfter.findings), siblingIds, "the sibling clip is untouched");
+    assert.deepEqual(siblingAfter.counts, sibling.counts);
+    assert.deepEqual(
+      siblingAfter.findings.map((finding) => [finding.id, finding.time_s]),
+      sibling.findings.map((finding) => [finding.id, finding.time_s]),
+    );
+
+    const undone = await server.call("animator_undo", { base_revision: 3 });
+    assert.equal(undone.ok, true);
+    assert.equal(undone.revision, 4);
+    const restoredDocument = await server.call("animator_inspect", { mode: "snapshot" });
+    assert.deepEqual(restoredDocument.document, beforeEdit.document, "one undo restores the document exactly");
+
+    const restored = await full("gap_open");
+    assert.deepEqual(ids(restored.findings), baselineIds);
+    assert.deepEqual(restored.counts, baseline.counts);
+    assert.deepEqual(
+      restored.findings.map((finding) => [finding.id, finding.time_s]),
+      baseline.findings.map((finding) => [finding.id, finding.time_s]),
+    );
+    assert.equal(restored.samples_evaluated, baseline.samples_evaluated);
+    assert.equal(restored.sample_dt_s, baseline.sample_dt_s);
+  });
+
+
 });

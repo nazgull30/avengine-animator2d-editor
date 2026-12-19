@@ -3745,6 +3745,28 @@
     "description": "Read-only motion, mesh triangle or pose defect diagnostics; mode=\"full\" or \"issues\" lists findings, \"report\" aggregates motion checks.",
     "inputSchema": {
       "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "target": {
+                "const": "pose"
+              }
+            },
+            "required": [
+              "target"
+            ]
+          },
+          "then": {
+            "properties": {
+              "sample_count": {
+                "maximum": 512,
+                "minimum": 1
+              }
+            }
+          }
+        }
+      ],
       "properties": {
         "base_revision": {
           "minimum": 0,
