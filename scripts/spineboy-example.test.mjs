@@ -1,4 +1,4 @@
-// Bundled Spineboy example: restored `shoot` tint tracks and `portal` reveals.
+// Bundled Spineboy example: restored `shoot` tint tracks and `portal` clipping.
 //
 //   node --test scripts/spineboy-example.test.mjs
 //
@@ -7,16 +7,15 @@
 // span instead of fading in and out. This suite reads the committed document
 // through the prebuilt WASM store, so it needs no browser and no Cargo build:
 //
-//   1. schema v7 carries six shoot tints with normalized easing and one
+//   1. schema v9 carries six shoot tints with normalized easing and one
 //      portal-only mouth opacity step, leaving setup colours intact;
 //   2. sampling `shoot` shows the glow rising from transparent to a red-orange
 //      flash and back to transparent, the rings fading over their authored
 //      alpha curve, and the muzzle dimming while its frames still show;
-//   3. the attachment reveals still happen on their authored frames, `portal`
-//      keys `mouth` at the upstream 0.9 s instead of the drifted 1.225 s, and
-//      the `clipping` slot stays unresolved because a Spine clipping
-//      attachment has no clip-scoped equivalent here: schema v4 slot range
-//      masks are document-level, so adding one would clip every clip;
+//   3. the portal reveals the character through one `Portal Aperture` slot range
+//      mask on the `clipping` bone: every body slot attaches at the first reveal
+//      time, the mouth follows it, and the mask carries an inactive key for each
+//      other clip, so nothing outside `portal` is clipped;
 //   4. the hoverboard extension and the baked clips keep their exact key
 //      counts and sampled worlds, so nothing outside the shoot fade moved.
 
@@ -101,7 +100,7 @@ describe("spineboy example shoot tints and portal reveals", () => {
 
   test("only shoot and the portal mouth override setup colours", async () => {
     await before();
-    assert.equal(document.schema_version, 7, "the tint tracks need schema v7");
+    assert.equal(document.schema_version, 9, "animated mask keys need schema v9");
     for (const [id, expected] of Object.entries(CLIP_KEYS)) {
       const clip = document.clips.find((entry) => entry.id === id);
       const keys = clip.transform_tracks.reduce(
@@ -240,22 +239,54 @@ describe("spineboy example shoot tints and portal reveals", () => {
     await tools.close();
   });
 
-  test("the portal clipping slot stays representable and unresolved", async () => {
+  test("the portal clipping bone carries one aperture mask", async () => {
     await before();
-    // A Spine clipping attachment is a clip-scoped draw-order mask. This
-    // schema only has document-level slot range masks, which would clip the
-    // same slots in every clip, so the portal slot keeps no attachment and no
-    // reveal key instead of shipping a broken stand-in.
+    // A Spine clipping attachment is a clip-scoped draw-order mask. The portal
+    // now uses the schema v9 equivalent: one slot range mask on the portal's own
+    // `clipping` bone, keyed active for `portal` only.
     const clipping = document.slots.find((entry) => entry.id === "clipping");
     assert.equal(clipping.default_attachment, null);
     for (const clip of document.clips) {
       const track = clip.attachment_tracks.find((entry) => entry.slot === "clipping");
       assert.equal(track, undefined, `${clip.id} does not key the clipping slot`);
     }
-    assert.deepEqual(document.masks, [], "no document-level mask clips unrelated clips");
-    for (const time_s of [0, 1.2, 2.2, 3.1]) {
+    assert.deepEqual(document.masks, [], "no layer mask was needed");
+    assert.equal(document.slot_range_masks.length, 1);
+    const [aperture] = document.slot_range_masks;
+    assert.equal(aperture.id, "portal-aperture");
+    assert.equal(aperture.bone, "clipping");
+    assert.deepEqual(aperture.range, { first: "rear-upper-arm", last: "front-fist" });
+    assert.equal(aperture.invert, false);
+    assert.equal(aperture.polygon.length, 4, "one rectangle is enough for a straight mouth");
+    const tracks = new Map(aperture.clip_tracks.map((entry) => [entry.clip, entry.keys]));
+    const shape = (keys) => keys.map(({ time_s, active, offsets }) => ({ time_s, active, offsets: offsets ?? [] }));
+    assert.deepEqual(shape(tracks.get("portal")), [
+      { time_s: 0, active: false, offsets: [] },
+      { time_s: 1.1083333333333334, active: true, offsets: [] },
+    ]);
+    for (const clip of document.clips) {
+      if (clip.id === "portal") continue;
+      assert.deepEqual(shape(tracks.get(clip.id)), [{ time_s: 0, active: false, offsets: [] }], `${clip.id} is unclipped`);
+    }
+    // The reveal is one attachment step per body slot, not eighteen staggered
+    // pops, and the aperture supplies the visible edge instead.
+    const portal = document.clips.find((entry) => entry.id === "portal");
+    const reveals = new Map(
+      portal.attachment_tracks
+        .filter((entry) => entry.keys.length === 2 && entry.keys[0].attachment === null)
+        .map((entry) => [entry.slot, entry.keys[1].time_s]),
+    );
+    assert.equal(reveals.size, 17, "seventeen body slots attach together");
+    assert.deepEqual([...new Set(reveals.values())], [1.1083333333333334]);
+    const mouthStep = portal.color_tracks.find((entry) => entry.slot === "mouth").keys;
+    assert.ok(close(mouthStep[1].time_s, 1.1083333333333334), "the face arrives with the body");
+    for (const time_s of [1.09, 1.2, 3.1]) {
       const slot = await slotAt("portal", time_s, "clipping");
-      assert.equal(slot.visible, false, `the clipping slot stays hidden at ${time_s} s`);
+      assert.equal(slot.visible, false, `the clipping slot draws nothing at ${time_s} s`);
+    }
+    for (const time_s of [0, 1.2, 2.2]) {
+      const clipped = (await sample("idle", time_s)).drawables.filter((entry) => entry.clip_mask);
+      assert.deepEqual(clipped, [], `idle keeps every drawable unclipped at ${time_s} s`);
     }
     await tools.close();
   });
