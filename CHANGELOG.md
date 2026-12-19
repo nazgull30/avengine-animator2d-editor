@@ -5,6 +5,70 @@ project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) for
 the editor, the portable folder and the Rust workspace, which share one version
 number.
 
+## [1.3.0] - 2026-12-20
+
+Sixth versioned release. Static WebP textures share one bounded decoder
+across the editor, the standalone MCP server and the locally built native
+preview sidecar, so texture, atlas and preview workflows accept WebP beside
+PNG. The extracted portable package is verified for WebP asset and atlas
+pixels, and the MCP guides are refreshed.
+
+### Added
+
+- Shared `avengine-animator-image` crate over `image-webp`: bounded static
+  WebP decoding with header-first limits of 8192 pixels per side, 16M pixels
+  and 32 MiB input, straight RGBA8 output for lossless, lossy and alpha
+  images, and stable refusals for animated, malformed, truncated and
+  oversized inputs.
+- The committed WASM package exports `decode_webp` from that crate; the
+  editor and standalone MCP tools route static WebP bytes through it, while
+  the native preview sidecar uses the crate directly.
+- Editor authoring and project round trips support static and transparent
+  WebP textures: binding, atlas alpha preview, segmentation, mesh
+  conversion, replace and package save and reopen work beside PNG, and
+  straight-alpha rendering matches lossless PNG pixels while keeping lossy
+  alpha exact.
+- Standalone MCP asset, atlas and mesh tools accept static WebP assets and
+  atlas sheets: asset listing, bind, replace, save and reopen, native preview
+  flags, atlas regions, segmentation, previews and contour meshes use the
+  shared decoder and keep their refusal paths.
+- The native preview sidecar decodes `.webp` textures while preserving PNG
+  handling, project-root containment and request limits; tests compare lossy
+  and lossless alpha and opaque WebP with decoded PNG copies across mixed
+  atlas and loose textures.
+- `animator_analyze` issue pages accept the documented `motion` default when
+  `target` is omitted, while explicit targets outside `motion` and `pose`
+  are still refused.
+
+### Changed
+
+- The MCP guide, tool inventory, skill and project guides describe the
+  current twenty-five tools, PSD import limits, atlas and rig workflows, and
+  the preview root requirement.
+- The extracted portable package is verified for WebP asset conversion and
+  atlas pixel tools without installed dependencies, host `PATH` or the
+  native preview sidecar.
+
+### Fixed
+
+- Tiny valid lossless WebP headers are accepted and malformed VP8, VP8L and
+  VP8X headers are rejected before decoding.
+- Animated WebP export no longer emits duplicate React keys.
+
+### Limitations
+
+- Static WebP textures are supported; animated WebP inputs are refused by
+  the shared decoder.
+- The native preview sidecar is a locally built host dependency and is not
+  included in the portable or static web archives; provide an absolute
+  override or place `avengine-animator-native-preview` on `PATH`.
+
+### Documentation
+
+- Static WebP workflows and native preview limits are documented across the
+  repository guides and in-app help, and `THIRD_PARTY_NOTICES.md` lists the
+  new image crate dependencies.
+
 ## [1.2.0] - 2026-12-20
 
 Fifth versioned release. Character assembly is complete end to end: a layered
@@ -392,6 +456,7 @@ and portable folder are all published from one revision.
 - `THIRD_PARTY_NOTICES.md` gains an example-art section with the attribution and
   the noncommercial limits of the licensed packs.
 
+[1.3.0]: https://github.com/nazgull30/avengine-animator2d-editor/releases/tag/v1.3.0
 [1.2.0]: https://github.com/nazgull30/avengine-animator2d-editor/releases/tag/v1.2.0
 [1.1.0]: https://github.com/nazgull30/avengine-animator2d-editor/releases/tag/v1.1.0
 [1.0.1]: https://github.com/nazgull30/avengine-animator2d-editor/releases/tag/v1.0.1

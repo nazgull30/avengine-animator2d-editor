@@ -22,7 +22,7 @@ checksum = "107d767ae7f210ff0fc54d5c3a5b82d419af40bac5d038cc0a8a85c1c9720d0c"
 
 [[package]]
 name = "avengine-animator-cli"
-version = "1.2.0"
+version = "1.3.0"
 dependencies = [
  "avengine-animator-document",
  "avengine-animator-runtime",
@@ -33,7 +33,7 @@ dependencies = [
 
 [[package]]
 name = "avengine-animator-document"
-version = "1.2.0"
+version = "1.3.0"
 dependencies = [
  "avengine-animator-runtime",
  "avengine-animator-schema",
@@ -43,14 +43,14 @@ dependencies = [
 
 [[package]]
 name = "avengine-animator-image"
-version = "1.2.0"
+version = "1.3.0"
 dependencies = [
  "image-webp",
 ]
 
 [[package]]
 name = "avengine-animator-render"
-version = "1.2.0"
+version = "1.3.0"
 dependencies = [
  "avengine-animator-runtime",
  "avengine-animator-schema",
@@ -62,7 +62,7 @@ dependencies = [
 
 [[package]]
 name = "avengine-animator-runtime"
-version = "1.2.0"
+version = "1.3.0"
 dependencies = [
  "avengine-animator-schema",
  "serde",
@@ -71,7 +71,7 @@ dependencies = [
 
 [[package]]
 name = "avengine-animator-schema"
-version = "1.2.0"
+version = "1.3.0"
 dependencies = [
  "ron",
  "serde",
@@ -80,7 +80,7 @@ dependencies = [
 
 [[package]]
 name = "avengine-animator-wasm"
-version = "1.2.0"
+version = "1.3.0"
 dependencies = [
  "avengine-animator-document",
  "avengine-animator-image",
@@ -94,7 +94,7 @@ dependencies = [
 
 [[package]]
 name = "avengine-animator-wasm-render"
-version = "1.2.0"
+version = "1.3.0"
 dependencies = [
  "avengine-animator-render",
  "avengine-animator-runtime",
