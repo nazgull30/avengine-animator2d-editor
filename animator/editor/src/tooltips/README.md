@@ -1,6 +1,6 @@
 # Editor button hints
 
-`installTooltips` runs once at the editor root. Add English action labels and paired English/Russian explanations in `content.ts`. Match user-authored names by context before looking up fixed labels. A hint describes a button; it never replaces its accessible name or binds the shortcut it advertises. Unmapped buttons keep their native behavior.
+`installTooltips` runs once at the editor root. Add English action labels and paired English/Russian explanations in `content.ts`. Match user-authored names by context before looking up fixed labels. A hint describes a button; it never replaces its accessible name or binds the shortcut it advertises. A button whose label is translated by its own panel, such as the Russian skeleton editing panel, carries `data-hint` with the fixed English label so the hint resolves from that key while the hint text still follows the hint language. Unmapped buttons keep their native behavior.
 
 The initial language comes from `document.documentElement.dataset.helpLanguage`, then `avengine.animator.help.language` in local storage, then English. The `animator-help-language` window event updates an open hint too. Only Help writes the preference.
 

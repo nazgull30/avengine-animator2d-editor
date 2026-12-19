@@ -532,6 +532,7 @@ export function SkeletonEdit({
         <button
           type="button"
           className="skeletonArm"
+          data-hint="Place on stage"
           aria-pressed={placing}
           disabled={placeLocked}
           onClick={() => onPlacing(!placing)}
@@ -561,7 +562,7 @@ export function SkeletonEdit({
               onChange={(event) => setPlaceY(event.target.value)}
             />
           </label>
-          <button type="submit" disabled={placeLocked}>
+          <button type="submit" disabled={placeLocked} data-hint="Place joint">
             <Plus size={14} />
             {t.place}
           </button>
