@@ -922,6 +922,154 @@ export type MeshTriangleDiagnosticsReport = {
   truncated: boolean;
 };
 
+export type PoseDefectKind =
+  | "gap"
+  | "detached_part"
+  | "clipping"
+  | "inverted_triangle"
+  | "unstable_weights";
+
+/** Complete per-kind counts; they cover findings the list may have shortened. */
+export type PoseDefectCounts = {
+  gap: number;
+  detached_part: number;
+  clipping: number;
+  inverted_triangle: number;
+  unstable_weights: number;
+};
+
+/** Unordered permit lists, mirroring `MeshSelfIntersectionOptions`. */
+export type MeshSelfIntersectionOptions = {
+  permitted_slot_pairs: [SlotId, SlotId][];
+  permitted_attachment_pairs: [AttachmentId, AttachmentId][];
+};
+
+/** Stable identity of one triangle in a clipping finding. */
+export type MeshIntersectingTriangle = {
+  slot: SlotId;
+  /** Canonical source attachment, so a linked mesh names its geometry owner. */
+  attachment: AttachmentId;
+  triangle: number;
+  vertices: number[];
+};
+
+/**
+ * One shared pose defect, tagged by `kind`.
+ *
+ * `id` is stable across evaluations: it names the location, never the time, so
+ * the same finding repeats at each sample where the defect holds. Pair `id`
+ * with `time_s` for one unique finding.
+ */
+export type PoseDefect =
+  | {
+      kind: "gap";
+      id: string;
+      time_s: number;
+      slot: SlotId;
+      attachment: AttachmentId;
+      first_vertex: number;
+      second_vertex: number;
+      rest_distance_units: number;
+      posed_distance_units: number;
+      threshold_units: number;
+    }
+  | {
+      kind: "detached_part";
+      id: string;
+      time_s: number;
+      slot: SlotId;
+      attachment: AttachmentId;
+      first_island: number;
+      second_island: number;
+      rest_separation_units: number;
+      posed_separation_units: number;
+      growth_units: number;
+      threshold_units: number;
+    }
+  | {
+      kind: "clipping";
+      id: string;
+      time_s: number;
+      first: MeshIntersectingTriangle;
+      second: MeshIntersectingTriangle;
+      region: Vec2[];
+      overlap_area_units2: number;
+      threshold_units2: number;
+    }
+  | {
+      kind: "inverted_triangle";
+      id: string;
+      time_s: number;
+      slot: SlotId;
+      attachment: AttachmentId;
+      triangle: number;
+      signed_area_units2: number;
+      rest_signed_area_units2: number;
+    }
+  | {
+      kind: "unstable_weights";
+      id: string;
+      time_s: number;
+      slot: SlotId;
+      attachment: AttachmentId;
+      first_vertex: number;
+      second_vertex: number;
+      weight_gradient: number;
+      stretch_ratio: number;
+      max_weight_gradient: number;
+      max_stretch_ratio: number;
+    };
+
+/**
+ * Explicit limits of one pose diagnostics call: finite, non-negative, in rig
+ * units or square rig units. The defaults are the runtime's own.
+ */
+export type PoseDiagnosticThresholds = {
+  max_gap_units: number;
+  max_detachment_growth_units: number;
+  min_overlap_area_units2: number;
+  max_stretch_ratio: number;
+  max_weight_gradient: number;
+};
+
+/** One clip request, forwarded to the shared runtime unchanged. */
+export type PoseDiagnosticRequest = {
+  clip: ClipId;
+  pose: PoseId | null;
+  skin: SkinId;
+  sample_count: number;
+  thresholds?: PoseDiagnosticThresholds;
+  intersections?: MeshSelfIntersectionOptions;
+  clipping?: boolean;
+};
+
+/** One evaluated pose of the report grid. */
+export type PoseSampleDiagnostics = {
+  time_s: number;
+  counts: PoseDefectCounts;
+  findings: PoseDefect[];
+  truncated: boolean;
+};
+
+export type PoseDiagnosticReport = {
+  clip: ClipId;
+  pose: PoseId | null;
+  skin: SkinId;
+  looping: boolean;
+  duration_s: number;
+  sample_count: number;
+  /** Distance between grid samples in seconds; `0` for a single sample. */
+  sample_dt_s: number;
+  samples_evaluated: number;
+  /** Whether the clipping check ran. */
+  clipping: boolean;
+  counts: PoseDefectCounts;
+  findings: PoseDefect[];
+  truncated: boolean;
+  /** Every configured check ran and found nothing. */
+  healthy: boolean;
+};
+
 export type Snapshot = {
   revision: number;
   document: AnimDocument;

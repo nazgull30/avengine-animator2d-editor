@@ -1,0 +1,182 @@
+/* Pose defect checks: one dialog beside the transport's Analyze control. */
+
+.poseChecks {
+  width: min(980px, 96vw);
+  padding: 0;
+  color: inherit;
+  background: var(--panel);
+  border: 1px solid #474e5d;
+  border-radius: 10px;
+  box-shadow: 0 16px 70px #0008;
+}
+.poseChecks::backdrop { background: #090c12a8; }
+.poseHeading {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  overflow-wrap: anywhere;
+  padding: 11px 16px;
+  border-bottom: 1px solid var(--line);
+  font-size: 15px;
+}
+.poseHeading > svg { color: var(--mint); }
+.poseHeading span { color: var(--muted); font-size: 13px; }
+.poseHeading button { margin-left: auto; padding: 5px; }
+.poseBody {
+  display: grid;
+  grid-template-columns: 230px 1fr;
+  height: min(640px, 82vh);
+}
+.poseIntro {
+  grid-column: 1 / -1;
+  margin: 0;
+  padding: 10px 16px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 17px;
+  border-bottom: 1px solid var(--line);
+}
+.poseBody form,
+.poseResults {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  overflow: auto;
+  padding: 16px;
+  gap: 12px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.poseBody form { border-right: 1px solid var(--line); }
+.poseBody label { font-size: 12px; line-height: 20px; }
+.poseBody input[type="number"] {
+  width: 100%;
+  display: block;
+  padding: 5px 7px;
+  height: 30px;
+  background: #171a20;
+  color: inherit;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+}
+.poseBody input[type="checkbox"] {
+  accent-color: var(--mint);
+  vertical-align: middle;
+  margin: 0 4px 0 0;
+}
+.poseBody button[type="submit"] {
+  background: var(--mint);
+  color: #172922;
+  font-weight: 600;
+  padding: 8px;
+  margin-top: auto;
+}
+.poseThresholds { border: 1px solid var(--line); border-radius: 5px; padding: 6px 8px; }
+.poseThresholds summary { cursor: pointer; font-weight: 500; }
+.poseThresholds p { color: var(--muted); font-size: 11px; line-height: 15px; margin: 6px 0; }
+.poseThresholds label { display: grid; gap: 2px; margin-bottom: 7px; }
+.poseResults { gap: 9px; }
+.poseResults small { color: var(--muted); line-height: 16px; }
+.poseResults h4 {
+  position: static;
+  height: auto;
+  padding: 0;
+  margin: 4px 0 0;
+  background: none;
+  border: 0;
+  color: #9da6b6;
+  font-size: 11px;
+  letter-spacing: 1px;
+  line-height: 16px;
+}
+.poseResults [role="alert"] { color: #ffb18e; margin: 0; }
+.poseResults [role="status"] { margin: 0; line-height: 16px; }
+.poseHealthy { color: var(--mint); margin: 0; }
+.poseTruncated { color: #ffb18e; margin: 0; }
+.poseCounts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.poseCounts li {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  background: #181b22;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  padding: 2px 8px;
+}
+.poseCounts b { color: #ffb18e; }
+.poseSheet {
+  display: block;
+  max-width: 100%;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: #12151a;
+}
+.poseSheetGap {
+  color: var(--muted);
+  margin: 0;
+  padding: 8px;
+  border: 1px dashed var(--line);
+  border-radius: 6px;
+}
+.poseStrip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.poseStrip button {
+  display: grid;
+  gap: 1px;
+  padding: 4px 8px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: #181b22;
+  font-size: 12px;
+}
+.poseStrip button.warning { border-color: #6d4231; color: #ffb18e; }
+.poseStrip button small { color: var(--muted); font-size: 10px; }
+.poseStrip button:hover { border-color: var(--mint); }
+.poseFindings {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 8px;
+}
+.poseSample { color: #9da6b6; font-weight: 500; margin-bottom: 3px; }
+.poseFindings ul { margin: 0; padding: 0; list-style: none; display: grid; gap: 3px; }
+.poseFinding {
+  display: grid;
+  grid-template-columns: minmax(120px, 1.1fr) minmax(120px, 1.4fr) 92px auto;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 4px 8px;
+  background: #181b22;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  text-align: left;
+  font-size: 12px;
+}
+.poseFinding:hover { border-color: var(--mint); }
+.poseKind { display: grid; }
+.poseKind small { font-size: 10px; }
+.poseWhen { font-size: 11px; }
+.poseValue { text-align: right; }
+.poseValue small { display: block; font-size: 10px; }
+.poseLock {
+  color: #ffb18e;
+  font-size: 10px;
+  font-style: normal;
+  text-transform: uppercase;
+  letter-spacing: .5px;
+}

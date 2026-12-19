@@ -119,6 +119,8 @@ import { AssemblyPanel } from "./assembly/AssemblyPanel";
 import { layerDocumentCommand } from "./layers";
 import { poseDocumentCommand } from "./poses";
 import { MotionPanel } from "./MotionPanel";
+import { PoseChecks } from "./PoseChecksPanel";
+import type { PosePart } from "./poseValidation";
 import { Mixer, mixSample } from "./Mixer";
 import {
   browserMixStorage,
@@ -1051,7 +1053,7 @@ function AnimatorEditor({
         (e.target instanceof Element && e.target.closest(".helpLaunch, .shortcutLaunch, .videoLaunch, .ghostControls")) ||
         e.target instanceof Element &&
         e.target.closest(
-          ".motionPanel, .clipLibrary dialog, .poseLibrary, .layerManager, .layerLaunch, .assemblyPanel, .assemblyLaunch, .atlasViewer",
+          ".motionPanel, .poseChecks, .clipLibrary dialog, .poseLibrary, .layerManager, .layerLaunch, .assemblyPanel, .assemblyLaunch, .atlasViewer",
         ) ||
         e.target instanceof HTMLInputElement ||
         e.target instanceof HTMLSelectElement ||
@@ -2239,6 +2241,43 @@ function AnimatorEditor({
                   jump={(node, time) => {
                     select(node);
                     choose("rotation", time);
+                  }}
+                />
+              )}
+              {!preview && (
+                <PoseChecks
+                  key={JSON.stringify([revision, clip.id, skin])}
+                  session={session}
+                  revision={revision}
+                  clip={clip}
+                  skin={skin}
+                  doc={doc}
+                  images={images}
+                  pause={() => play(false)}
+                  seek={(time: number) => {
+                    playback.reset();
+                    setFrame(Math.round(keyFrame(time)));
+                    setExact(time);
+                  }}
+                  openPart={(part: PosePart, time: number) => {
+                    // The part is resolved through the weight tools' own key, so
+                    // a linked mesh hands over the attachment it draws.
+                    const entry = weightParts(doc, skin).find(
+                      (candidate) =>
+                        candidate.slot === part.slot &&
+                        (candidate.attachment === part.attachment ||
+                          candidate.source === part.attachment),
+                    );
+                    playback.reset();
+                    setFrame(Math.round(keyFrame(time)));
+                    setExact(time);
+                    const bone = doc.slots.find((slot) => slot.id === part.slot)?.bone;
+                    if (bone && rig.has(bone)) setSelection(bone);
+                    if (!entry) return;
+                    setWeightPart(entry.key);
+                    setMeshId(entry.attachment);
+                    if (part.vertex !== undefined) setWeightVertex(part.vertex);
+                    showInfluence(true);
                   }}
                 />
               )}

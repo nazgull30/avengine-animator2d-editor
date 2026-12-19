@@ -269,5 +269,53 @@
         ]
       }
     ]
+  },
+  {
+    "id": "pose-checks",
+    "title": "Pose defect checks",
+    "summary": "Sample one clip for seam gaps, detached parts, clipping, inverted triangles and unstable weights, then correct the affected part.",
+    "sections": [
+      {
+        "title": "Run the checks",
+        "steps": [
+          "In **Animate**, pick the clip and open **Pose checks** beside **Analyze**. Playback pauses.",
+          "Set **Samples**, the uniform grid the clip is evaluated on. One sample is the clip start; more samples show where a defect appears and disappears.",
+          "Leave **Check clipping** on to test posed triangle overlaps, or clear it to skip that pass.",
+          "Under **Thresholds**, fill only the limits you want to change. A blank field uses the default shown as its placeholder.",
+          "Choose **Run pose checks**."
+        ],
+        "paragraphs": [
+          "The shared runtime evaluates the poses and reports its own findings, so the measurements come from the same weighted geometry the stage draws. The dialog adds no geometry, does not edit the document and does not touch revision or history.",
+          "A result is sampled, not a continuous guarantee: a defect between two samples is only seen if a sample lands on it. Raise **Samples** when you need a tighter grid."
+        ]
+      },
+      {
+        "title": "Read the findings",
+        "paragraphs": [
+          "The summary gives the evaluated sample count and the complete count per kind: seam gap, detached part, clipping, inverted triangle and unstable weights. Counts stay complete when **Partial results** marks that the list itself was shortened to 64 findings.",
+          "Each row names its kind, the `slot/attachment` it belongs to and the affected vertices, islands, edge or triangles, plus the measured value against its limit. An inverted triangle reports a signed area and no limit, because winding has no tolerance; unstable weights report the posed stretch ratio, and the row's second line shows how many times over the limit it is.",
+          "**Healthy** means every configured check ran and found nothing. When clipping is switched off, the summary says so instead of reporting a clean overlap pass."
+        ]
+      },
+      {
+        "title": "Representative poses and navigation",
+        "steps": [
+          "Pick a frame under **Frame strip** to seek the stage to that sampled time.",
+          "Select a finding to seek its exact time, select the slot's joint and open the affected part in the mesh weight tools.",
+          "Switch to **Setup** to edit that part: **Mesh weights** already has the part, its first affected vertex and the influence overlay ready."
+        ],
+        "paragraphs": [
+          "**Representative poses** renders up to eight samples as one contact sheet with a timestamp in every cell, worst samples first and the clip's ends included, so a seam or an overlap is visible without scrubbing. It needs the offscreen renderer package; without it the dialog reports the gap and the frame strip keeps working.",
+          "Selecting a finding never writes keys. It hands the part to the existing tools, so undo, locks and the ordinary weight edits apply exactly as they do when you open the panel yourself."
+        ]
+      },
+      {
+        "title": "Locks and history",
+        "paragraphs": [
+          "A part on a locked layer still navigates to its time, but the dialog explains that the tools stay closed and does not open them. Unlock the layer in **Layers** and run the checks again to correct it.",
+          "Running the checks leaves revision, undo and redo untouched. Any edit made afterwards remounts the panel, discarding a report that no longer describes the document, so a stale finding can never open the tools for a pose that changed."
+        ]
+      }
+    ]
   }
 ]
