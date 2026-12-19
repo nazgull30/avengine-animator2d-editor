@@ -2,8 +2,8 @@
 //! degenerate geometry and clips that cannot be drawn safely.
 
 use avengine_animator_render::{BuildError, Frame, Geometry, Presentation, TextureBinding};
-use avengine_animator_runtime::{SampleRequest, mesh_drawables, sample};
-use avengine_animator_schema::{AnimDocument, AttachmentKind, SlotColor, Vec2};
+use avengine_animator_runtime::{Affine2, SampleRequest, mesh_drawables, sample};
+use avengine_animator_schema::{AnimDocument, AttachmentKind, SlotColor, Transform2d, Vec2};
 
 const FIXTURE_V1: &str = include_str!("../../schema/tests/fixtures/rig_v1.ron");
 const FIXTURE_V4: &str = include_str!("../../schema/tests/fixtures/slot_range_masks_v4.ron");
@@ -135,6 +135,63 @@ fn degenerate_shapes_are_rejected_instead_of_drawn() {
         matches!(error, BuildError::NonFiniteGeometry { .. }),
         "unexpected error {error:?}"
     );
+}
+
+#[test]
+fn a_collapsed_drawable_is_skipped_instead_of_failing_the_frame() {
+    let document = document();
+    let mut sampled = sample(&document, &request()).expect("sample");
+    let index = sampled
+        .drawables
+        .iter()
+        .position(|drawable| matches!(drawable.kind, AttachmentKind::Rect { .. }))
+        .expect("fixture has a rect");
+    let meshes = mesh_drawables(&document, &sampled).expect("meshes");
+    let before = Frame::from_sample(&sampled, &meshes, presentation()).expect("frame");
+    assert!(
+        before.list.items.len() > 1,
+        "the fixture draws more than one item"
+    );
+    // A positive attachment projected through a bone scaled to zero: the
+    // element is hidden, not malformed, so it must not stop the frame.
+    sampled.drawables[index].kind = AttachmentKind::Rect {
+        size: Vec2::new(4.0, 2.0),
+    };
+    sampled.drawables[index].attachment_world = Affine2::from_transform(Transform2d {
+        translation: Vec2::new(30.0, 40.0),
+        rotation_rad: 0.25,
+        scale: Vec2::ZERO,
+        shear: Vec2::ZERO,
+    });
+    let frame = Frame::from_sample(&sampled, &meshes, presentation())
+        .expect("a collapsed drawable must not fail the frame");
+    assert_eq!(
+        frame.list.items.len(),
+        before.list.items.len() - 1,
+        "only the collapsed item is dropped"
+    );
+    assert!(
+        frame
+            .list
+            .items
+            .iter()
+            .all(|item| item.attachment != sampled.drawables[index].attachment_id),
+        "the collapsed attachment is absent"
+    );
+    let kept: Vec<_> = before
+        .list
+        .items
+        .iter()
+        .map(|item| item.attachment.clone())
+        .filter(|attachment| *attachment != sampled.drawables[index].attachment_id)
+        .collect();
+    let drawn: Vec<_> = frame
+        .list
+        .items
+        .iter()
+        .map(|item| item.attachment.clone())
+        .collect();
+    assert_eq!(drawn, kept, "the remaining items keep their order");
 }
 
 #[test]

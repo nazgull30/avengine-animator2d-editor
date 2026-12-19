@@ -534,6 +534,7 @@ npm run build:pages                       # emits webgpu/ and webgl2/ for every 
 node tests/webgpu-stage.mjs               # production pixels, legacy stored value, device recovery, failures
 node tests/webgl2-stage.mjs               # real editor on the fallback backend
 node tests/webgl2-fallback.mjs            # built fallback under a nested path, restore
+node tests/tank-stage-recovery.mjs        # tank opens after project switches, WebGPU and WebGL2, pixels
 NODE_PATH="$PWD/../../runs/node_modules" node tests/rust-stage-grid.mjs  # composited backdrop, grid, axes and guide order on both Rust backends
 node tests/renderer-large-project.mjs      # generated large project on both Rust backends, placeholder batches, pixels
 NODE_PATH="$PWD/../../runs/node_modules" node tests/webgpu-playback.mjs  # plans, seek, pause, loop
