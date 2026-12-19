@@ -1427,14 +1427,17 @@ test('the advertised list stays inside its size budget', () => {
   // one-time step: the legacy list measures 40028 B inside 40 KiB (40960 B)
   // and the bridge list 62468 B inside 62 KiB (63488 B). The animated mask key
   // commands and the `clip_mask` target operations add their own arms to both
-  // projections, so the bridge ceiling takes another 2 KiB step to 64 KiB
-  // (65536 B); the legacy list still fits below 40 KiB.
-  const legacyKiB = 40; // 40960 B; the keyed path command family adds its closed offset shape
+  // (65536 B); the legacy list still fits below 40 KiB. The additive
+  // 0433b5e reads and the bounded analyze issues page plus the opt-in
+  // correction delta measure 41250 B in the legacy projection and 65612 B in
+  // the bridge projection, so each ceiling takes one more 1 KiB step: 41 KiB
+  // (41984 B) and 65 KiB (66560 B). The next addition must reclaim bytes.
+  const legacyKiB = 41; // 41984 B; the bounded analyze issues page and correction delta add their closed shapes
   const checkpointKiB = 2; // 2048 B, 191 B of headroom over 1857 B
   const reachKiB = 2; // 2048 B, 953 B of headroom over 1095 B
   const variantKiB = 2; // 2048 B, 381 B of headroom over 1667 B
   const nativeKiB = 2; // 2048 B, the native preview is a compact closed schema
-  const bridgeKiB = 64; // 65536 B; the animated mask key and clip_mask target families widen it
+  const bridgeKiB = 65; // 66560 B; the same two read-only shapes repeat in the bridge projection
   const bridgeSurface = tools.filter((tool) => !STANDALONE_ONLY_TOOL_NAMES.includes(tool.name));
   const bridgeTools = bridgeSurface.filter(
     (tool) =>
@@ -1507,7 +1510,12 @@ test('animator_analyze advertises motion and mesh triangle targets', () => {
   assert.deepEqual(thresholds.properties.min_area_ratio, { type: 'number' });
   assert.deepEqual(thresholds.properties.min_area_units2, { type: ['number', 'null'] });
   // The mesh target reuses the same read-only sample budget and mode switch.
-  assert.deepEqual(analyze.inputSchema.properties.mode.enum, ['summary', 'full']);
+  assert.deepEqual(analyze.inputSchema.properties.mode.enum, ['summary', 'full', 'issues']);
+  assert.deepEqual(analyze.inputSchema.properties.limit, {
+    maximum: 64,
+    minimum: 1,
+    type: 'integer',
+  });
   assert.equal(analyze.inputSchema.properties.sample_count.minimum, 3);
   assert.equal(analyze.inputSchema.properties.sample_count.maximum, 4096);
 });

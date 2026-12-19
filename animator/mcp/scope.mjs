@@ -366,6 +366,134 @@ export const MAX_KEY_PAGE_BYTES = 16 * 1024;
 /** Transform channels in the fixed order a key page enumerates. */
 export const KEY_CHANNELS = Object.freeze(["translation", "rotation", "scale", "shear"]);
 
+/** Analyze mode that returns one bounded page of motion findings. */
+export const ANALYZE_ISSUES_MODE = "issues";
+
+/** Default and maximum number of findings in one issues page. */
+export const DEFAULT_ISSUES_LIMIT = 16;
+export const MAX_ISSUES_LIMIT = 64;
+
+/**
+ * Every opt-in threshold member a motion diagnostics request accepts.
+ *
+ * The runtime only raises a finding for a limit the caller supplied, so the
+ * absent members are what makes a zero issue count ambiguous. The issues page
+ * reports both sets instead of presenting an empty list as a clean verdict.
+ */
+export const MOTION_THRESHOLD_FIELDS = Object.freeze([
+  "joint_break_units",
+  "loop_gap_units",
+  "loop_velocity_units_per_s",
+  "speed_units_per_s",
+  "rotation_rad_per_s",
+  "jerk_units_per_s3",
+  "ground_y_units",
+  "ground_nodes",
+]);
+
+/** Unit each runtime finding kind is measured in. */
+const ISSUE_UNITS = Object.freeze({
+  foot_slide: "rig_units",
+  joint_break: "rig_units",
+  segment_stretch: "fraction",
+  loop_gap: "rig_units",
+  loop_velocity: "rig_units_per_s",
+  speed_spike: "rig_units_per_s",
+  rotation_spike: "rad_per_s",
+  ground_penetration: "rig_units",
+  jerk_spike: "rig_units_per_s3",
+});
+
+/**
+ * Summary metrics a correction delta compares before and after.
+ *
+ * Every row names an existing `animator_analyze` summary value and reports it
+ * verbatim; a delta is the plain arithmetic difference. No field combines two
+ * measurements into a new score, and a row without both sides stays marked
+ * unavailable instead of being filled with a zero.
+ *
+ * @type {ReadonlyArray<{detail: string, unit: string, read: (summary: object) => number|null}>}
+ */
+export const MOTION_DELTA_METRICS = Object.freeze([
+  {
+    detail: "summary.velocity_peak.units_per_s",
+    unit: "rig_units_per_s",
+    read: (summary) => numberAt(summary, ["velocity_peak", "units_per_s"]),
+  },
+  {
+    detail: "summary.acceleration_peak.units_per_s2",
+    unit: "rig_units_per_s2",
+    read: (summary) => numberAt(summary, ["acceleration_peak", "units_per_s2"]),
+  },
+  {
+    detail: "summary.jerk_peak.units_per_s3",
+    unit: "rig_units_per_s3",
+    read: (summary) => numberAt(summary, ["jerk_peak", "units_per_s3"]),
+  },
+  {
+    detail: "summary.path_turn_peak.max_turn_rad",
+    unit: "rad",
+    read: (summary) => numberAt(summary, ["path_turn_peak", "max_turn_rad"]),
+  },
+  {
+    detail: "summary.max_loop_gap.world_translation_units",
+    unit: "rig_units",
+    read: (summary) => numberAt(summary, ["max_loop_gap", "world_translation_units"]),
+  },
+  {
+    detail: "summary.max_contact_slide.max_slide_units",
+    unit: "rig_units",
+    read: (summary) => numberAt(summary, ["max_contact_slide", "max_slide_units"]),
+  },
+  {
+    detail: "summary.max_joint_deviation.max_deviation_rad",
+    unit: "rad",
+    read: (summary) => numberAt(summary, ["max_joint_deviation", "max_deviation_rad"]),
+  },
+  {
+    detail: "summary.issue_count",
+    unit: "count",
+    read: (summary) => numberAt(summary, ["issue_count"]),
+  },
+  {
+    detail: "summary.issue_error_count",
+    unit: "count",
+    read: (summary) => numberAt(summary, ["issue_error_count"]),
+  },
+  {
+    detail: "summary.issue_warning_count",
+    unit: "count",
+    read: (summary) => numberAt(summary, ["issue_warning_count"]),
+  },
+]);
+
+/**
+ * Command types that rewrite one clip's sampled motion.
+ *
+ * A batch may nest `batch` entries, so the scan below recurses. Only commands
+ * that name a clip take part: a whole-document replacement is not a motion
+ * correction and gets no diagnostics delta.
+ */
+export const CORRECTION_COMMAND_TYPES = Object.freeze([
+  "filter_clip_motion",
+  "simplify_clip_motion",
+  "repair_clip_loop_seam",
+  "correct_contact_drift",
+  "bake_procedural_motion",
+  "bake_motion_variant",
+]);
+
+/** Read one finite number at a nested summary path, or `null`. */
+function numberAt(value, path) {
+  let cursor = value;
+  for (const key of path) {
+    if (!isPlainObject(cursor)) return null;
+    cursor = cursor[key];
+  }
+  return typeof cursor === "number" && Number.isFinite(cursor) ? cursor : null;
+}
+
+
 const KEY_CURSOR_VERSION = 1;
 
 /**
@@ -621,6 +749,147 @@ export function clipKeyPage(document, request) {
     keys: page,
   };
 }
+
+/** The threshold members a request actually supplied, in registry order. */
+function providedThresholds(request) {
+  const thresholds = isPlainObject(request) ? request.thresholds : null;
+  if (!isPlainObject(thresholds)) return [];
+  return MOTION_THRESHOLD_FIELDS.filter((name) => {
+    const value = thresholds[name];
+    if (value === undefined || value === null) return false;
+    return !Array.isArray(value) || value.length > 0;
+  });
+}
+
+/**
+ * One bounded page of the motion findings an existing full report holds.
+ *
+ * The runtime sorts findings once in a fixed kind, time and node order and caps
+ * the list at 64; this page takes a prefix of that order and never re-ranks it,
+ * so a `detail` reference names the same finding in every page size. A request
+ * without thresholds is reported as unavailable instead of as a clean zero,
+ * because the runtime raises no finding for a limit the caller never set.
+ *
+ * @param {object} report A `MotionDiagnosticsReport` from `animator_analyze`.
+ * @param {{limit?: number, thresholds?: object}} [request] Page request.
+ * @returns {object} Threshold coverage, finding counts and the bounded page.
+ */
+export function motionIssuePage(report, request = {}) {
+  if (!isPlainObject(report)) {
+    throw new ScopeError("invalid_document", "no diagnostics report is available", {});
+  }
+  const limit = requireInteger(
+    request.limit === undefined ? DEFAULT_ISSUES_LIMIT : request.limit,
+    "limit",
+    1,
+    MAX_ISSUES_LIMIT,
+  );
+  const all = Array.isArray(report.issues) ? report.issues.filter(isPlainObject) : [];
+  const provided = providedThresholds(request);
+  const missing = MOTION_THRESHOLD_FIELDS.filter((name) => !provided.includes(name));
+  const errorCount = all.filter((issue) => issue.severity === "error").length;
+  const page = all.slice(0, limit).map((issue, index) => {
+    const kind = typeof issue.kind === "string" ? issue.kind : "unknown";
+    return {
+      detail: `report.issues[${index}]`,
+      kind,
+      severity: issue.severity,
+      node: issue.node,
+      time_s: issue.time_s,
+      value: issue.value,
+      threshold: issue.threshold,
+      unit: ISSUE_UNITS[kind] ?? "unknown",
+    };
+  });
+  const truncated = page.length < all.length || report.truncated === true;
+  return {
+    thresholds: { provided, missing },
+    issue_metrics: {
+      available: provided.length > 0,
+      reason:
+        provided.length > 0
+          ? null
+          : "no thresholds were provided, so the runtime reports no findings",
+    },
+    issue_count: all.length,
+    issue_error_count: errorCount,
+    issue_warning_count: all.length - errorCount,
+    issues_truncated: report.truncated === true,
+    limit,
+    returned: page.length,
+    truncated,
+    detail_base: "report.issues",
+    issues: page,
+  };
+}
+
+/**
+ * Clip-scoped motion corrections named by one `animator_apply` argument object.
+ *
+ * Nested `batch` entries are scanned as one batch and only the first mention of
+ * a clip is kept, so a batch that filters and simplifies the same clip gets one
+ * before/after comparison instead of one per command.
+ *
+ * @param {object} args An `animator_apply` argument object.
+ * @returns {Array<{clip: string, skin: string|null}>} Correction targets.
+ */
+export function clipMotionCorrections(args) {
+  const found = [];
+  const seen = new Set();
+  const visit = (command) => {
+    if (!isPlainObject(command)) return;
+    if (command.type === "batch") {
+      for (const nested of Array.isArray(command.commands) ? command.commands : []) visit(nested);
+      return;
+    }
+    if (!CORRECTION_COMMAND_TYPES.includes(command.type) || !isId(command.clip)) return;
+    if (seen.has(command.clip)) return;
+    seen.add(command.clip);
+    found.push({ clip: command.clip, skin: isId(command.skin) ? command.skin : null });
+  };
+  if (isPlainObject(args)) {
+    visit(args.command);
+    for (const command of Array.isArray(args.commands) ? args.commands : []) visit(command);
+  }
+  return found;
+}
+
+/**
+ * Compare two existing diagnostics summaries metric by metric.
+ *
+ * Each row keeps both measured values and their plain difference. When either
+ * side is absent the row is marked unavailable with a reason; counting rows are
+ * additionally marked unavailable without thresholds, because the runtime only
+ * raises a finding for a configured limit.
+ *
+ * @param {object} before Summary before the correction.
+ * @param {object} after Summary after the correction.
+ * @param {{thresholdsProvided?: boolean}} [options] Comparison context.
+ * @returns {object[]} One delta row per existing summary metric.
+ */
+export function motionDeltaMetrics(before, after, options = {}) {
+  const thresholdsProvided = options.thresholdsProvided === true;
+  return MOTION_DELTA_METRICS.map(({ detail, unit, read }) => {
+    const beforeValue = isPlainObject(before) ? read(before) : null;
+    const afterValue = isPlainObject(after) ? read(after) : null;
+    const row = { detail, unit, before: beforeValue, after: afterValue, delta: null };
+    if (beforeValue === null || afterValue === null) {
+      row.available = false;
+      row.reason = "the summary does not measure this metric for the request";
+      return row;
+    }
+    row.delta = afterValue - beforeValue;
+    if (!thresholdsProvided && detail.startsWith("summary.issue_")) {
+      row.available = false;
+      row.reason =
+        "no thresholds were provided, so finding counts only reflect configured limits";
+      return row;
+    }
+    row.available = true;
+    return row;
+  });
+}
+
 
 /** Assert that one selected-edit command stays inside the authorized layer. */
 export function assertCommandInScope(command, scope, document) {
@@ -1085,6 +1354,220 @@ export function composeScope(owner, { mode = "standalone", env = {} } = {}) {
     return succeed({ revision: read.revision, clip, ...page });
   }
 
+  /** Parse the opt-in `motion_delta` request on one apply. */
+  function parseMotionDelta(value) {
+    if (!isPlainObject(value)) {
+      throw new ScopeError("invalid_argument", "motion_delta must be an object", {
+        path: "motion_delta",
+      });
+    }
+    const allowed = [
+      "sample_count",
+      "skin",
+      "pose",
+      "thresholds",
+      "contact_windows",
+      "joint_limits",
+    ];
+    for (const key of Object.keys(value)) {
+      if (!allowed.includes(key)) {
+        throw new ScopeError("invalid_argument", `unknown motion_delta argument ${key}`, {
+          path: `motion_delta.${key}`,
+        });
+      }
+    }
+    const request = {
+      sample_count: requireInteger(value.sample_count, "motion_delta.sample_count", 3, 4096),
+      skin:
+        value.skin === undefined || value.skin === null
+          ? null
+          : requireId(value.skin, "motion_delta.skin"),
+      pose:
+        value.pose === undefined || value.pose === null
+          ? null
+          : requireId(value.pose, "motion_delta.pose"),
+    };
+    for (const name of ["thresholds", "contact_windows", "joint_limits"]) {
+      if (value[name] === undefined || value[name] === null) continue;
+      const wrong = name === "thresholds" ? !isPlainObject(value[name]) : !Array.isArray(value[name]);
+      if (wrong) {
+        throw new ScopeError("invalid_argument", `motion_delta.${name} has the wrong shape`, {
+          path: `motion_delta.${name}`,
+        });
+      }
+      request[name] = value[name];
+    }
+    return request;
+  }
+
+  /** One compact summary read used on either side of a correction. */
+  async function summaryCall(clip, skin, request) {
+    const args = { clip, skin, sample_count: request.sample_count, mode: "summary" };
+    if (request.pose !== null) args.pose = request.pose;
+    if (request.thresholds !== undefined) args.thresholds = request.thresholds;
+    if (request.contact_windows !== undefined) args.contact_windows = request.contact_windows;
+    if (request.joint_limits !== undefined) args.joint_limits = request.joint_limits;
+    const result = await inner.call("animator_analyze", args);
+    const envelope = envelopeOf(result);
+    if (
+      result?.isError === true ||
+      envelope === null ||
+      envelope.ok !== true ||
+      !isPlainObject(envelope.summary)
+    ) {
+      return { failure: result };
+    }
+    return { revision: envelope.revision, summary: envelope.summary };
+  }
+
+  /**
+   * One bounded issues page over the existing full diagnostics report.
+   *
+   * The full report is requested because it is the only envelope that carries
+   * the findings; only a prefix is returned and the rest stays reachable through
+   * the reported `detail` indices.
+   */
+  async function issuesCall(args) {
+    let limit;
+    try {
+      limit =
+        args.limit === undefined
+          ? DEFAULT_ISSUES_LIMIT
+          : requireInteger(args.limit, "limit", 1, MAX_ISSUES_LIMIT);
+    } catch (error) {
+      if (error instanceof ScopeError) return failScope(error, null);
+      throw error;
+    }
+    if (args.target === "mesh") {
+      return failScope(
+        new ScopeError(
+          "invalid_argument",
+          "mode issues applies only to target \"motion\"",
+          { path: "target" },
+        ),
+        null,
+      );
+    }
+    const forwarded = { ...args, mode: "full" };
+    delete forwarded.limit;
+    const result = await inner.call("animator_analyze", forwarded);
+    const envelope = envelopeOf(result);
+    if (result?.isError === true || envelope === null || envelope.ok !== true) return result;
+    let page;
+    try {
+      page = motionIssuePage(envelope.report, { limit, thresholds: args.thresholds });
+    } catch (error) {
+      if (error instanceof ScopeError) return failScope(error, envelope.revision);
+      throw error;
+    }
+    return succeed({
+      revision: envelope.revision,
+      clip: typeof args.clip === "string" ? args.clip : (envelope.report?.clip ?? null),
+      skin: args.skin ?? null,
+      pose: args.pose ?? null,
+      sample_count: args.sample_count ?? null,
+      ...page,
+    });
+  }
+
+  /**
+   * Apply one correction batch with an opt-in before/after diagnostics delta.
+   *
+   * Both sides are existing `animator_analyze` summary reads taken around the
+   * same store, so the delta is a comparison of measured values rather than a
+   * new verdict. A metric without a measured side, or a finding count without
+   * caller-supplied thresholds, is reported as unavailable with its reason.
+   */
+  async function applyWithDelta(args) {
+    let request;
+    try {
+      request = parseMotionDelta(args.motion_delta);
+    } catch (error) {
+      if (error instanceof ScopeError) return failScope(error, null);
+      throw error;
+    }
+    if (args.preview === true || args.variants !== undefined) {
+      return failScope(
+        new ScopeError(
+          "invalid_argument",
+          "motion_delta applies only to a committed apply",
+          { path: "motion_delta" },
+        ),
+        null,
+      );
+    }
+    const corrections = clipMotionCorrections(args);
+    if (corrections.length === 0) {
+      return failScope(
+        new ScopeError(
+          "invalid_argument",
+          "motion_delta applies only to a batch that corrects one clip's motion",
+          { path: "motion_delta" },
+        ),
+        null,
+      );
+    }
+    const read = await snapshot();
+    if (read.failure !== undefined) return read.failure;
+    const clips = new Set(entriesOf(read.document, "clips").map((entry) => entry.id));
+    const targets = corrections.filter((entry) => clips.has(entry.clip));
+    const forwarded = { ...args };
+    delete forwarded.motion_delta;
+    if (targets.length === 0) return inner.call("animator_apply", forwarded);
+    const skins = entriesOf(read.document, "skins").map((entry) => entry.id).filter(isId);
+    const commandSkin = targets.find((entry) => entry.skin !== null)?.skin ?? null;
+    const skin = request.skin ?? commandSkin ?? (skins.length === 1 ? skins[0] : null);
+    if (skin === null) {
+      return failScope(
+        new ScopeError(
+          "invalid_argument",
+          "motion_delta needs skin; this document holds more than one skin",
+          { path: "motion_delta.skin" },
+        ),
+        null,
+      );
+    }
+    const provided = providedThresholds({ thresholds: request.thresholds });
+    const missing = MOTION_THRESHOLD_FIELDS.filter((name) => !provided.includes(name));
+    const before = new Map();
+    for (const target of targets) {
+      const measured = await summaryCall(target.clip, skin, request);
+      if (measured.failure !== undefined) return measured.failure;
+      before.set(target.clip, measured);
+    }
+    const result = await inner.call("animator_apply", forwarded);
+    const envelope = envelopeOf(result);
+    if (result?.isError === true || envelope === null || envelope.ok !== true) return result;
+    const deltas = [];
+    for (const target of targets) {
+      const start = before.get(target.clip);
+      const measured = await summaryCall(target.clip, skin, request);
+      const entry = {
+        clip: target.clip,
+        skin,
+        pose: request.pose,
+        sample_count: request.sample_count,
+        before_revision: start.revision,
+        after_revision: measured.failure === undefined ? measured.revision : null,
+        thresholds: { provided, missing },
+        issue_metrics_available: provided.length > 0,
+        issues_truncated: measured.failure === undefined && measured.summary.issues_truncated === true,
+        metrics: motionDeltaMetrics(start.summary, measured.summary, {
+          thresholdsProvided: provided.length > 0,
+        }),
+      };
+      if (measured.failure !== undefined) {
+        entry.error = {
+          code: "motion_error",
+          message: "the post-correction diagnostics did not complete",
+        };
+      }
+      deltas.push(entry);
+    }
+    return textResult(JSON.stringify({ ...envelope, motion_delta: deltas }), false);
+  }
+
+
   async function scopedApply(args) {
     let scoped;
     try {
@@ -1139,6 +1622,9 @@ export function composeScope(owner, { mode = "standalone", env = {} } = {}) {
         }
         if (refused !== null) return failScope(refused, null);
       }
+      if (name === "animator_analyze" && isPlainObject(args) && args.mode === ANALYZE_ISSUES_MODE) {
+        return issuesCall(args);
+      }
       if (name === "animator_inspect" && isPlainObject(args) && args.mode === INSPECT_NOTES_MODE) {
         return notesCall(args);
       }
@@ -1148,6 +1634,14 @@ export function composeScope(owner, { mode = "standalone", env = {} } = {}) {
       if (name === "animator_apply") {
         const refused = await scopedApply(args);
         if (refused !== null) return refused;
+      }
+      if (
+        name === "animator_apply" &&
+        isPlainObject(args) &&
+        args.motion_delta !== undefined &&
+        args.motion_delta !== null
+      ) {
+        return applyWithDelta(args);
       }
       return inner.call(name, args);
     },

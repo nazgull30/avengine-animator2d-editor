@@ -3365,6 +3365,20 @@
           },
           "type": "array"
         },
+        "motion_delta": {
+          "description": "Compare existing motion diagnostics before and after a committed clip correction. Optional members follow animator_analyze.",
+          "properties": {
+            "sample_count": {
+              "maximum": 4096,
+              "minimum": 3,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "sample_count"
+          ],
+          "type": "object"
+        },
         "preview": {
           "description": "Return a bounded diff and write nothing.",
           "type": "boolean"
@@ -3503,7 +3517,7 @@
   },
   {
     "name": "animator_analyze",
-    "description": "Read-only motion or mesh triangle diagnostics; mode=\"full\" adds issues.",
+    "description": "Read-only motion or mesh triangle diagnostics; mode=\"full\" or \"issues\" lists findings.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -3526,11 +3540,17 @@
           },
           "type": "array"
         },
+        "limit": {
+          "maximum": 64,
+          "minimum": 1,
+          "type": "integer"
+        },
         "mode": {
           "default": "summary",
           "enum": [
             "summary",
-            "full"
+            "full",
+            "issues"
           ],
           "type": "string"
         },

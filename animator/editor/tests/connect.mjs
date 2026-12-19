@@ -331,6 +331,24 @@ try {
     return png;
   }
   const single = { times_s: [0] };
+  // The bounded clip-key page runs through the real bridge scope layer, which
+  // slices the editor snapshot server-side and leaves the view untouched.
+  const keysPage = await tool("inspect", { mode: "clip_keys", clip: "wave", limit: 4 });
+  assert.equal(keysPage.ok, true);
+  assert.equal(keysPage.revision, 0);
+  assert.equal(keysPage.clip, "wave");
+  assert.ok(keysPage.total > 0);
+  assert.equal(keysPage.returned, Math.min(keysPage.total, 4));
+  assert.equal(keysPage.truncated, keysPage.returned < keysPage.total);
+  assert.equal(keysPage.channels.length, 4);
+  for (const entry of keysPage.keys) {
+    assert.equal(typeof entry.node, "string");
+    assert.equal(typeof entry.time_s, "number");
+    assert.equal(typeof entry.locked, "boolean");
+  }
+  console.log(
+    `clip_keys r0 page ${keysPage.returned}/${keysPage.total}, ${keysPage.channels.length} channels`
+  );
   await assertFirstPaintFinal("wave");
   const wave = await previewPng("wave", 0, single);
   assert.notDeepEqual(

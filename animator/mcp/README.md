@@ -226,6 +226,22 @@ Stable error codes match the document store: `stale_revision`,
   same switch compares two proposals instead of one; see
   [Comparing two proposals](#comparing-two-proposals). A correction batch
   returns `metrics` with one measured entry per correction in execution order.
+  An optional `motion_delta: { sample_count, skin?, pose?, thresholds?,
+  contact_windows?, joint_limits? }` compares existing `animator_analyze`
+  summaries taken before and after the commit: it reports one entry per
+  corrected clip with `before_revision`, `after_revision`, threshold coverage,
+  `issue_metrics_available`, `issues_truncated` and a `metrics` row per existing
+  summary value (`detail`, `unit`, `before`, `after`, `delta`). A row without
+  both measured sides, and a finding count without caller-supplied thresholds,
+  carries `available: false` and its `reason` instead of a zero, and no row
+  combines several measurements into a new score. The switch needs a committed
+  apply with at least one clip correction (`filter_clip_motion`,
+  `simplify_clip_motion`, `repair_clip_loop_seam`, `correct_contact_drift`,
+  `bake_procedural_motion` or `bake_motion_variant`) and is refused before any
+  write for a preview, a variant comparison or a batch without one. Measured on
+  the flawed motion-quality fixture, one `correct_contact_drift` apply with a
+  delta was 2071 B against 87 B without it, and each internal summary read was
+  938 B.
 - `animator_undo { base_revision }` / `animator_redo { base_revision }` —
   bounded history operations that increment the revision monotonically. The
   store keeps the last 64 undo states, so a long editing run can age out the
@@ -308,6 +324,20 @@ Stable error codes match the document store: `stale_revision`,
   `issues_truncated`; the full report adds per-node peaks/bounds/jerk values
   and `path_turn`, loop gaps, contact sliding and joint-angle diagnostics, and
   the bounded `issues` list with its `truncated` flag.
+  `mode: "issues"` returns one bounded page of the same findings instead of the
+  whole report: `{ ok, revision, clip, skin, pose, sample_count, thresholds:
+  { provided, missing }, issue_metrics: { available, reason }, issue_count,
+  issue_error_count, issue_warning_count, issues_truncated, limit, returned,
+  truncated, detail_base, issues }`. The page is a prefix of the runtime's fixed
+  kind/time/node order and is never re-ranked, `limit` is 1 to 64 (default 16),
+  and each entry names a stable `detail` index (`report.issues[N]`) plus `kind`,
+  `severity`, `node`, `time_s`, `value`, `threshold` and `unit`.
+  `thresholds.provided` and `thresholds.missing` state the coverage, and a
+  request without thresholds reports `issue_metrics.available: false` with its
+  reason rather than an empty list as a clean verdict. `truncated` is true when
+  the page cut the report or the runtime cap did, and `issues_truncated` carries
+  the runtime cap alone. On the flawed fixture the full report was 3547 B and
+  the two-finding page 813 B (all three findings 980 B).
 
   `jerk_peak` carries `node`, `units_per_s3` in rig units per second cubed and
   `time_s`; the reported time is a grid sample and is only accurate to one

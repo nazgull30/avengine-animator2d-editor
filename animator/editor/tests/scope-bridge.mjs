@@ -19,7 +19,7 @@
 //   3. direct commands, replacement, mixed batches, undo, redo, checkpoint
 //      restore, patch and even `animator_view` are refused as unprovable and
 //      leave the document, revision and undo history untouched;
-//   4. clip notes stay readable and cursor-bounded, and
+//   4. clip notes and one clip's transform keys stay readable and bounded, and
 //   5. one typed selected edit inside the clip mask commits exactly one undo
 //      step that the editor's own Undo button reverts.
 
@@ -193,6 +193,20 @@ try {
     "invalid_cursor",
   );
   pass("bounded clip notes read at the selected clip under strict scope");
+  // The bounded transform-key page crosses the same gate without the document
+  // body, and its cursor is bound to this clip's key order.
+  const keys = await call("animator_inspect", { mode: "clip_keys", clip: CLIP, limit: 2 });
+  assert.equal(keys.clip, CLIP);
+  assert.ok(keys.total > 0);
+  assert.equal(keys.returned, Math.min(keys.total, 2));
+  assert.equal(keys.truncated, keys.returned < keys.total);
+  assert.equal(keys.channels.length, 4);
+  for (const entry of keys.keys) {
+    assert.equal(typeof entry.node, "string");
+    assert.equal(typeof entry.time_s, "number");
+    assert.equal(typeof entry.locked, "boolean");
+  }
+  pass("bounded clip-key page read at the selected clip under strict scope");
 
   // The clip mask still narrows the authorized nodes of the selected layer.
   await refuse("animator_apply", { base_revision: base, command: scopedEdit(CLIP, UNMASKED_NODE) }, "out_of_scope");

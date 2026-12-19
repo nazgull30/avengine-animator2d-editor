@@ -288,8 +288,29 @@ measurements themselves are unchanged and stand as recorded.
   every advertised field belongs to exactly one closed mode set, and the
   suite asserts both that each advertised field is accepted by its mode and
   that a foreign field is refused.
+- Next-task item 7, "Add before/after motion metrics to the correction
+  envelopes", is closed by `animator_apply { ..., motion_delta: {
+  sample_count, skin?, pose?, thresholds?, contact_windows?, joint_limits? }
+  }`: the reply carries `before_revision`, `after_revision`, threshold
+  coverage, `issue_metrics_available`, `issues_truncated` and one `{ detail,
+  unit, before, after, delta }` row per existing `animator_analyze` summary
+  metric. A row without both measured sides, and a finding count without
+  caller-supplied thresholds, reports `available: false` with its reason
+  instead of a zero, and no row invents a composite score. The same baseline's
+  gap 10 ("Motion quality has no feedback channel") also gains an on-demand
+  read: `animator_analyze { mode: "issues", limit? }` returns a bounded prefix
+  of the same bounded `issues` list in the runtime's fixed order, with a
+  stable `report.issues[N]` detail per entry, `provided`/`missing` threshold
+  coverage and `truncated`/`issues_truncated` flags, so an empty list without
+  thresholds is never presented as a clean verdict. On the flawed
+  motion-quality fixture the full report was 3547 B and the two-finding page
+  813 B (all three 980 B); one `correct_contact_drift` apply with a delta was
+  2071 B against 87 B without it, and the bounded page plus the delta's closed
+  shape added 355 B to each advertised `tools/list` projection (legacy 40895 to
+  41250 B, bridge 65257 to 65612 B), which raised both ceilings by 1 KiB.
 
-The remaining follow-ups and every measured cost still apply.
+The remaining follow-ups and every measured cost still apply, except that the
+second analyze round trip above can now be folded into the correction apply.
 
 ## Verification
 
