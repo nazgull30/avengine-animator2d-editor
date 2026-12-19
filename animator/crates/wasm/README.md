@@ -145,6 +145,7 @@ Every call below returns a JSON string; `JSON.parse` it. On success:
 | `rotation_limits_json(request)` | `{ ok: true, revision, node, clip?, time_s?, rotation_rad?, limits }` for one node's authored `rotation_limit` entries; read-only, `invalid_argument` when only one of `clip`/`time_s` is supplied |
 | `symmetry_json(request)` | `{ ok: true, revision, pairs, total_pairs, truncated, target?, resolution? }` for explicit symmetric pairs and optional deterministic counterpart resolution; read-only |
 | `rig_summary_json(request)` | `{ ok: true, revision, roles, total_roles, symmetric_pairs, total_symmetric_pairs, chains, total_chains, secondary_chains, total_secondary_chains, contact_chains, total_contact_chains, role_hints, total_role_hints, ambiguous_role_hints, total_ambiguous_role_hints, unknown, total_unknown, truncated }` for the bounded deterministic rig summary; read-only |
+| `rig_landmark_proposals_json(request)` | `{ ok: true, revision, proposals, total_proposals, ambiguous, total_ambiguous, missing, total_missing, rejected_hints, total_rejected_hints, truncated }` for one deterministic, opt-in layer-to-landmark proposal per assembled slot; read-only |
 | `contact_windows_json(request)` | `{ ok: true, revision, clip, duration_s, sample_count, max_slide_units, windows, total_windows, unsupported, total_unsupported, truncated }` for bounded explicit `foot_lock` and inferred stationary contact-point windows in clip seconds; read-only, `unknown_id` for an unknown clip and `invalid_argument` for out-of-range `sample_count`, `max_slide_units` or `limit` |
 | `contact_points_json(request)` | `{ ok: true, revision, clip?, time_s?, points }` resolving every authored contact and support point to document-space `world` positions; read-only, `invalid_argument` when only one of `clip`/`time_s` is supplied |
 | `balance_json(request)` | `{ ok: true, revision, clip?, pose?, skin, time_s, report }` evaluating the shared runtime balance report on that sampled pose; read-only, `balance_error` carries the runtime error `kind` and message |
@@ -215,6 +216,29 @@ Every call below returns a JSON string; `JSON.parse` it. On success:
   A hint never replaces an authored annotation role, and an ambiguous node is
   reported instead of being resolved by table order. It never mutates the
   document, revision or history.
+- `rig_landmark_proposals_json` takes closed `{ hints?, max_distance?,
+  tie_epsilon?, limit? }` and proposes one landmark per document slot in
+  document order, so a layered assembly and a hand-built project answer
+  identically. A layer is the slot id, its name is the slot name or its default
+  attachment's name, and its `placement` is the reference-pose anchor of that
+  attachment's pivot (`W_rest(slot.bone) * pivot.offset`); landmarks are the
+  skeleton nodes as the authored rest pose places them, with their id, name,
+  parent and reference world position. `max_distance` defaults to `0.0`, which
+  keeps the geometry tier disabled until the caller opts in, and `tie_epsilon`
+  decides geometry ties. `hints` are explicit `{ layer, landmark }`
+  assignments, the persisted form is a slot annotation role
+  `landmark:<node id>`, and a request hint wins over an annotation. Every
+  proposal carries its `role` evidence from the shared vocabulary, its
+  `landmark` or its equal-strength `candidates`, the deciding `basis` and fixed
+  `confidence`, the `hint_source`, and `layer_locked` / `landmark_locked`.
+  Ties are reported in `ambiguous`, unassigned layers in `missing` with reason
+  `no-placement`, `geometry-disabled` or `no-landmark`, and hints that name an
+  unknown layer or landmark, repeat a layer or touch a locked attachment or a
+  locked bone are reported in `rejected_hints` with reason `unknown-layer`,
+  `unknown-landmark`, `duplicate-layer` or `locked`. A fresh assembled project
+  with one root bone therefore reports missing layers instead of inventing a
+  rig. Each list keeps its complete total under one shared `truncated` flag, and
+  the call never mutates the document, revision or history.
 - `contact_windows_json` takes `{ clip, sample_count?, max_slide_units?,
   limit? }` and reports bounded temporal contact windows in clip seconds.
   `explicit` windows mirror authored `foot_lock` intervals inside the clip and
