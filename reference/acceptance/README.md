@@ -236,3 +236,172 @@ the two packages.
   78 619-byte schema moved.
 - **Final rerun.** These numbers are the hand-off baseline. The run should be
   repeated from a clean checkout before the acceptance is considered closed.
+
+## Three-archetype authoring
+
+The pair above answers one humanoid brief. A second, independent pair answers
+the same operations on three shapes, so nothing human-specific is assumed:
+
+| Check | Runs on | Answers |
+| --- | --- | --- |
+| [MCP rigs](../../animator/mcp/tests/acceptance-rigs.mjs) | fresh standalone stdio server processes over the committed `crates/wasm/pkg` module | does a biped, a nonhuman quadruped and a mechanical arm open with the authored hierarchy and rest pose, accept a real key and joint, refuse a locked bone and attachment, undo and redo as one step, save, reopen in a cold process and export RON and JSON? |
+| [Browser rigs](../../animator/editor/tests/acceptance-rig-ui.mjs) | the built editor bundle in Chromium and WebKit, opened from the folder picker | does a person see the same hierarchy and lock set, a different rest and authored pose, move and undo a real key, export and reopen the package, and do the packed sheet region and the individual image draw the same pixels? |
+
+Both halves read fixtures from
+[`fixtures/authoring.py`](fixtures/authoring.py), which authors the three rigs
+from plain numbers with its own affine math and writes them twice: once with
+individual 8x8 PNG attachments and once with the same pixels as regions of one
+packed 24x8 page. The MCP half writes `runs/acceptance/rigs/mcp.json` with the
+readings it verified; the browser half reads that file and fails if the
+hierarchy, the bone lock, the attachment lock or the clip set disagree with
+what the page shows.
+
+### Run the three-archetype pair
+
+```sh
+node --test animator/mcp/tests/acceptance-rigs.mjs
+node animator/mcp/tests/acceptance-tokens.mjs --commit reference/acceptance/token-proxy.json
+node reference/acceptance/compact-probe.mjs --commit reference/acceptance/compact-probe.json
+
+cd animator/editor
+NODE_PATH="<playwright-modules>" PLAYWRIGHT_BROWSERS_PATH="<browsers>" \
+  CHROMIUM_PATH="<chromium>" node tests/acceptance-rig-ui.mjs
+```
+
+The token step reads the JSONL transcript the MCP run writes beside its receipt
+and counts it with `tiktoken`'s `o200k_base` encoding. It reuses a Python that
+already imports `tiktoken` through `AVENGINE_TIKTOKEN_PYTHON`; otherwise it
+creates a throwaway virtual environment under the OS temp folder, caches the
+encoding there and removes it when the count finishes. Only the vocabulary file
+is downloaded and no measured payload leaves the machine.
+The compact step replays the same transcript with bounded arguments and writes
+the committed [`compact-probe.json`](compact-probe.json); its readings and what
+they stop covering are in [Compact reading](#compact-reading) below.
+
+The browser halves need the built bundle with both Rust GPU packages beside the
+page (`webgpu/` and `webgl2/`), exactly as the polish check does. The MCP half
+needs no build when the committed WebAssembly package is present. Each half
+takes an optional directory argument for the fixtures, the evidence folder and
+the bundle.
+
+Nothing in either run is committed evidence: fixtures land under
+`runs/acceptance/fixtures/`, the MCP receipt and saved projects under
+`runs/acceptance/rigs/`, and the browser captures and packages under
+`runs/acceptance/rigs/ui/`.
+
+### Recorded on the run
+
+All three archetypes passed every scene in both halves. The browser run mounted
+the stage on Chromium through WebGPU and on WebKit through the WebGL2 fallback,
+logged no page or console error, requested nothing beyond its own origin and
+opened no socket. Each host moved one rotation key one frame later
+(`Rotation key at 0s` to `Rotation key at 0.041666666666666664s`), undid and
+redid it, and exported packages of the same byte size on both hosts (1965 B
+biped, 1924 B nonhuman, 1804 B mechanical).
+
+The packed-region check compared the stage capture of each project with its
+`-packed` twin at the same clip and frame: the maximum channel delta was 0 and
+no pixel differed on either host, so the packed region and the individual image
+rendered identically rather than approximately.
+
+### Token proxy
+
+Neither half starts a model, judge or paid API, so no billed token count is
+observable and both receipts keep `null` in their billing column. Instead both
+halves count the text they actually serialized with a named tokenizer,
+`tiktoken`'s `o200k_base` encoding, in a temporary environment; the numbers are
+a reproducible proxy for text volume, not provider billing. Calls, wire bytes
+and binary payloads stay in their own columns so nothing is folded together.
+
+Methods: [`animator/mcp/tests/acceptance-tokens.mjs`](../../animator/mcp/tests/acceptance-tokens.mjs)
+reads the exact JSON-RPC lines in the MCP run's `transcript/` and writes
+`tokens.md`, `tokens.json` and the committed
+[`token-proxy.json`](token-proxy.json);
+[`tokenizer.mjs`](tokenizer.mjs) provisions the temporary environment;
+[`acceptance-rig-ui.mjs`](../../animator/editor/tests/acceptance-rig-ui.mjs)
+counts each page's same-origin request lines and the decoded text bodies the
+static server sent it, with wasm, image and font bodies in the binary column.
+
+| Archetype | Calls | Request bytes | Response bytes | Binary bytes | Request tokens | Response tokens | Total tokens |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| biped | 47 | 7 024 | 193 807 | 0 | 2 108 | 65 200 | 67 308 |
+| nonhuman | 47 | 7 012 | 187 061 | 0 | 2 099 | 61 899 | 63 998 |
+| mechanical | 47 | 7 027 | 144 510 | 0 | 2 100 | 47 231 | 49 331 |
+| **total** | **141** | **21 063** | **525 378** | **0** | **6 307** | **174 330** | **180 637** |
+
+| Host | Requests | Text bytes | Binary bytes | Request tokens | Response tokens |
+| --- | --- | --- | --- | --- | --- |
+| chromium | 27 | 1 789 537 | 10 778 702 | 582 | 1 846 713 |
+| webkit | 24 | 1 841 674 | 14 647 842 | 546 | 1 898 646 |
+
+The browser figures are dominated by the bundle the page loads, not by the
+archetype files: the page opens each project from the OS folder picker, so the
+project data never crosses HTTP. They are reported because they are what the
+browser half actually serialized, not because they attribute authoring work.
+
+### Compact reading
+
+The exhaustive reading above is the reference, not the only reading an agent
+needs. [`compact-probe.mjs`](compact-probe.mjs) replays every recorded tool call
+through the real standalone server on private copies of the same fixtures and
+counts three readings over the same 18 scenes with the same `o200k_base`
+method: `full` (the transcript's own arguments), `summary` (`animator_inspect`
+asks for `summary` instead of `snapshot`) and `compact` (the summary reading
+plus `animator_sample` filtered to `nodes: [<moving bone>]` in the author scene
+only). It asserts that the full replay reproduces the committed
+[`token-proxy.json`](token-proxy.json) totals — 141 calls, 6 307 request and
+174 330 response tokens — before it reports the other two, so the denominators
+are verified against a reading the transcript already carries rather than
+trusted from this probe.
+
+| Reading | Calls | Request bytes | Response bytes | Request tokens | Response tokens | Total tokens |
+| --- | --- | --- | --- | --- | --- | --- |
+| full | 141 | 21 063 | 523 908 | 6 307 | 174 330 | 180 637 |
+| summary | 141 | 21 024 | 314 365 | 6 307 | 104 396 | 110 703 |
+| compact | 141 | 21 186 | 285 741 | 6 355 | 93 186 | 99 541 |
+
+The compact response total is 81 144 tokens (46.6 %) below the full total, and
+the total including request text falls by 81 096 tokens (44.9 %), from 180 637
+to 99 541. The two figures differ because the compact request text grows by 48
+tokens — `mode: "summary"` and `nodes: ["<bone>"]` serialize longer arguments
+— so quoting only the response saving would overstate the whole exchange. The
+response bytes are placeholder-stable UTF-8 lengths after the per-session path
+and base64 image data are replaced, which is why they sit slightly under the
+raw wire bytes in the table above. The committed
+[`compact-probe.json`](compact-probe.json) carries the same readings per scene.
+
+**What the compact reading stops verifying.** `summary` returns the revision,
+name, schema version, default skin and counts plus the node, clip, skin and slot
+id lists, but no parent edges, lock sets, slot defaults, clip keys, local or
+world matrices, attachment geometry or textures. In this pair that leaves the
+revision, count and id assertions and drops the hierarchy parents, both lock
+sets, every slot default and every pose, rest-pose and world-matrix assertion.
+A single-node `animator_sample` returns only that node's transforms and parent,
+so it still proves the authored channel and its undo and redo, but not the
+other nodes, the node count the acceptance comparison asserts, whole-rig rest
+pose, sibling motion, cross-bone constraints, contact windows or attachment
+world matrices.
+
+**When each is enough.** Use the full reading when the question touches
+parents, locks, defaults, keys, matrices, pivots, geometry or more than one
+node — pose review, rest-pose comparison, constraint and contact checks and any
+assertion about what a document *contains* beyond counts and ids. `summary` is
+enough to navigate a rig by id, confirm the revision and schema version, count
+clips, skins and slots and decide what to inspect next. A selected-node sample
+is enough to confirm one edited channel at one time, including undo and redo on
+that node. Reviewers should treat the compact figures as the cost of a bounded
+check, not as evidence that the exhaustive assertions still hold.
+
+### Gaps this pair keeps
+
+- **Provider tokens.** Both halves keep billed tokens at `null` because no
+  provider is directly observable. The proxy tables above are a tokenizer
+  reading of the serialized text, labelled as such, and are not a billing
+  comparison.
+- **Rig-only art.** The art is an 8x8 solid tile per slot. It proves region
+  sampling, pivot and draw order, not a textured character.
+- **One machine, one capture per cell.** The pixel comparison is same-host and
+  same-run; it does not compare Chromium against WebKit pixel for pixel, only
+  each host's two attachment paths.
+- **Final rerun.** These numbers belong to the merge that introduced the pair
+  and should be repeated after later merges.

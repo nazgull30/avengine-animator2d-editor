@@ -1,0 +1,374 @@
+{
+  "scope": "three-archetype authoring acceptance over the standalone MCP stdio server: serialized JSON-RPC request and response text",
+  "generated_by": "node animator/mcp/tests/acceptance-tokens.mjs",
+  "encoder": "o200k_base",
+  "tokenizer": "tiktoken 0.14.0",
+  "method": "tiktoken o200k_base over the serialized text with binary payloads and per-session temporary paths replaced by placeholders; a reproducible proxy for text volume, not provider billing",
+  "binary_policy": "base64 image data is replaced with a placeholder before counting and reported as binary bytes",
+  "path_policy": "the per-session temporary project folder is replaced with <project> before counting so repeated runs tokenize identically",
+  "archetypes": {
+    "biped": {
+      "calls": 47,
+      "request_bytes": 7024,
+      "response_bytes": 193807,
+      "binary_bytes": 0,
+      "request_tokens": 2108,
+      "response_tokens": 65200,
+      "scenes": {
+        "biped/open": {
+          "calls": 7,
+          "request_bytes": 959,
+          "response_bytes": 37248,
+          "binary_bytes": 0,
+          "request_tokens": 292,
+          "response_tokens": 13801,
+          "tools": [
+            "animator_project",
+            "animator_inspect",
+            "animator_sample",
+            "animator_sample",
+            "animator_sample",
+            "animator_sample",
+            "animator_sample"
+          ]
+        },
+        "biped/author": {
+          "calls": 14,
+          "request_bytes": 2074,
+          "response_bytes": 47370,
+          "binary_bytes": 0,
+          "request_tokens": 638,
+          "response_tokens": 16582,
+          "tools": [
+            "animator_project",
+            "animator_inspect",
+            "animator_apply",
+            "animator_sample",
+            "animator_undo",
+            "animator_sample",
+            "animator_redo",
+            "animator_sample",
+            "animator_apply",
+            "animator_inspect",
+            "animator_undo",
+            "animator_inspect",
+            "animator_redo",
+            "animator_inspect"
+          ]
+        },
+        "biped/lock": {
+          "calls": 9,
+          "request_bytes": 1502,
+          "response_bytes": 21380,
+          "binary_bytes": 0,
+          "request_tokens": 445,
+          "response_tokens": 7030,
+          "tools": [
+            "animator_project",
+            "animator_inspect",
+            "animator_apply",
+            "animator_apply",
+            "animator_apply",
+            "animator_inspect",
+            "animator_undo",
+            "animator_inspect",
+            "animator_apply"
+          ]
+        },
+        "biped/save": {
+          "calls": 5,
+          "request_bytes": 917,
+          "response_bytes": 7999,
+          "binary_bytes": 0,
+          "request_tokens": 276,
+          "response_tokens": 2594,
+          "tools": [
+            "animator_project",
+            "animator_inspect",
+            "animator_apply",
+            "animator_apply",
+            "animator_project"
+          ]
+        },
+        "biped/reopen": {
+          "calls": 6,
+          "request_bytes": 762,
+          "response_bytes": 59109,
+          "binary_bytes": 0,
+          "request_tokens": 227,
+          "response_tokens": 18337,
+          "tools": [
+            "animator_project",
+            "animator_inspect",
+            "animator_sample",
+            "animator_sample",
+            "animator_export",
+            "animator_export"
+          ]
+        },
+        "biped/packed": {
+          "calls": 6,
+          "request_bytes": 810,
+          "response_bytes": 20701,
+          "binary_bytes": 0,
+          "request_tokens": 230,
+          "response_tokens": 6856,
+          "tools": [
+            "animator_project",
+            "animator_inspect",
+            "animator_apply",
+            "animator_inspect",
+            "animator_undo",
+            "animator_inspect"
+          ]
+        }
+      },
+      "total_tokens": 67308
+    },
+    "mechanical": {
+      "calls": 47,
+      "request_bytes": 7027,
+      "response_bytes": 144510,
+      "binary_bytes": 0,
+      "request_tokens": 2100,
+      "response_tokens": 47231,
+      "scenes": {
+        "mechanical/open": {
+          "calls": 7,
+          "request_bytes": 959,
+          "response_bytes": 28089,
+          "binary_bytes": 0,
+          "request_tokens": 292,
+          "response_tokens": 10073,
+          "tools": [
+            "animator_project",
+            "animator_inspect",
+            "animator_sample",
+            "animator_sample",
+            "animator_sample",
+            "animator_sample",
+            "animator_sample"
+          ]
+        },
+        "mechanical/author": {
+          "calls": 14,
+          "request_bytes": 2076,
+          "response_bytes": 34844,
+          "binary_bytes": 0,
+          "request_tokens": 636,
+          "response_tokens": 11836,
+          "tools": [
+            "animator_project",
+            "animator_inspect",
+            "animator_apply",
+            "animator_sample",
+            "animator_undo",
+            "animator_sample",
+            "animator_redo",
+            "animator_sample",
+            "animator_apply",
+            "animator_inspect",
+            "animator_undo",
+            "animator_inspect",
+            "animator_redo",
+            "animator_inspect"
+          ]
+        },
+        "mechanical/lock": {
+          "calls": 9,
+          "request_bytes": 1501,
+          "response_bytes": 15928,
+          "binary_bytes": 0,
+          "request_tokens": 441,
+          "response_tokens": 5073,
+          "tools": [
+            "animator_project",
+            "animator_inspect",
+            "animator_apply",
+            "animator_apply",
+            "animator_apply",
+            "animator_inspect",
+            "animator_undo",
+            "animator_inspect",
+            "animator_apply"
+          ]
+        },
+        "mechanical/save": {
+          "calls": 5,
+          "request_bytes": 919,
+          "response_bytes": 6129,
+          "binary_bytes": 0,
+          "request_tokens": 274,
+          "response_tokens": 1936,
+          "tools": [
+            "animator_project",
+            "animator_inspect",
+            "animator_apply",
+            "animator_apply",
+            "animator_project"
+          ]
+        },
+        "mechanical/reopen": {
+          "calls": 6,
+          "request_bytes": 762,
+          "response_bytes": 44273,
+          "binary_bytes": 0,
+          "request_tokens": 227,
+          "response_tokens": 13424,
+          "tools": [
+            "animator_project",
+            "animator_inspect",
+            "animator_sample",
+            "animator_sample",
+            "animator_export",
+            "animator_export"
+          ]
+        },
+        "mechanical/packed": {
+          "calls": 6,
+          "request_bytes": 810,
+          "response_bytes": 15247,
+          "binary_bytes": 0,
+          "request_tokens": 230,
+          "response_tokens": 4889,
+          "tools": [
+            "animator_project",
+            "animator_inspect",
+            "animator_apply",
+            "animator_inspect",
+            "animator_undo",
+            "animator_inspect"
+          ]
+        }
+      },
+      "total_tokens": 49331
+    },
+    "nonhuman": {
+      "calls": 47,
+      "request_bytes": 7012,
+      "response_bytes": 187061,
+      "binary_bytes": 0,
+      "request_tokens": 2099,
+      "response_tokens": 61899,
+      "scenes": {
+        "nonhuman/open": {
+          "calls": 7,
+          "request_bytes": 959,
+          "response_bytes": 36430,
+          "binary_bytes": 0,
+          "request_tokens": 292,
+          "response_tokens": 13234,
+          "tools": [
+            "animator_project",
+            "animator_inspect",
+            "animator_sample",
+            "animator_sample",
+            "animator_sample",
+            "animator_sample",
+            "animator_sample"
+          ]
+        },
+        "nonhuman/author": {
+          "calls": 14,
+          "request_bytes": 2072,
+          "response_bytes": 45210,
+          "binary_bytes": 0,
+          "request_tokens": 636,
+          "response_tokens": 15561,
+          "tools": [
+            "animator_project",
+            "animator_inspect",
+            "animator_apply",
+            "animator_sample",
+            "animator_undo",
+            "animator_sample",
+            "animator_redo",
+            "animator_sample",
+            "animator_apply",
+            "animator_inspect",
+            "animator_undo",
+            "animator_inspect",
+            "animator_redo",
+            "animator_inspect"
+          ]
+        },
+        "nonhuman/lock": {
+          "calls": 9,
+          "request_bytes": 1494,
+          "response_bytes": 20636,
+          "binary_bytes": 0,
+          "request_tokens": 440,
+          "response_tokens": 6655,
+          "tools": [
+            "animator_project",
+            "animator_inspect",
+            "animator_apply",
+            "animator_apply",
+            "animator_apply",
+            "animator_inspect",
+            "animator_undo",
+            "animator_inspect",
+            "animator_apply"
+          ]
+        },
+        "nonhuman/save": {
+          "calls": 5,
+          "request_bytes": 915,
+          "response_bytes": 7769,
+          "binary_bytes": 0,
+          "request_tokens": 274,
+          "response_tokens": 2476,
+          "tools": [
+            "animator_project",
+            "animator_inspect",
+            "animator_apply",
+            "animator_apply",
+            "animator_project"
+          ]
+        },
+        "nonhuman/reopen": {
+          "calls": 6,
+          "request_bytes": 762,
+          "response_bytes": 57057,
+          "binary_bytes": 0,
+          "request_tokens": 227,
+          "response_tokens": 17495,
+          "tools": [
+            "animator_project",
+            "animator_inspect",
+            "animator_sample",
+            "animator_sample",
+            "animator_export",
+            "animator_export"
+          ]
+        },
+        "nonhuman/packed": {
+          "calls": 6,
+          "request_bytes": 810,
+          "response_bytes": 19959,
+          "binary_bytes": 0,
+          "request_tokens": 230,
+          "response_tokens": 6478,
+          "tools": [
+            "animator_project",
+            "animator_inspect",
+            "animator_apply",
+            "animator_inspect",
+            "animator_undo",
+            "animator_inspect"
+          ]
+        }
+      },
+      "total_tokens": 63998
+    }
+  },
+  "total": {
+    "calls": 141,
+    "request_bytes": 21063,
+    "response_bytes": 525378,
+    "binary_bytes": 0,
+    "request_tokens": 6307,
+    "response_tokens": 174330,
+    "total_tokens": 180637
+  }
+}

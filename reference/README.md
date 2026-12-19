@@ -372,7 +372,11 @@ browser. The two checks share nothing but the files the first one saves, they
 import no production module they are checking, and they record what each scene
 costs in cold start, warm calls, tool calls and bytes beside the sheets the
 review reads. Neither starts a launcher, a bridge or a network call, so the
-pair also shows the editor needs none of them after the bridge retirement.
+pair also shows the editor needs none of them after the bridge retirement. A
+second pair repeats the authoring, lock, undo, save and export operations on a
+biped, a nonhuman quadruped and a mechanical arm, and compares each rig's
+packed sheet region with the same art as an individual image in Chromium and
+WebKit, so nothing humanoid-specific is assumed.
 
 ## Independent visual review
 
