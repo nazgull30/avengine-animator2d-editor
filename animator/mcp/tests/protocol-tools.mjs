@@ -1449,6 +1449,11 @@ test('the advertised list stays inside its size budget', () => {
   // lists measure 42732 B and 67094 B. Each ceiling takes one measured 1 KiB
   // step, to 42 KiB (43008 B) and 66 KiB (67584 B), instead of dropping a
   // kind or a definition.
+  //
+  // The opt-in `animator_apply` `motion_repair` member then adds one compact
+  // description and a shared `sample_count` shape (274 B measured on the apply
+  // definition) to both projections, so both stay under the same 42 KiB and
+  // 66 KiB ceilings without another step instead of hiding the repair switch.
   const legacyKiB = 42; // 43008 B; four animator_generate request kinds widen it
   const checkpointKiB = 2; // 2048 B, 191 B of headroom over 1857 B
   const reachKiB = 2; // 2048 B, 953 B of headroom over 1095 B

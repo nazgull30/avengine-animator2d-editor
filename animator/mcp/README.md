@@ -33,11 +33,16 @@ bridge mode resolves the same scope from the editor selection instead.
 `AVENGINE_ANIMATOR_MCP_SCOPED_EDITING=1` (or `true`) is the host's explicit
 opt-in to strict scoped editing: every write that cannot be proven inside that
 clip and mask is then refused before the store is touched.
-`AVENGINE_ANIMATOR_NATIVE_PREVIEW` names the absolute prebuilt native preview
-sidecar and `AVENGINE_ANIMATOR_NATIVE_PREVIEW_ROOT` the absolute allowed project
-root; when both are set, standalone `animator_native_preview` renders the
-current private document without a browser. `AVENGINE_ANIMATOR_NATIVE_PREVIEW_TIMEOUT_MS`
-optionally bounds one render between 1 and 120000 ms (default 20000), and
+`AVENGINE_ANIMATOR_NATIVE_PREVIEW` optionally names the absolute prebuilt native
+preview sidecar and `AVENGINE_ANIMATOR_NATIVE_PREVIEW_ROOT` the absolute allowed
+project root; with that root, standalone `animator_native_preview` renders the
+current private document without a browser. When the binary variable is unset,
+discovery looks only at this install's own build outputs
+(`runs/target/{debug,release}`, `target/{debug,release}` and the consumer's
+`target`) and then `PATH`, never at a tool argument or the current directory.
+Defining it, even as an empty string, is an explicit host decision that skips
+discovery. `AVENGINE_ANIMATOR_NATIVE_PREVIEW_TIMEOUT_MS` optionally bounds one
+render between 1 and 120000 ms (default 20000), and
 `AVENGINE_ANIMATOR_NATIVE_PREVIEW_BACKEND` selects `metal` (default),
 `primary`, `vulkan`, `dx12` or `gl` in the sidecar's host environment. Only the
 host sets these; no tool argument chooses the executable or the root.
@@ -55,6 +60,7 @@ host sets these; no tool argument chooses the executable or the root.
 | `reach.mjs` | Closed argument, document and sample helpers for the additive `animator_reach` tool |
 | `preview.mjs` | Bounded document diff for `animator_apply { preview: true }` and the two-proposal sample comparison |
 | `native-preview.mjs` | Standalone-only `animator_native_preview`: strict arguments, allowed-root containment and the prebuilt Rust sidecar |
+| `native-preview-discovery.mjs` | Sidecar discovery, the explicit override and the `{"capabilities": true}` probe: `resolveSidecar`, `describeNativePreview` and the diagnostics CLI |
 | `storyboard.mjs` | `animator_storyboard`: pure frame-map planning, image budget and the revision-bound handle over either preview owner |
 | `comparison.mjs` | `animator_compare`: synchronized two-row planning, header/footer labelling and the bounded sheet over either preview owner |
 | `storyboard-detail.mjs` | `animator_storyboard` details: a crop, neighbouring poses or an onion skin copied out of one stored sheet capture without rendering again |
@@ -250,6 +256,48 @@ Stable error codes match the document store: `stale_revision`,
   the flawed motion-quality fixture, one `correct_contact_drift` apply with a
   delta was 2071 B against 87 B without it, and each internal summary read was
   938 B.
+  A bounded repair is the same tool with `motion_repair`: one candidate list in
+  `command` or `commands`, applied one step at a time and judged only from the
+  existing aggregated report. The request takes the same measurement members
+  as `motion_delta` plus `report` (forwarded to `animator_analyze`, so declared
+  `exceptions` are sent on every read), `max_steps` (1..16, default the
+  candidate count), `max_rejections` (1..8, default 1), `checkpoint` (1..64
+  characters, saved before the first edit), `restore` (`on_error` by default,
+  `always` or `never`) and `protected_nodes` (at most 64 ids). It needs at least
+  one motion threshold or contact window: a repair without measured criteria
+  cannot judge a step, so it is refused instead of reporting a clean zero.
+  Each step is committed against the revision of the previous measurement and
+  re-measured; a step is kept only when unaccepted error findings fall, or fall
+  nowhere while unaccepted warnings fall with no regression. A rise in
+  unaccepted errors, a fall in measured check coverage or a newly truncated
+  finding list is a regression, and a step that leaves every count unchanged
+  stops the repair. A rejected step is undone in the same call, so a harmful
+  correction never stays committed, and the verdict uses no composite score:
+  errors decide first and warnings only break an error tie. Findings accepted by
+  a declared exception stay in `intentional_finding_count` and out of both
+  counts, so an accepted stylization is neither a defect nor a reward. The loop
+  stops on `exhausted`, `budget` (`max_steps` or `max_rejections`), `regression`,
+  `no_improvement`, `locked`, `stale_revision` or `error`. A clip covered by a
+  bone, track, key or time-range lock, or naming a node in `protected_nodes`, is
+  refused with `locked` and its blocker list before any write, because a
+  whole-track correction cannot prove a protected pose stays untouched. A
+  `base_revision` that is no longer current is refused before the first step,
+  never after a partial run. When `restore` covers the stop and a `checkpoint`
+  was saved, the snapshot is put back as one `replace_document` revision and
+  `restored` is reported with any `restore_error`. The reply carries `stop` and
+  `detail`, `accepted`, `rejected`, one `steps` entry per attempted step with
+  `verdict`, `reason`, both `before`/`after` counts, the correction `metrics` and
+  `undone`, the unvisited `pending` steps, one `clips` row with both evidence
+  sets and `report_bytes` (`before`, `after`), the summed `report_bytes`, and a
+  bounded `unresolved` list of the findings the attempt left with a
+  `report.findings[N]` detail each. Measured on the flawed motion-quality
+  fixture, the accepted drift step turned 1 unaccepted error into 0 with two new
+  warnings and reported 1544 B before and 1833 B after bridged evidence in a
+  1903 B reply, the same request without `motion_repair` was 87 B, and the
+  rejected loop correction was undone inside the reply at revision 2. A
+  `motion_repair` call is mutually exclusive with `motion_delta`, `preview`,
+  `sample` and `variants`, and under strict scoped editing it is refused like
+  any other direct write.
 - `animator_undo { base_revision }` / `animator_redo { base_revision }` —
   bounded history operations that increment the revision monotonically. The
   store keeps the last 64 undo states, so a long editing run can age out the
@@ -778,6 +826,25 @@ sheet's own cells and checks that an edited document and an unknown handle are
 refused; it measured a one-cell render at 14,538 B and 350.6 ms against the
 17.7 ms crop. Wall clock varies, and the native lines above replay the same
 detail from one sidecar sheet without spawning it again.
+
+## Review cost budgets
+
+One review pass can sweep every frame, look at one storyboard sheet, read a few
+bounded pages or preview one diff. [Review cost budgets](review-costs.md) measures
+what each of those choices costs through the tools on this page — client calls,
+internal reads, text bytes, image bytes, cached replay, retries and discovery —
+and fixes the measurement as a regression budget that
+`node --test animator/mcp/tests/standalone-review-cost.mjs` enforces. No model or
+paid API is started; provider usage stays unmeasured and separate from the
+text-only token estimates. The same guide also covers a real-artwork pass over a
+scratch copy of the Orbit project: the native preview sidecar renders ten
+authored clips and the harness weighs one preview per frame against one sheet at
+the same eight timestamps, then writes the blinded Astra review samples and a
+separate answer key under `runs/`. Run it with
+`node animator/mcp/tests/review-cost-real-artwork.mjs` after building
+`consumers/native-preview`; the check
+`node --test animator/mcp/tests/standalone-review-cost-real.mjs` skips cleanly
+when the sidecar is absent.
 
 ## Comparing two sides of one document
 
@@ -2823,6 +2890,67 @@ whole document and one redo replays it, and covers an invalid late correction
 rollback, runtime option refusals, an unknown clip and a stale revision without
 writing.
 
+## Bounded motion repair
+
+`animator_apply` also answers "try these corrections and keep what helps".
+The candidate list is the same `command`/`commands` a plain apply takes, and
+`motion_repair` names the measurement request plus the stop policy:
+
+```json
+{"base_revision": 0,
+ "commands": [{"type": "correct_contact_drift", "clip": "sliding_plant",
+               "skin": "bench", "node": "tip", "start_s": 0.3, "end_s": 0.9}],
+ "motion_repair": {"sample_count": 65,
+                   "thresholds": {"joint_break_units": 0.5, "speed_units_per_s": 500},
+                   "contact_windows": [{"node": "tip", "start_s": 0.3, "end_s": 0.9,
+                                        "max_slide_units": 1}],
+                   "report": {"frame_rate": 24},
+                   "max_steps": 1, "max_rejections": 1,
+                   "checkpoint": "before-repair", "restore": "on_error",
+                   "protected_nodes": ["tip"]}}
+```
+
+Each step is committed against the revision of the previous measurement, then
+re-measured with the same `animator_analyze { mode: "report" }` read. The
+verdict is severity-ordered and never a composite score: unaccepted errors
+decide first, unaccepted warnings only break an error tie, and a rise in
+either, a fall in measured check coverage or a newly truncated finding list is
+a regression. A step that leaves every count unchanged stops the repair
+instead of staying committed, and a rejected step is undone in the same call.
+Accepted `report.exceptions` are sent on every measurement and stay in
+`intentional_finding_count`, so a declared stylization is neither a defect nor
+a reward. The reply reports the measured before/after counts per step and per
+clip, the correction `metrics`, the `report_bytes` each surface actually read,
+the unvisited `pending` steps and a bounded `unresolved` finding list with a
+`report.findings[N]` detail each.
+
+Stops are `exhausted`, `budget` (`max_steps` or `max_rejections`),
+`regression`, `no_improvement`, `locked`, `stale_revision` and `error`. A clip
+covered by a bone, track, key or time-range lock, or naming a node in
+`protected_nodes`, is refused with `locked` and its blocker list before any
+write, because a whole-track correction cannot prove a protected pose stays
+untouched; nothing unlocks itself to make a repair fit. A `base_revision` that
+is no longer current is refused before the first step rather than after a
+partial run, and a `motion_repair` call is refused together with `motion_delta`,
+`preview`, `sample` or `variants`. When `restore` covers the stop and a
+`checkpoint` was saved, the snapshot is committed as one `replace_document`
+revision and the reply reports `restored` with any `restore_error`; the restore
+is itself undoable, so nothing is lost silently.
+
+Measured on the committed `reference/motion-quality/flawed` fixture at 65
+samples: the accepted `correct_contact_drift` step turned 1 unaccepted error
+into 0 and added 2 warnings, reported 1544 B before and 1833 B after bridged
+report evidence in a 1903 B reply, and the same request without `motion_repair`
+was 87 B. A `correct_contact_drift` on `broken_loop` raised warnings from 3 to
+4 with no error gain, so it was undone inside the reply at revision 2 and the
+document stayed byte-identical. An `animator_checkpoint` restore after a
+store-refused second step put the fixture back at revision 2 with the
+pre-repair document. `node --test animator/mcp/tests/standalone-motion-repair.mjs`
+covers those decisions, the lock and protected-node refusals, the stale
+revision, the step budget and the restore; `node tests/motion-repair-bridge.mjs`
+from `animator/editor` repeats the improvements, the rejection, the preserved
+exception, the refusals and the restore through the real Chromium bridge.
+
 ## Intent-based timing and motion edits
 
 Every intent listed here maps to a command or tool that already exists, so no
@@ -3332,16 +3460,41 @@ an absolute project or a symlink that resolves outside the allowed root is
 `unsafe_asset` and the sidecar never starts. There is no Chromium fallback in
 a private session.
 
+The same sidecar backs `animator_storyboard` and `animator_compare`, because
+their planners forward to whichever preview owner the mode already has. A
+sidecar found by discovery is used by all three, so one build serves a
+standalone sheet, a comparison and a storyboard without per-tool
+configuration.
+
 Build the sidecar once from the repository root (it is not built implicitly by
-the Node server, which never runs Cargo):
+the Node server, which never runs Cargo). Once it exists at
+`runs/target/debug`, no binary variable is needed:
 
 ```sh
 export CARGO_TARGET_DIR="$PWD/runs/target" CARGO_BUILD_JOBS=2 CARGO_INCREMENTAL=0
 cargo build --offline --manifest-path consumers/native-preview/Cargo.toml
-AVENGINE_ANIMATOR_NATIVE_PREVIEW="$PWD/runs/target/debug/avengine-animator-native-preview" \
 AVENGINE_ANIMATOR_NATIVE_PREVIEW_ROOT="$PWD/examples" \
-node animator/mcp/server.mjs
+  node animator/mcp/server.mjs
 ```
+
+Check discovery, the override and the live capability of one host without
+rendering a frame or reading a project:
+
+```sh
+node animator/mcp/native-preview-discovery.mjs
+node animator/mcp/native-preview-discovery.mjs --no-probe
+```
+
+The command prints one JSON object: `sidecar` (`binary`, `source` of
+`override`, `build` or `path`, and the paths that were searched), then
+`configuration` (whether an override was set, the root and whether it is a
+readable directory, the timeout and its error, and the backend family), then
+`capabilities` with the sidecar's protocol revision, limits, framings and the
+adapters the configured backend enumerates without creating a device. `--no-probe`
+answers `capabilities: null`; the exit code is `0` only when a sidecar was
+found and answered. The probe request is the trusted
+`{"capabilities": true}` body on the sidecar's stdin, so it never renders and
+never starts a browser, a launcher server or Playwright.
 
 ### Bridge-only preview tool
 
@@ -3542,6 +3695,7 @@ node --test animator/mcp/tests/standalone-walk-cycle-gait.mjs # walk-cycle gait:
 node --test animator/mcp/tests/standalone-motion-intents.mjs # composed smooth, reduce, retime, pin, mirror, anticipation and follow-through over real WASM
 node --test animator/mcp/tests/standalone-preview-rollback.mjs # documented inspect, preview, commit and rollback round trip
 node --test animator/mcp/tests/standalone-native-preview.mjs # native preview arguments, containment, failures, immutable store and stdio dispatch
+node --test animator/mcp/tests/native-preview-discovery.mjs # sidecar discovery, explicit override, capability diagnostics and a real textured PNG through stdio (needs the built sidecar for its render step)
 node --test animator/mcp/tests/standalone-storyboard.mjs # storyboard frames, budgets, event/issue sampling and handle expiry
 node --test animator/mcp/tests/standalone-storyboard-detail.mjs # detail crop, poses and onion from a stored sheet, staleness and bounds
 node --test animator/mcp/tests/standalone-storyboard-representative.mjs # representative selection, context reservation, categories and budgets over real WASM

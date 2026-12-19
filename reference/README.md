@@ -13,6 +13,7 @@ Run the checks from the repository root:
 node --test reference/projects.test.mjs
 node --test reference/motion-agent.test.mjs
 node --test reference/motion-quality.test.mjs
+node --test reference/review.test.mjs
 ```
 
 The test needs no browser, Cargo build or network access. It loads each project
@@ -335,6 +336,17 @@ Nothing here is an example and nothing is shared with the editor: the two rigs
 are four nodes with no artwork or textures, and the check needs no browser,
 Cargo build, network or running server.
 
+## Independent visual review
+
+[`review/`](review/README.md) turns a motion report into a small review sheet and
+an accepted-change record instead of a wall of frames. The triage splits measured
+defects from ambiguity, the sheet is planned over the ambiguous intervals only
+inside one cell budget, two proposals are compared at the sheet's own times, and
+an accepted change needs a rationale and an evidence reference. The check drives
+the standalone MCP tools over the [motion-quality](motion-quality/README.md)
+fixtures, needs no renderer, and writes one deterministic text page under
+`runs/visual-review/`. Automated repair and final visual signoff stay outside it.
+
 ## Limitations
 
 - `metrics.json` is sampler output, not pixels. It catches pose, hierarchy,
@@ -373,3 +385,6 @@ Cargo build, network or running server.
 - The motion-agent numbers are text metrics from one rig. They do not cover
   rendered frames, mesh deformation, root motion, retargeted rigs or any
   second animation archetype.
+- The review evidence is motion-report driven. Its triage mirrors the fixture's
+  `measured_only_kinds`, so a new runtime kind needs a deliberate classification,
+  and the page never certifies pixels, artwork or a final artistic signoff.

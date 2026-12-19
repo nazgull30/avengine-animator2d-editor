@@ -12,6 +12,13 @@ stdout with exit 0, or one `{ "ok": false, "error": { "code", "message" } }`
 object to stdout with exit 1. It never writes a project and never opens the
 document file: the caller sends the exact document JSON the private store holds.
 
+One request is not a render: the trusted body `{"capabilities": true}` asks for
+a capability report and answers one `{ "ok": true, "capabilities": { ... } }`
+object with exit 0. It names the binary, protocol revision, configured backend,
+the accepted bounds and framings, and the adapters the configured backend
+enumerates without creating a device. The Node host probes it through
+`animator/mcp/native-preview-discovery.mjs`, which never reads a project.
+
 | Field | Bound |
 | --- | --- |
 | request body | at most 64 MiB |
@@ -46,12 +53,14 @@ export CARGO_TARGET_DIR="$PWD/runs/target" CARGO_BUILD_JOBS=2 CARGO_INCREMENTAL=
 export CARGO_PROFILE_TEST_DEBUG=0
 cargo build --offline --manifest-path consumers/native-preview/Cargo.toml
 cargo test  --offline --manifest-path consumers/native-preview/Cargo.toml
+printf '{"capabilities":true}' | "$PWD/runs/target/debug/avengine-animator-native-preview"
+node animator/mcp/native-preview-discovery.mjs
 ```
 
 ## Verified receipts
 
 Measured on an Apple M1 running macOS, Rust 1.99.1, `wgpu 30.0.1` with the
-Metal backend. `cargo test --offline` reported six passing tests:
+Metal backend. `cargo test --offline` reported ten passing tests:
 
 - `examples/fabric` (`breeze`, 0.3 s and 0.6 s, 128 px cells) decoded as a
   `256x128` 8-bit RGBA PNG with more than a thousand covered pixels and both
@@ -64,12 +73,17 @@ Metal backend. `cargo test --offline` reported six passing tests:
   adapter is created;
 - an invalid document and a missing root are refused;
 - a symlink and a `..` texture path cannot leave the project root;
-- an empty backend mask returns `native_preview_unavailable`.
+- an empty backend mask returns `native_preview_unavailable`;
+- `{"capabilities": true}` answers one JSON report and exits 0, an ordinary
+  request is never mistaken for a probe, and a probe with a false flag or an
+  unknown field is refused as `invalid_argument`.
 
 The Node suite `animator/mcp/tests/standalone-native-preview.mjs` covers strict
 arguments, allowed-root containment, explicit unavailable/backend failures,
 timeouts, the immutable document and revision, and dispatch through the real
-stdio server.
+stdio server. `animator/mcp/tests/native-preview-discovery.mjs` covers the
+discovery order, the explicit override, the diagnostics CLI and one real
+textured sheet through stdio with no binary variable set.
 
 ## Scope and limitations
 
@@ -81,4 +95,6 @@ stdio server.
 - The fitted camera uses the editor's 16 px contain margin over the union of the
   sampled poses. It does not read the user's current editor camera.
 - No sidecar file is committed; a host builds or ships it and points
-  `AVENGINE_ANIMATOR_NATIVE_PREVIEW` at the absolute binary path.
+  `AVENGINE_ANIMATOR_NATIVE_PREVIEW` at the absolute binary path, or leaves
+  that variable unset so the Node host discovers `runs/target/{debug,release}`
+  in the install or the binary on `PATH`.
