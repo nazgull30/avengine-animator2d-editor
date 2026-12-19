@@ -1442,14 +1442,21 @@ test('the advertised list stays inside its size budget', () => {
   // legacy projection and 66153 B in the bridge projection. Both stay inside
   // the 41 KiB (41984 B) and 65 KiB (66560 B) steps the two read-only analyze
   // surfaces already needed instead of dropping either definition.
-  const legacyKiB = 41; // 41984 B; the issues page and the aggregated report mode share one analyze definition
+  //
+  // The anticipation and follow-through generator kinds then add their two
+  // closed request arms to the `animator_generate` definition, 941 B measured
+  // on the legacy projection and 926 B on the bridge one, so the composed
+  // lists measure 42732 B and 67094 B. Each ceiling takes one measured 1 KiB
+  // step, to 42 KiB (43008 B) and 66 KiB (67584 B), instead of dropping a
+  // kind or a definition.
+  const legacyKiB = 42; // 43008 B; four animator_generate request kinds widen it
   const checkpointKiB = 2; // 2048 B, 191 B of headroom over 1857 B
   const reachKiB = 2; // 2048 B, 953 B of headroom over 1095 B
   const variantKiB = 2; // 2048 B, 381 B of headroom over 1667 B
   const storyboardKiB = 4; // 4096 B, the storyboard planner is a compact closed schema
   const comparisonKiB = 4; // 4096 B, the comparison planner is a compact closed schema
   const nativeKiB = 2; // 2048 B, the native preview is a compact closed schema
-  const bridgeKiB = 65; // 66560 B; the same two read-only shapes repeat in the bridge projection
+  const bridgeKiB = 66; // 67584 B; the generator kinds and the added planners widen it
   const bridgeSurface = tools.filter((tool) => !STANDALONE_ONLY_TOOL_NAMES.includes(tool.name));
   const bridgeTools = bridgeSurface.filter(
     (tool) =>

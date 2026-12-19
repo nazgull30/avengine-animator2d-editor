@@ -2,6 +2,7 @@ import type {
   AdvanceEventsRequest,
   BalanceEnvelope,
   BalanceRequest,
+  AnticipationRequest,
   ApplyRequest,
   BreathingRequest,
   Command,
@@ -10,6 +11,7 @@ import type {
   CrossfadeRequest,
   ExportEnvelope,
   FailureEnvelope,
+  FollowThroughRequest,
   GeneratedClipResult,
   KeyframeEdit,
   KeyframeTarget,
@@ -697,6 +699,20 @@ export class AnimatorSession {
   generateWalkCycle(request: WalkCycleRequest): GeneratedClipResult {
     return this.generate(
       this.alive().generate_walk_cycle_json(JSON.stringify(request)),
+    );
+  }
+
+  /** Generate a read-only anticipation preview; never mutates revision or history. */
+  generateAnticipation(request: AnticipationRequest): GeneratedClipResult {
+    return this.generate(
+      this.alive().generate_anticipation_json(JSON.stringify(request)),
+    );
+  }
+
+  /** Generate a read-only follow-through preview; never mutates revision or history. */
+  generateFollowThrough(request: FollowThroughRequest): GeneratedClipResult {
+    return this.generate(
+      this.alive().generate_follow_through_json(JSON.stringify(request)),
     );
   }
 

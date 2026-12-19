@@ -539,11 +539,52 @@ try {
   assert.equal(disabledEnvelope.revision, 4);
   pass("disabling the IK entries silences the same bindings on both surfaces");
 
+  // 5. The two one-shot intent generators return the same envelope in both
+  // modes and stay editable clips in the browser session.
+  const anticipation = await generatedBoth("anticipation clip", {
+    base_revision: 4,
+    kind: "anticipation",
+    request: {
+      clip: "anticipate",
+      node: "upper_arm_l",
+      duration_s: 0.8,
+      translation_units: { x: -1.5, y: 0.75 },
+      rotation_rad: -0.3,
+      easing: WALK_FIELDS.easing,
+    },
+  });
+  assert.equal(anticipation.revision, 5);
+  assert.equal(anticipation.kind, "anticipation");
+  assert.equal(anticipation.looping, false);
+  assert.deepEqual(anticipation.node_ids, ["upper_arm_l"]);
+  assert.ok(anticipation.key_count >= 4);
+
+  const follow = await generatedBoth("follow-through clip", {
+    base_revision: 5,
+    kind: "follow_through",
+    request: {
+      clip: "follow",
+      node: "upper_arm_r",
+      duration_s: 2.0,
+      lead_stop_s: 0.5,
+      translation_units: { x: -1.5, y: 0.75 },
+      rotation_rad: -0.3,
+      oscillations: 2,
+      damping: 0.5,
+      easing: WALK_FIELDS.easing,
+    },
+  });
+  assert.equal(follow.revision, 6);
+  assert.equal(follow.kind, "follow_through");
+  assert.equal(follow.looping, false);
+  assert.deepEqual(follow.node_ids, ["upper_arm_r"]);
+  pass("browser and standalone generate the same anticipation and follow-through envelopes");
+
   const final = await browserState();
-  assert.equal(final.revision, 4);
+  assert.equal(final.revision, 6);
   assert.deepEqual(
     final.changes.filter((event) => event.type === "apply").map((event) => event.revision),
-    [1, 2, 3, 4],
+    [1, 2, 3, 4, 5, 6],
   );
   pass("the browser session committed each generation and document swap as one revision");
   assert.equal(pageErrors.length, 0, `browser page errors: ${pageErrors.join("; ")}`);

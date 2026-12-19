@@ -59,6 +59,7 @@ host sets these; no tool argument chooses the executable or the root.
 | `comparison.mjs` | `animator_compare`: synchronized two-row planning, header/footer labelling and the bounded sheet over either preview owner |
 | `storyboard-detail.mjs` | `animator_storyboard` details: a crop, neighbouring poses or an onion skin copied out of one stored sheet capture without rendering again |
 | `image-labels.mjs` | PNG reader/writer, 5x7 label font and the caption bands a storyboard cell or a comparison sheet composes around artwork, plus the crop and onion detail renderers |
+| `frame-selection.mjs` | Representative frame selection for `animator_storyboard`: category mapping over summary peaks, motion-report findings and contact windows, an even-context reservation and a bounded cell budget |
 | `bridge.mjs` | Loopback WebSocket client transport; `createBridge()` |
 | `bridge-protocol.mjs`, `bridge-validators.mjs` | Bridge wire types, framing, auth and argument/result validation |
 | `tools.json` | The single copy of the twenty-three `tools/list` definitions, mode-only tools last |
@@ -440,15 +441,19 @@ Stable error codes match the document store: `stale_revision`,
   so a blend mode of `normal` and a unit spring mass stay omitted. See
   [`tests/standalone-export-json.mjs`](tests/standalone-export-json.mjs).
 - `animator_generate { base_revision, kind, request }` — generate one editable
-  looping schema v1 clip with the runtime procedural authoring API and insert
-  it into the loaded document. `kind` is exactly `"breathing"` or
-  `"walk_cycle"`; `request` is the corresponding runtime `BreathingRequest` or
-  `WalkCycleRequest` object defined in
+  schema v1 clip with the runtime procedural authoring API and insert it into
+  the loaded document. `kind` is exactly `"breathing"`, `"walk_cycle"`,
+  `"anticipation"` or `"follow_through"`; `request` is the corresponding
+  runtime `BreathingRequest`, `WalkCycleRequest`, `AnticipationRequest` or
+  `FollowThroughRequest` object defined in
   [`../crates/runtime/README.md`](../crates/runtime/README.md#procedural-clip-authoring)
-  (not wrapped in a kind field). The runtime validates the document and request
-  before building a clip, so a colliding `request.clip`, unknown binding node,
-  duplicate binding, non-finite or out-of-range parameter, invalid easing or
-  torso bob without a binding is rejected without mutation.
+  (not wrapped in a kind field). Breathing and walk-cycle clips loop;
+  anticipation and follow-through are one-shot clips that start from the bound
+  node's authored `local` and return to it or reach the prepared pose. The
+  runtime validates the document and request before building a clip, so a
+  colliding `request.clip`, unknown binding node, duplicate binding, non-finite
+  or out-of-range parameter, invalid easing or torso bob without a binding is
+  rejected without mutation.
 
   Generation and insertion are one `replace_document` command at
   `base_revision`, committed as exactly one revision with one undo state. On a
@@ -605,6 +610,7 @@ animator_storyboard { "project": "owl", "clip": "blink", "start_s": 0.5, "end_s"
 # Sample the clip's own events, or the peaks the motion analysis reports.
 animator_storyboard { "project": "owl", "clip": "blink", "mode": "events" }
 animator_storyboard { "project": "owl", "clip": "blink", "sample_count": 3, "mode": "issues" }
+animator_storyboard { "project": "owl", "clip": "jump", "mode": "representative", "sample_count": 6 }
 ```
 
 Sampling modes are `times` (the default equal-interval plan), `events` (the
@@ -620,13 +626,35 @@ plan's nominal step is marked `irregular` on the cell and listed with its gap,
 which is what makes event and issue sampling legible instead of looking like a
 uniform grid.
 
+`representative` selects the frames a reviewer needs instead of evenly spaced
+samples: the motion summary's velocity and path-turn extremes and its
+acceleration and jerk timing breaks, the contact transitions read from the
+clip's contact windows, the loop seam of a looping clip, and every aggregated
+motion-report finding, which keeps its severity, node, stable kind and sampling
+uncertainty. Half the `sample_count` cells (rounded down, at least one) stay
+evenly timed context, and the rest are filled in a fixed category round-robin —
+extreme, timing, contact, loop, flagged — so one noisy check cannot crowd out
+the others. The enclosing `representative` object reports
+`requested_sample_count`, `selected`, `context`, `candidates`, `dropped`,
+`categories`, its `sources`, the `flagged_intervals` each selected finding
+implies, and at most twelve `dropped_candidates`. A selected time is never
+repeated as context, a one-cell budget shows the most severe candidate, a plan
+with fewer candidates than the budget returns fewer cells rather than padding
+duplicates, and a range with nothing selectable falls back to the interval plan.
+Contact windows are read with `animator_inspect { mode: "contact_windows" }`
+and forwarded to the aggregated report, so contact evidence is read rather than
+guessed; `discovery` therefore lists the summary analyze, that inspect and the
+report analyze, plus the skin summary when `skin` is omitted.
+
 The result is one bounded image plus a compact text envelope: `revision`,
 `duration_s`, `looping`, `range`, `sampling`, `nominal_s`, `regular`,
 `irregular`, `layout`, `labels`, `image` (`bytes`, `max_bytes`, `local_only`,
 `labels_painted`), the metadata tools it read in `discovery`, and one `frames`
 entry per cell with `index`, `cell`, `frame` at 24 fps, `time_s`, a readable
 `label` (`#18 0.750s`), the two `label_lines` painted into that cell and its
-`label_chip` rect, plus its `kind` or `wrapped`/`irregular` flags.
+`label_chip` rect, plus its `kind` or `wrapped`/`irregular` flags. A
+representative cell also carries its `reason`, and when the candidate has one,
+its `node`, `check`, `severity`, `uncertainty_s` and `intentional` flags.
 
 The returned sheet is labelled in the pixels, not only in the frame map. After
 the preview owner renders the cell grid, the planner composes a taller sheet
@@ -2470,7 +2498,6 @@ and `tests/scope.test.mjs`:
   revision.
 
 ## Reading targets in pages
-## Reading targets in pages
 
 `animator_select` lists targets in the requested kind order and each kind's
 document order. When `limit` (`1..=512`, default `64`) or the serialized page
@@ -2796,6 +2823,122 @@ whole document and one redo replays it, and covers an invalid late correction
 rollback, runtime option refusals, an unknown clip and a stale revision without
 writing.
 
+## Intent-based timing and motion edits
+
+Every intent listed here maps to a command or tool that already exists, so no
+second MCP tool or duplicate motion solver is added:
+
+| Intent | Existing operation |
+| --- | --- |
+| Smoothing | `filter_clip_motion` (runtime `filter_clip_motion`) |
+| Key reduction | `simplify_clip_motion` (runtime `simplify_clip_motion`) |
+| Retiming | `move_keyframe` commands inside one `animator_apply` batch |
+| Pinning | `correct_contact_drift` on an authored contact point, or `animator_reach` for an IK target |
+| Mirroring | `animator_inspect { mode: "symmetry" }`, `animator_select` and one `animator_patch` pose swap |
+| Anticipation | `animator_generate { kind: "anticipation" }` |
+| Follow-through | `animator_generate { kind: "follow_through" }` |
+
+Smoothing and key reduction run as one correction batch, committed in one
+revision and one undo step. The filter treats every listed `anchor_times`
+entry and both endpoints as anchors, so an anchor key keeps its exact bits;
+the simplify metric reports the largest sampled deviation (`max_error`),
+which stays within its caller tolerance. Retiming moves existing keys instead
+of rewriting values: motion before the first moved key and after the last one
+survives, a key that moves into a protected time range or across a locked key
+is refused, and unlock, retime and re-lock can share one batch. Pinning uses
+the named support point's authored local offset and reports measured
+`before_drift_units` and `after_drift_units`, so a correction that does not
+improve the hold is visible. Mirroring exchanges the authored `local` of an
+explicit symmetric pair and leaves `rest`, unpaired nodes and clip keys
+untouched, as described under [Mirroring a pose](#mirroring-a-pose).
+
+Mirroring is pose-only. It swaps the current posed `local` of one declared
+pair and writes nothing else: the rest pose, the symmetric pair declarations,
+unpaired nodes, mesh data and every clip key keep their authored values, so a
+mirrored clip needs one patch per keyed pose rather than one call.
+
+`correct_contact_drift` has prerequisites and refuses before writing when one
+is missing. The request names an existing clip with a positive finite
+`duration_s`, an existing `skin`, an optional `pose`, and a window with
+`0 <= start_s < end_s <= duration_s`. Exactly one of `point` or `node` is
+required: `point` names a contact point already authored with
+`set_contact_point` (usually `kind: "support"`) and resolves both its node and
+its authored `local` offset, while `node` uses the node origin. An optional
+`target` must not be the contact node itself or its descendant. The window's
+start sample is the hold target, so the point must already move inside the
+clip; `animator_reach` is the alternative for an IK chain. A locked contact
+window or a locked key in the interval refuses the correction, and the node
+keeps its sampled motion when no correction is applied.
+
+The merged motion report is the before/after measurement rather than a new
+score. `animator_analyze { mode: "report" }` returns the same smoothness,
+support and joint-limit checks before and after a batch; smoothing lowers the
+reported smoothness peak, and the pin metric reports the contact gap it
+closed. The report is read-only and leaves revision and history unchanged.
+
+```json
+{"base_revision": 0, "commands": [
+  {"type": "filter_clip_motion", "clip": "noisy",
+   "anchor_times": [0.5]},
+  {"type": "simplify_clip_motion", "clip": "redundant",
+   "tolerance": 1e-6},
+  {"type": "move_keyframe", "clip": "retime", "node": "root",
+   "channel": "translation", "from_time_s": 0.5, "to_time_s": 0.7}]}
+```
+
+A `preview: true` copy of that payload returns the bounded diff and writes
+nothing. The committed batch is one revision; one `animator_undo` restores
+the exact pre-batch document, and a late refused step, a locked key or a
+locked contact window rolls the whole batch back. `animator_generate` adds
+the generated clip as one `replace_document` revision, and its failures
+(`procedural_error` for a rejected request, `stale_revision` for a
+mismatched base) leave the document unchanged.
+
+```json
+{"base_revision": 2, "kind": "anticipation", "request": {
+  "clip": "anticipation", "node": "arm.L", "duration_s": 0.8,
+  "translation_units": {"x": -1.5, "y": 0.75}, "rotation_rad": -0.3,
+  "easing": {"control1": {"x": 0.37, "y": 0},
+             "control2": {"x": 0.63, "y": 1}}}}
+```
+
+```json
+{"base_revision": 3, "kind": "follow_through", "request": {
+  "clip": "follow_through", "node": "arm.R", "duration_s": 2.0,
+  "lead_stop_s": 0.5, "translation_units": {"x": -1.5, "y": 0.75},
+  "rotation_rad": -0.3, "oscillations": 2, "damping": 0.5,
+  "easing": {"control1": {"x": 0.37, "y": 0},
+             "control2": {"x": 0.63, "y": 1}}}}
+```
+
+[`tests/standalone-motion-intents.mjs`](tests/standalone-motion-intents.mjs)
+drives the two one-shot generators and every composed edit above against the
+committed WebAssembly package. It asserts a non-mutating preview, the measured
+smoothness drop, the reduction `max_error` bound, exact anchor and outside-key
+samples, a locked key and a locked contact window refusal, the pin drift
+before and after, the mirrored pair swap, bad generator requests, and one
+undo per committed revision.
+
+### Limitations
+
+- Mirroring is a pose swap, not a reflection across an axis or a rewrite of
+  clip keys. Pairs carry no axis, sign or weight, so a mirrored clip needs one
+  patch or key batch per pose; `bake_motion_variant` and retarget keep their
+  own separate mirror controls.
+- Retiming addresses keys one `move_keyframe` at a time, so the caller
+  enumerates keys and a key cannot cross or collide with another key. Clip
+  time maps remain the editor's non-destructive retime and are not exposed as
+  a raw command here.
+- Pinning requires an authored contact or support point, or an IK chain for
+  `animator_reach`. A node without either keeps its sampled motion; there is no
+  implicit "pin this node" solver.
+- Smoothing and key reduction are clip-wide. Anchor times and authoring locks
+  are the only per-key protection; a partially locked clip may therefore need
+  smaller batches.
+- Anticipation and follow-through are one-shot clips for one bound node, not
+  an in-place edit of an existing clip. Motion arcs and squash/stretch stay
+  runtime requests with no MCP generator kind yet.
+
 ## Two-bone IK/FK switch commands
 
 Two more `Command` variants move one two-bone chain between IK and FK at a
@@ -3047,10 +3190,46 @@ The walk-cycle form uses `"kind": "walk_cycle"` and this request object:
 }
 ```
 
+The anticipation and follow-through kinds use the same envelope with
+`"kind": "anticipation"` or `"kind": "follow_through"` and these requests:
+
+```json
+{
+  "clip": "anticipation",
+  "node": "upper_arm.L",
+  "duration_s": 0.8,
+  "translation_units": { "x": -1.5, "y": 0.75 },
+  "rotation_rad": -0.3,
+  "easing": {
+    "control1": { "x": 0.37, "y": 0.0 },
+    "control2": { "x": 0.63, "y": 1.0 }
+  }
+}
+```
+
+```json
+{
+  "clip": "follow_through",
+  "node": "upper_arm.R",
+  "duration_s": 2.0,
+  "lead_stop_s": 0.5,
+  "translation_units": { "x": -1.5, "y": 0.75 },
+  "rotation_rad": -0.3,
+  "oscillations": 2,
+  "damping": 0.5,
+  "easing": {
+    "control1": { "x": 0.37, "y": 0.0 },
+    "control2": { "x": 0.63, "y": 1.0 }
+  }
+}
+```
+
 The browser implementation must, in this order: read the current shared-store
 revision and reject a mismatched `arguments.base_revision` with the canonical
 `stale_revision` error and no mutation; call the runtime
-`generate_breathing_clip`/`generate_walk_cycle_clip` with that request against
+`generate_breathing_clip`/`generate_walk_cycle_clip`
+(`generate_anticipation_clip`/`generate_follow_through_clip` for the two
+one-shot kinds) with that request against
 the current document; on success append the returned clip to a cloned document
 and apply one `replace_document` command to the shared store at the same
 `base_revision`; then reply with the compact generated envelope (never the
@@ -3360,10 +3539,12 @@ node --test animator/mcp/tests/standalone-rig-summary.mjs # bounded rig summary 
 node --test animator/mcp/tests/standalone-contact-windows.mjs # explicit, inferred and unsupported contact windows over real WASM
 node --test animator/mcp/tests/standalone-motion-report.mjs # aggregated report checks, absent evidence, refusals and measured bytes over real WASM
 node --test animator/mcp/tests/standalone-walk-cycle-gait.mjs # walk-cycle gait: authored roles, planted feet, proportions, style, locks, undo and unsupported rigs
+node --test animator/mcp/tests/standalone-motion-intents.mjs # composed smooth, reduce, retime, pin, mirror, anticipation and follow-through over real WASM
 node --test animator/mcp/tests/standalone-preview-rollback.mjs # documented inspect, preview, commit and rollback round trip
 node --test animator/mcp/tests/standalone-native-preview.mjs # native preview arguments, containment, failures, immutable store and stdio dispatch
 node --test animator/mcp/tests/standalone-storyboard.mjs # storyboard frames, budgets, event/issue sampling and handle expiry
 node --test animator/mcp/tests/standalone-storyboard-detail.mjs # detail crop, poses and onion from a stored sheet, staleness and bounds
+node --test animator/mcp/tests/standalone-storyboard-representative.mjs # representative selection, context reservation, categories and budgets over real WASM
 node --test animator/mcp/tests/storyboard-native-preview.mjs # real sidecar sheet: cells, camera, frame map, handles and budgets (needs the built sidecar, skips without it)
 node --test animator/mcp/tests/standalone-compare.mjs # comparison arguments, seconds/phase planning, budgets, composition and discovery
 node --test animator/mcp/tests/standalone-compare-native.mjs # real sidecar comparison: labelled rows/columns and samples under runs/compare-native (needs the built sidecar, skips without it)

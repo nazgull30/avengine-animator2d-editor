@@ -166,6 +166,8 @@ Every call below returns a JSON string; `JSON.parse` it. On success:
 | `retarget_json(request)` | `{ ok: true, revision, clip }` |
 | `generate_breathing_json(request)` | `{ ok: true, revision, clip }` |
 | `generate_walk_cycle_json(request)` | `{ ok: true, revision, clip }` |
+| `generate_anticipation_json(request)` | `{ ok: true, revision, clip }` |
+| `generate_follow_through_json(request)` | `{ ok: true, revision, clip }` |
 | `preview_motion_variants_json(input)` | `{ ok: true, revision, variants }` |
 | `export_json()` | `{ ok: true, revision, format: "json", document: "<pretty JSON text>" }` |
 | `export_ron()` | `{ ok: true, revision, format: "ron", document: "<RON text>" }` |
@@ -494,6 +496,18 @@ Every call below returns a JSON string; `JSON.parse` it. On success:
   base_revision? }`. It generates an editable looping walk-cycle clip for the
   explicitly bound limbs and optional torso bob. Success and read-only preview
   semantics are the same as `generate_breathing_json`.
+- `generate_anticipation_json` takes `{ clip, name?, node, duration_s,
+  translation_units, rotation_rad, easing, base_revision? }` and generates an
+  editable one-shot anticipation clip that ramps the bound node from its
+  authored `local` to the prepared pose. Success and read-only preview
+  semantics are the same as `generate_breathing_json`.
+- `generate_follow_through_json` takes `{ clip, name?, node, duration_s,
+  lead_stop_s, translation_units, rotation_rad, oscillations, damping, easing,
+  base_revision? }` and generates an editable one-shot follow-through clip
+  that holds the authored `local` through `lead_stop_s`, then oscillates around
+  it with amplitudes shrinking by `damping` and settles at the baseline.
+  Success and read-only preview semantics are the same as
+  `generate_breathing_json`.
 - `preview_motion_variants_json` takes `{ request, times_s?, nodes? }` where
   `request` is the closed `MotionVariantsRequest` and both optional lists are
   bounded (16 times, 32 nodes). It returns `{ ok, revision, variants }` where
