@@ -1,0 +1,402 @@
+// Frame-number and timestamp labels painted into a storyboard sheet.
+//
+// The preview tools keep owning the artwork: `animator_preview` and
+// `animator_native_preview` return exactly the cells and the framing they
+// always did. This module decorates that returned PNG in one place, so the
+// bridge and standalone paths produce the same labelled image and no preview
+// schema changes. Each cell keeps every artwork pixel; a small opaque chip in
+// its bottom-left corner carries the frame number, the sampled time and an
+// explicit irregular-sampling marker, drawn from a bundled 5x7 bitmap font at a
+// whole-pixel scale so the label is readable, high contrast and reproducible.
+//
+// The PNG reader here accepts what both renderers emit (8-bit truecolour, with
+// or without alpha, non-interlaced) and the writer produces 8-bit RGBA, so a
+// decoded sheet is pixel-identical to the decorated one. `readLabelText` is the
+// inverse of painting for the same geometry, which lets the receipts assert the
+// label content from the image itself rather than from the frame map.
+
+import { deflateSync, inflateSync } from "node:zlib";
+
+/** Opaque chip colour: near-black, so white or amber ink keeps full contrast. */
+const CHIP = [5, 8, 13];
+/** Regular label ink. */
+const INK = [255, 255, 255];
+/** Irregular-sampling ink, warm so the marker reads as a warning. */
+const INK_IRREGULAR = [255, 176, 32];
+
+/** Glyph box and advance of the bundled font, in font pixels. */
+const GLYPH_WIDTH = 5;
+const GLYPH_HEIGHT = 7;
+const ADVANCE = 6;
+/** Line gap and chip padding, in font pixels. */
+const LINE_GAP = 2;
+const PADDING = 2;
+
+/** The characters a label needs: frame numbers, seconds and the marker. */
+const GLYPHS = {
+  "0": ["01110", "10001", "10011", "10101", "11001", "10001", "01110"],
+  "1": ["00100", "01100", "00100", "00100", "00100", "00100", "01110"],
+  "2": ["01110", "10001", "00001", "00010", "00100", "01000", "11111"],
+  "3": ["11110", "00001", "00001", "01110", "00001", "00001", "11110"],
+  "4": ["00010", "00110", "01010", "10010", "11111", "00010", "00010"],
+  "5": ["11111", "10000", "11110", "00001", "00001", "10001", "01110"],
+  "6": ["00110", "01000", "10000", "11110", "10001", "10001", "01110"],
+  "7": ["11111", "00001", "00010", "00100", "01000", "01000", "01000"],
+  "8": ["01110", "10001", "10001", "01110", "10001", "10001", "01110"],
+  "9": ["01110", "10001", "10001", "01111", "00001", "00010", "01100"],
+  "#": ["01010", "01010", "11111", "01010", "11111", "01010", "01010"],
+  ".": ["00000", "00000", "00000", "00000", "00000", "01100", "01100"],
+  s: ["00000", "01110", "10000", "01110", "00001", "00001", "11110"],
+  "!": ["00100", "00100", "00100", "00100", "00100", "00000", "00100"],
+};
+
+/** Font masks kept as row strings, so painting and reading share one table. */
+const MASKS = new Map(
+  Object.entries(GLYPHS).map(([character, rows]) => [character, rows.join("")]),
+);
+const MASK_TO_CHARACTER = new Map(
+  [...MASKS].map(([character, mask]) => [mask, character]),
+);
+
+/** One label failure a caller can report rather than a half-decorated sheet. */
+export class LabelError extends Error {
+  constructor(code, message) {
+    super(message);
+    this.name = "LabelError";
+    this.code = code;
+  }
+}
+
+// --- PNG --------------------------------------------------------------------
+
+const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+
+/** One CRC-32 table, built once for the writer. */
+const CRC_TABLE = (() => {
+  const table = new Uint32Array(256);
+  for (let index = 0; index < 256; index += 1) {
+    let value = index;
+    for (let bit = 0; bit < 8; bit += 1) {
+      value = value & 1 ? 0xedb88320 ^ (value >>> 1) : value >>> 1;
+    }
+    table[index] = value >>> 0;
+  }
+  return table;
+})();
+
+function crc32(bytes) {
+  let crc = 0xffffffff;
+  for (const byte of bytes) crc = CRC_TABLE[(crc ^ byte) & 0xff] ^ (crc >>> 8);
+  return (crc ^ 0xffffffff) >>> 0;
+}
+
+function chunk(type, data) {
+  const length = Buffer.alloc(4);
+  length.writeUInt32BE(data.length);
+  const body = Buffer.concat([Buffer.from(type, "ascii"), data]);
+  const crc = Buffer.alloc(4);
+  crc.writeUInt32BE(crc32(body));
+  return Buffer.concat([length, body, crc]);
+}
+
+/**
+ * Decode an 8-bit, non-interlaced truecolour PNG into RGBA8 pixels.
+ *
+ * The two renderers in this repository emit colour types 2 and 6 only, so
+ * anything else is reported instead of averaged into a wrong-looking sheet.
+ */
+export function decodePng(buffer) {
+  if (!Buffer.isBuffer(buffer) || buffer.length < 8 || !buffer.subarray(0, 8).equals(PNG_SIGNATURE)) {
+    throw new LabelError("png_invalid", "the preview image is not a PNG");
+  }
+  let at = 8;
+  let width = 0;
+  let height = 0;
+  let depth = 0;
+  let type = 0;
+  let interlace = 0;
+  const chunks = [];
+  while (at + 8 <= buffer.length) {
+    const length = buffer.readUInt32BE(at);
+    const kind = buffer.toString("ascii", at + 4, at + 8);
+    const data = buffer.subarray(at + 8, at + 8 + length);
+    at += length + 12;
+    if (kind === "IHDR") {
+      width = data.readUInt32BE(0);
+      height = data.readUInt32BE(4);
+      depth = data[8];
+      type = data[9];
+      interlace = data[12];
+    } else if (kind === "IDAT") chunks.push(data);
+    else if (kind === "IEND") break;
+  }
+  if (depth !== 8) throw new LabelError("png_unsupported", `only 8-bit PNG sheets are labelled, got ${depth}`);
+  if (interlace !== 0) throw new LabelError("png_unsupported", "interlaced PNG sheets are not labelled");
+  const channels = type === 6 ? 4 : type === 2 ? 3 : 0;
+  if (!channels) throw new LabelError("png_unsupported", `unsupported PNG colour type ${type}`);
+  if (!width || !height) throw new LabelError("png_invalid", "the PNG sheet has no size");
+  const raw = inflateSync(Buffer.concat(chunks));
+  const stride = width * channels;
+  if (raw.length < height * (stride + 1)) {
+    throw new LabelError("png_invalid", "the PNG pixel data is shorter than its header promises");
+  }
+  const pixels = Buffer.alloc(width * height * 4);
+  const previous = Buffer.alloc(stride);
+  const current = Buffer.alloc(stride);
+  let read = 0;
+  for (let y = 0; y < height; y += 1) {
+    const filter = raw[read++];
+    const line = raw.subarray(read, read + stride);
+    read += stride;
+    for (let x = 0; x < stride; x += 1) {
+      const left = x >= channels ? current[x - channels] : 0;
+      const up = previous[x];
+      const upLeft = x >= channels ? previous[x - channels] : 0;
+      const value = line[x];
+      let decoded;
+      if (filter === 0) decoded = value;
+      else if (filter === 1) decoded = value + left;
+      else if (filter === 2) decoded = value + up;
+      else if (filter === 3) decoded = value + ((left + up) >> 1);
+      else if (filter === 4) {
+        const p = left + up - upLeft;
+        const pa = Math.abs(p - left);
+        const pb = Math.abs(p - up);
+        const pc = Math.abs(p - upLeft);
+        decoded = value + (pa <= pb && pa <= pc ? left : pb <= pc ? up : upLeft);
+      } else throw new LabelError("png_invalid", `unknown PNG filter ${filter}`);
+      current[x] = decoded & 255;
+    }
+    for (let x = 0; x < width; x += 1) {
+      const to = (y * width + x) * 4;
+      const from = x * channels;
+      pixels[to] = current[from];
+      pixels[to + 1] = current[from + 1];
+      pixels[to + 2] = current[from + 2];
+      pixels[to + 3] = channels === 4 ? current[from + 3] : 255;
+    }
+    current.copy(previous);
+  }
+  return { width, height, pixels };
+}
+
+/** Encode RGBA8 pixels as one 8-bit, non-interlaced PNG. */
+export function encodePng({ width, height, pixels }) {
+  const header = Buffer.alloc(13);
+  header.writeUInt32BE(width, 0);
+  header.writeUInt32BE(height, 4);
+  header[8] = 8;
+  header[9] = 6;
+  const stride = width * 4;
+  const rows = Buffer.alloc((stride + 1) * height);
+  for (let y = 0; y < height; y += 1) {
+    const to = y * (stride + 1);
+    rows[to] = 0;
+    pixels.copy(rows, to + 1, y * stride, (y + 1) * stride);
+  }
+  return Buffer.concat([
+    PNG_SIGNATURE,
+    chunk("IHDR", header),
+    chunk("IDAT", deflateSync(rows, { level: 9 })),
+    chunk("IEND", Buffer.alloc(0)),
+  ]);
+}
+
+// --- geometry ---------------------------------------------------------------
+
+/**
+ * Whole-pixel label geometry for one sheet.
+ *
+ * The scale follows the cell side, then steps down until the widest label fits
+ * the cell, so a 64px cell still carries a readable label and a 512px cell does
+ * not grow an unreadable blob. Every value is an integer, which keeps painting
+ * and `readLabelText` aligned to the same pixels.
+ */
+export function labelGeometry({ cell_width: cellWidth, cell_height: cellHeight, max_chars: maxChars }) {
+  let scale = Math.max(1, Math.min(6, Math.floor(cellHeight / 64) + 1));
+  let inset = 2 * scale;
+  const chipWidth = () => maxChars * ADVANCE * scale - scale + 2 * PADDING * scale;
+  while (scale > 1 && chipWidth() > cellWidth - 2 * inset) {
+    scale -= 1;
+    inset = 2 * scale;
+  }
+  return {
+    scale,
+    inset,
+    advance: ADVANCE * scale,
+    glyph_width: GLYPH_WIDTH * scale,
+    glyph_height: GLYPH_HEIGHT * scale,
+    line_gap: LINE_GAP * scale,
+    padding: PADDING * scale,
+    chip_width: chipWidth(),
+    chip_height: 2 * GLYPH_HEIGHT * scale + LINE_GAP * scale + 2 * PADDING * scale,
+    ink: INK,
+    ink_irregular: INK_IRREGULAR,
+    chip: CHIP,
+  };
+}
+
+/** The chip rect of one row-major cell inside the sheet. */
+export function labelChip(layout, geometry, index) {
+  const column = index % layout.columns;
+  const row = Math.floor(index / layout.columns);
+  return {
+    x: column * layout.cell_width + geometry.inset,
+    y: row * layout.cell_height + layout.cell_height - geometry.inset - geometry.chip_height,
+    width: geometry.chip_width,
+    height: geometry.chip_height,
+  };
+}
+
+/** The text a cell carries: the frame number line and the timestamp line. */
+export function labelLines(frame, timeS, irregular, decimals = 3) {
+  return [`#${frame}${irregular ? "!" : ""}`, `${timeS.toFixed(decimals)}s`];
+}
+
+/** Pixel x of one glyph inside a line, on the shared 6-pixel advance. */
+const glyphX = (originX, geometry, index) => originX + index * geometry.advance;
+
+function fillRect(pixels, width, rect, color) {
+  const x0 = Math.max(0, rect.x);
+  const y0 = Math.max(0, rect.y);
+  const x1 = Math.min(width, rect.x + rect.width);
+  for (let y = y0; y < rect.y + rect.height; y += 1) {
+    for (let x = x0; x < x1; x += 1) {
+      const at = (y * width + x) * 4;
+      pixels[at] = color[0];
+      pixels[at + 1] = color[1];
+      pixels[at + 2] = color[2];
+      pixels[at + 3] = 255;
+    }
+  }
+}
+
+function drawText(pixels, width, geometry, text, originX, originY, color) {
+  for (let index = 0; index < text.length; index += 1) {
+    const mask = MASKS.get(text[index]);
+    if (!mask) continue;
+    const x = glyphX(originX, geometry, index);
+    for (let row = 0; row < GLYPH_HEIGHT; row += 1) {
+      for (let column = 0; column < GLYPH_WIDTH; column += 1) {
+        if (mask[row * GLYPH_WIDTH + column] !== "1") continue;
+        fillRect(
+          pixels,
+          width,
+          {
+            x: x + column * geometry.scale,
+            y: originY + row * geometry.scale,
+            width: geometry.scale,
+            height: geometry.scale,
+          },
+          color,
+        );
+      }
+    }
+  }
+}
+
+/**
+ * Paint the labels of every cell into one decoded sheet, in place.
+ *
+ * @returns {{geometry: object, chips: object[], texts: string[][]}}
+ */
+export function paintLabels(image, { layout, frames }) {
+  const linesOf = (decimals) =>
+    frames.map((frame) => labelLines(frame.frame, frame.time_s, frame.irregular === true, decimals));
+  const widest = (lines) =>
+    lines.reduce((longest, pair) => Math.max(longest, ...pair.map((line) => line.length)), 1);
+  const geometryOf = (lines) =>
+    labelGeometry({
+      cell_width: layout.cell_width,
+      cell_height: layout.cell_height,
+      max_chars: widest(lines),
+    });
+  // A narrow cell that cannot hold three decimals drops to two and then one, so
+  // a long clip still carries a complete label inside its own cell.
+  let lines = linesOf(3);
+  let geometry = geometryOf(lines);
+  for (const decimals of [2, 1]) {
+    if (geometry.chip_width + 2 * geometry.inset <= layout.cell_width) break;
+    lines = linesOf(decimals);
+    geometry = geometryOf(lines);
+  }
+  const chips = [];
+  lines.forEach((pair, index) => {
+    const chip = labelChip(layout, geometry, index);
+    fillRect(image.pixels, image.width, chip, CHIP);
+    const originX = chip.x + geometry.padding;
+    const originY = chip.y + geometry.padding;
+    drawText(
+      image.pixels,
+      image.width,
+      geometry,
+      pair[0],
+      originX,
+      originY,
+      frames[index].irregular === true ? INK_IRREGULAR : INK,
+    );
+    drawText(
+      image.pixels,
+      image.width,
+      geometry,
+      pair[1],
+      originX,
+      originY + geometry.glyph_height + geometry.line_gap,
+      INK,
+    );
+    chips.push(chip);
+  });
+  return { geometry, chips, texts: lines };
+}
+
+/**
+ * Read the label text back out of one sheet, cell by cell.
+ *
+ * Every glyph pixel is sampled at the centre of its scaled cell, so a label read
+ * from a returned PNG is the assertion that the image really carries the frame
+ * number and timestamp, not just that the frame map says so.
+ */
+export function readLabelText(image, { layout, geometry, chips }) {
+  const ink = (x, y) => {
+    if (x < 0 || y < 0 || x >= image.width || y >= image.height) return false;
+    const at = (y * image.width + x) * 4;
+    return image.pixels[at] + image.pixels[at + 1] + image.pixels[at + 2] > 240;
+  };
+  const readLine = (chip, lineY) => {
+    let text = "";
+    const right = chip.x + geometry.padding;
+    for (let index = 0; glyphX(right, geometry, index) + geometry.glyph_width <= chip.x + chip.width; index += 1) {
+      const x = glyphX(chip.x + geometry.padding, geometry, index);
+      let mask = "";
+      for (let row = 0; row < GLYPH_HEIGHT; row += 1) {
+        for (let column = 0; column < GLYPH_WIDTH; column += 1) {
+          const half = Math.floor(geometry.scale / 2);
+          mask += ink(x + column * geometry.scale + half, lineY + row * geometry.scale + half)
+            ? "1"
+            : "0";
+        }
+      }
+      if (mask === "0".repeat(GLYPH_WIDTH * GLYPH_HEIGHT)) break;
+      text += MASK_TO_CHARACTER.get(mask) ?? "?";
+    }
+    return text;
+  };
+  return chips.map((chip) => [
+    readLine(chip, chip.y + geometry.padding),
+    readLine(chip, chip.y + geometry.padding + geometry.glyph_height + geometry.line_gap),
+  ]);
+}
+
+/** WCAG contrast ratio of two RGB colours, rounded for a text receipt. */
+export function contrastRatio(foreground, background) {
+  const luminance = (color) => {
+    const channel = (value) => {
+      const scaled = value / 255;
+      return scaled <= 0.03928 ? scaled / 12.92 : ((scaled + 0.055) / 1.055) ** 2.4;
+    };
+    return 0.2126 * channel(color[0]) + 0.7152 * channel(color[1]) + 0.0722 * channel(color[2]);
+  };
+  const a = luminance(foreground);
+  const b = luminance(background);
+  return Number(((Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05)).toFixed(2));
+}

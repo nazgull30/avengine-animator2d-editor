@@ -21,6 +21,13 @@
 
 import { randomBytes } from "node:crypto";
 
+import {
+  contrastRatio,
+  decodePng,
+  encodePng,
+  paintLabels,
+} from "./image-labels.mjs";
+
 /** The additive tool this module implements. */
 export const STORYBOARD_TOOL = "animator_storyboard";
 
@@ -663,6 +670,36 @@ async function eventTimes(owner, clip) {
 }
 
 /**
+ * Paint the frame labels into one returned sheet.
+ *
+ * The preview tools keep returning the artwork they always did; this is the one
+ * place a storyboard adds pixels. A sheet whose PNG shape the reader does not
+ * accept is refused rather than returned unlabelled, because a frame map beside
+ * an unlabelled image is exactly what this step exists to prevent.
+ */
+function decoratedSheet(image, { layout, frames }) {
+  let decoded;
+  try {
+    decoded = decodePng(Buffer.from(image.data, "base64"));
+  } catch (error) {
+    return {
+      ok: false,
+      code: "preview_unsupported",
+      message: `cannot label the returned sheet: ${error instanceof Error ? error.message : String(error)}`,
+    };
+  }
+  const painted = paintLabels(decoded, { layout, frames });
+  return {
+    ok: true,
+    data: encodePng(decoded).toString("base64"),
+    geometry: painted.geometry,
+    chips: painted.chips,
+    texts: painted.texts,
+    contrast: contrastRatio(painted.geometry.ink, painted.geometry.chip),
+  };
+}
+
+/**
  * Compose the storyboard tool over one document owner.
  *
  * Bridge mode leaves `animator_preview` untouched and only adds one name;
@@ -786,7 +823,6 @@ export function composeStoryboard(
     }
     const image = imageOf(rendered);
     if (!image) return fail(undefined, "preview_failed", "the preview renderer returned no image");
-    const bytes = imageBytes(image.data);
     const renderedEnvelope = envelopeOf(rendered);
     const revision = Number.isSafeInteger(renderedEnvelope?.revision)
       ? renderedEnvelope.revision
@@ -822,14 +858,6 @@ export function composeStoryboard(
           ` layout of ${layout.cell_width}x${layout.cell_height} cells is ${layout.width}x${layout.height}`,
       );
     }
-    if (bytes > request.image_budget.max_bytes) {
-      return fail(
-        revision,
-        "image_budget_exceeded",
-        `the sheet encoded to ${bytes} bytes, over the ${request.image_budget.max_bytes} byte budget; lower cell_width, cell_height or sample_count`,
-        { bytes, max_bytes: request.image_budget.max_bytes },
-      );
-    }
     const frames = plan.plan.map((entry, index) => {
       const column = index % layout.columns;
       const row = Math.floor(index / layout.columns);
@@ -847,6 +875,21 @@ export function composeStoryboard(
         ...(irregular ? { irregular: true } : {}),
       };
     });
+    const labelled = decoratedSheet(image, { layout, frames });
+    if (!labelled.ok) return fail(revision, labelled.code, labelled.message);
+    const bytes = imageBytes(labelled.data);
+    if (bytes > request.image_budget.max_bytes) {
+      return fail(
+        revision,
+        "image_budget_exceeded",
+        `the labelled sheet encoded to ${bytes} bytes, over the ${request.image_budget.max_bytes} byte budget; lower cell_width, cell_height or sample_count`,
+        { bytes, max_bytes: request.image_budget.max_bytes },
+      );
+    }
+    labelled.texts.forEach((lines, index) => {
+      frames[index].label_lines = lines;
+      frames[index].label_chip = labelled.chips[index];
+    });
     const body = {
       ...(revision !== undefined ? { revision } : {}),
       clip: request.clip,
@@ -862,13 +905,31 @@ export function composeStoryboard(
       regular: plan.irregular.length === 0,
       irregular: plan.irregular,
       layout,
-      image: { mime: image.mimeType, bytes, max_bytes: request.image_budget.max_bytes, local_only: true },
+      labels: {
+        painted: true,
+        font: "5x7",
+        scale: labelled.geometry.scale,
+        geometry: labelled.geometry,
+        chip: { width: labelled.geometry.chip_width, height: labelled.geometry.chip_height },
+        chip_color: labelled.geometry.chip,
+        ink: labelled.geometry.ink,
+        irregular_ink: labelled.geometry.ink_irregular,
+        contrast: labelled.contrast,
+        irregular_marked: plan.irregular.length > 0,
+      },
+      image: {
+        mime: image.mimeType,
+        bytes,
+        max_bytes: request.image_budget.max_bytes,
+        local_only: true,
+        labels_painted: true,
+      },
       ...(plan.issue_count !== undefined ? { issue_count: plan.issue_count } : {}),
       discovery,
       frames,
     };
     const stored = handles.put(revision ?? 0, body);
-    return succeed({ ...body, ...stored }, image);
+    return succeed({ ...body, ...stored }, { data: labelled.data, mimeType: image.mimeType });
   }
 
   return {

@@ -27,6 +27,7 @@ import { fileURLToPath } from "node:url";
 import { createServer } from "vite";
 import { spawnServer } from "./mcp-process.mjs";
 import { decodePng, paintMetrics } from "./png-metrics.mjs";
+import { contrastRatio, readLabelText } from "../../mcp/image-labels.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const editor = resolve(HERE, "..");
@@ -264,6 +265,21 @@ try {
     [0, 0.5, 1, 1.5],
   );
   assert.deepEqual(sheet.body.discovery, ["animator_inspect", "animator_analyze"]);
+  const sheetImage = decodePng(Buffer.from(pngOf(sheet), "base64"));
+  const sheetLabels = readLabelText(sheetImage, {
+    layout,
+    geometry: sheet.body.labels.geometry,
+    chips: sheet.body.frames.map((frame) => frame.label_chip),
+  });
+  assert.deepEqual(sheetLabels, sheet.body.frames.map((frame) => frame.label_lines));
+  assert.deepEqual(sheetLabels, [
+    ["#0", "0.000s"],
+    ["#12", "0.500s"],
+    ["#24", "1.000s"],
+    ["#36", "1.500s"],
+  ]);
+  assert.ok(contrastRatio(sheet.body.labels.ink, sheet.body.labels.chip_color) >= 7);
+  assert.equal(sheet.body.labels.irregular_marked, false);
   await writeFile(join(captureDir, "sheet.png"), Buffer.from(pngOf(sheet), "base64"));
   await writeFile(
     join(captureDir, "receipt.json"),
@@ -272,6 +288,7 @@ try {
         clip: sheet.body.clip,
         revision: sheet.body.revision,
         layout,
+        labels: sheet.body.labels,
         image: sheet.body.image,
         text_bytes: textBytes(sheet),
         base64_bytes: pngOf(sheet).length,
@@ -354,17 +371,67 @@ try {
   const mappedPng = decodePng(Buffer.from(pngOf(mapped), "base64"));
   assert.equal(mappedPng.width, mapped.body.layout.width);
   assert.equal(mappedPng.height, mapped.body.layout.height);
+  const mappedLabels = readLabelText(mappedPng, {
+    layout: mapped.body.layout,
+    geometry: mapped.body.labels.geometry,
+    chips: mapped.body.frames.map((frame) => frame.label_chip),
+  });
+  assert.deepEqual(mappedLabels, [
+    ["#0", "0.000s"],
+    ["#2!", "0.100s"],
+    ["#24!", "1.000s"],
+  ]);
+  assert.deepEqual(mappedLabels, mapped.body.frames.map((frame) => frame.label_lines));
+  assert.equal(mapped.body.labels.irregular_marked, true);
+  await writeFile(join(captureDir, "sheet-frame-map.png"), Buffer.from(pngOf(mapped), "base64"));
   console.log(`frame map: ${mapped.body.frames.map((frame) => frame.label).join(" | ")}`);
+  console.log(
+    `labels read from pixels: ${mappedLabels.map((pair) => pair.join(" ")).join(" | ")}, ` +
+      `contrast ${mapped.body.labels.contrast}:1 at scale ${mapped.body.labels.scale}`,
+  );
 
   // --- 4. a one-sample request is one labelled cell
   const one = await storyboard({ clip: "wave", times_s: [0.75] });
   assert.equal(one.body.sample_count, 1);
-  assert.deepEqual(one.body.frames, [
-    { index: 0, cell: { column: 0, row: 0 }, frame: 18, time_s: 0.75, label: "#18 0.750s" },
-  ]);
+  assert.equal(one.body.frames.length, 1);
+  const [oneFrame] = one.body.frames;
+  assert.deepEqual(oneFrame.cell, { column: 0, row: 0 });
+  assert.equal(oneFrame.frame, 18);
+  assert.equal(oneFrame.time_s, 0.75);
+  assert.equal(oneFrame.label, "#18 0.750s");
   const onePng = decodePng(Buffer.from(pngOf(one), "base64"));
   assert.equal(onePng.width, one.body.layout.cell_width);
   assert.equal(onePng.height, one.body.layout.cell_height);
+
+  // --- 4b. a tight byte budget still returns one labelled sheet
+  const narrow = await storyboard({
+    clip: "wave",
+    times_s: [0.5],
+    layout: { cell_width: 64, cell_height: 64 },
+  });
+  assert.equal(narrow.result.isError, false, narrow.result.content[0].text);
+  const narrowPng = decodePng(Buffer.from(pngOf(narrow), "base64"));
+  const narrowLabels = readLabelText(narrowPng, {
+    layout: narrow.body.layout,
+    geometry: narrow.body.labels.geometry,
+    chips: narrow.body.frames.map((frame) => frame.label_chip),
+  });
+  assert.deepEqual(narrowLabels, [["#12", "0.500s"]]);
+  const narrowBytes = Buffer.from(pngOf(narrow), "base64").length;
+  assert.equal(narrow.body.image.bytes, narrowBytes);
+  const tight = await storyboard({
+    clip: "wave",
+    times_s: [0.5],
+    layout: { cell_width: 64, cell_height: 64 },
+    image_budget: { max_bytes: narrowBytes + 64, max_pixels: 4_096 },
+  });
+  assert.equal(tight.result.isError, false, tight.result.content[0].text);
+  assert.equal(tight.body.image.labels_painted, true);
+  await writeFile(join(captureDir, "sheet-tight.png"), Buffer.from(pngOf(tight), "base64"));
+  console.log(
+    `tight budget: 64px labelled cell ${narrowBytes} B accepted at ${narrowBytes + 64} B, ` +
+      `text ${narrowLabels.map((pair) => pair.join(" ")).join(" | ")}`,
+  );
 
   // --- 5. the handle replays without a second render and goes stale
   const first = await storyboard({ clip: "wave", times_s: [0, 1] });

@@ -34,6 +34,7 @@ import {
   StoryboardError,
   STORYBOARD_TOOL,
 } from "../storyboard.mjs";
+import { contrastRatio, decodePng, labelLines, readLabelText } from "../image-labels.mjs";
 import { composeTargets } from "../server.mjs";
 import { createStandalone } from "../standalone.mjs";
 
@@ -389,6 +390,9 @@ describe("storyboard layout and budget", () => {
   test("labels carry a frame number and a three-decimal timestamp", () => {
     assert.equal(labelOf(1 / 24), "#1 0.042s");
     assert.equal(labelOf(1.5), "#36 1.500s");
+    assert.deepEqual(labelLines(0, 0, false), ["#0", "0.000s"]);
+    assert.deepEqual(labelLines(2, 0.1, true), ["#2!", "0.100s"]);
+    assert.deepEqual(labelLines(2, 0.1, true, 1), ["#2!", "0.1s"]);
   });
 });
 
@@ -490,16 +494,93 @@ describe("composed storyboard tool over a real document", () => {
     assert.equal(fallback.issue_count, 0);
   });
 
-  test("a one-sample request is exactly one labelled cell", async () => {
-    const envelope = envelopeOf(
-      await tool.call(STORYBOARD_TOOL, { project: "storyboard", clip: "hold", sample_count: 1 }),
+  test("the returned sheet carries readable labels on every cell", async () => {
+    const result = await tool.call(STORYBOARD_TOOL, {
+      project: "storyboard",
+      clip: "wave",
+      times_s: [0, 0.1, 1.0],
+    });
+    const envelope = envelopeOf(result);
+    const layout = envelope.layout;
+    const image = decodePng(Buffer.from(result.content[1].data, "base64"));
+    assert.equal(image.width, layout.width);
+    assert.equal(image.height, layout.height);
+    assert.equal(envelope.regular, false);
+    assert.equal(envelope.labels.painted, true);
+    assert.equal(envelope.labels.irregular_marked, true);
+    assert.ok(contrastRatio(envelope.labels.ink, envelope.labels.chip_color) >= 7);
+    const geometry = envelope.labels.geometry;
+    for (const frame of envelope.frames) {
+      const chip = frame.label_chip;
+      assert.ok(chip.x >= 0 && chip.y >= 0);
+      assert.ok(chip.x + chip.width <= layout.columns * layout.cell_width);
+      const cellRight = (frame.cell.column + 1) * layout.cell_width;
+      const cellBottom = (frame.cell.row + 1) * layout.cell_height;
+      assert.ok(chip.x + chip.width <= cellRight, `${frame.index} label leaves its cell`);
+      assert.ok(chip.y + chip.height <= cellBottom, `${frame.index} label leaves its cell`);
+    }
+    const read = readLabelText(image, {
+      layout,
+      geometry,
+      chips: envelope.frames.map((frame) => frame.label_chip),
+    });
+    assert.deepEqual(
+      read,
+      envelope.frames.map((frame) => frame.label_lines),
+      "the pixels do not carry the frame map text",
     );
+    assert.deepEqual(read, [
+      ["#0", "0.000s"],
+      ["#2!", "0.100s"],
+      ["#24!", "1.000s"],
+    ]);
+    // The irregular marker is the only warm ink; a regular cell stays white.
+    assert.equal(envelope.frames[0].label_chip.y, envelope.frames[2].label_chip.y);
+    const scan = (chip) => {
+      const counts = { ink: 0, irregular: 0, chip: 0 };
+      for (let y = chip.y; y < chip.y + chip.height; y += 1) {
+        for (let x = chip.x; x < chip.x + chip.width; x += 1) {
+          const at = (y * image.width + x) * 4;
+          const pixel = [image.pixels[at], image.pixels[at + 1], image.pixels[at + 2]];
+          if (pixel.join() === envelope.labels.ink.join()) counts.ink += 1;
+          else if (pixel.join() === envelope.labels.irregular_ink.join()) counts.irregular += 1;
+          else if (pixel.join() === envelope.labels.chip_color.join()) counts.chip += 1;
+        }
+      }
+      return counts;
+    };
+    const regular = scan(envelope.frames[0].label_chip);
+    assert.ok(regular.ink > 0, "a regular label has no white ink");
+    assert.equal(regular.irregular, 0, "a regular label carries warning ink");
+    const marked = scan(envelope.frames[1].label_chip);
+    assert.ok(marked.irregular > 0, "an irregular label carries no warning ink");
+    assert.ok(marked.ink > 0, "an irregular label has no white timestamp ink");
+    assert.ok(marked.chip > 0, "the label chip is not opaque behind its text");
+    console.log(
+      `labels: ${read.map((pair) => pair.join(" ")).join(" | ")}, contrast ${envelope.labels.contrast}:1, ` +
+        `scale ${geometry.scale}, chip ${geometry.chip_width}x${geometry.chip_height}`,
+    );
+  });
+
+  test("a one-sample request is exactly one labelled cell", async () => {
+    const result = await tool.call(STORYBOARD_TOOL, {
+      project: "storyboard",
+      clip: "hold",
+      sample_count: 1,
+    });
+    const envelope = envelopeOf(result);
     assert.equal(envelope.sample_count, 1);
     assert.equal(envelope.duration_s, 0.1);
     assert.equal(envelope.layout.columns, 1);
-    assert.deepEqual(envelope.frames, [
-      { index: 0, cell: { column: 0, row: 0 }, frame: 0, time_s: 0, label: "#0 0.000s" },
-    ]);
+    assert.equal(envelope.frames.length, 1);
+    const [frame] = envelope.frames;
+    assert.deepEqual(frame.cell, { column: 0, row: 0 });
+    assert.equal(frame.frame, 0);
+    assert.equal(frame.time_s, 0);
+    assert.equal(frame.label, "#0 0.000s");
+    assert.deepEqual(frame.label_lines, ["#0", "0.000s"]);
+    assert.equal(envelope.labels.painted, true);
+    assert.equal(envelope.image.labels_painted, true);
   });
 
   test("the frame map handle replays without a second render and expires", async () => {

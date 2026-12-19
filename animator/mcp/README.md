@@ -56,6 +56,7 @@ host sets these; no tool argument chooses the executable or the root.
 | `preview.mjs` | Bounded document diff for `animator_apply { preview: true }` and the two-proposal sample comparison |
 | `native-preview.mjs` | Standalone-only `animator_native_preview`: strict arguments, allowed-root containment and the prebuilt Rust sidecar |
 | `storyboard.mjs` | `animator_storyboard`: pure frame-map planning, image budget and the revision-bound handle over either preview owner |
+| `image-labels.mjs` | PNG reader/writer, 5x7 label font and the painted frame chip a storyboard adds to each returned cell |
 | `bridge.mjs` | Loopback WebSocket client transport; `createBridge()` |
 | `bridge-protocol.mjs`, `bridge-validators.mjs` | Bridge wire types, framing, auth and argument/result validation |
 | `tools.json` | The single copy of the twenty-two `tools/list` definitions, mode-only tools last |
@@ -491,12 +492,26 @@ uniform grid.
 
 The result is one bounded image plus a compact text envelope: `revision`,
 `duration_s`, `looping`, `range`, `sampling`, `nominal_s`, `regular`,
-`irregular`, `layout`, `image` (`bytes`, `max_bytes`, `local_only`), the
-metadata tools it read in `discovery`, and one `frames` entry per cell with
-`index`, `cell`, `frame` at 24 fps, `time_s`, a readable `label` (`#18 0.750s`)
-and its `kind` or `wrapped`/`irregular` flags. The labels and timestamps are
-text in the frame map: the preview renderers paint the artwork only, so a
-sheet carries no glyphs and a reader pairs each cell with its label by index.
+`irregular`, `layout`, `labels`, `image` (`bytes`, `max_bytes`, `local_only`,
+`labels_painted`), the metadata tools it read in `discovery`, and one `frames`
+entry per cell with `index`, `cell`, `frame` at 24 fps, `time_s`, a readable
+`label` (`#18 0.750s`), the two `label_lines` painted into that cell and its
+`label_chip` rect, plus its `kind` or `wrapped`/`irregular` flags.
+
+The returned sheet is labelled in the pixels, not only in the frame map. After
+the preview owner renders the cell grid, the planner decodes that PNG, paints an
+opaque near-black chip in each cell's bottom-left corner with the frame number
+and the sampled timestamp from a 5x7 bitmap font, and re-encodes the sheet
+losslessly, so every artwork pixel outside the chip is unchanged and both render
+paths return the same kind of image. White ink on the dark chip measures a
+20:1 contrast ratio, the chip scale follows the cell side (whole-pixel only, 64
+px cells included) and the timestamp drops from three to two or one decimal only
+when a narrow cell cannot fit it. A cell whose interval differs from the nominal
+step carries an explicit `!` in the frame line, drawn in a warm amber ink, so
+irregular sampling is visible in the image rather than inferred from cell order;
+the frame map keeps the same `irregular` flags. `labels.geometry` reports the
+chip and glyph metrics, and the planner refuses a preview PNG it cannot read
+(`preview_unsupported`) instead of returning an unlabelled sheet.
 The planner refuses a render that reports other times or another image size
 than the plan (`preview_mismatch`) instead of returning a frame map that does
 not describe the image. `image_budget { max_pixels, max_bytes }` shrinks the
@@ -527,12 +542,13 @@ stub renderer. A four-cell 256 px sheet, so the image bytes are real artwork
 rather than a solid fill:
 
 ```text
-bridge:  1024x256 4 cells, PNG 104,915 B, text 890 B, base64 139,888 B
-native:  1024x256 4 cells, PNG  85,666 B, text 889 B, base64 114,224 B
+bridge:  1024x256 4 cells, PNG 47,953 B, text 1,662 B, base64 63,940 B
+native:  1024x256 4 cells, PNG 50,034 B, text 1,662 B, base64 66,712 B
 bridge discovery:  inspect 396 B, analyze 973 B, 4-7 ms per warm read
 native discovery:  inspect 458 B, analyze 971 B, 1-32 ms per warm read
 snapshot:         13,695 B (bridge) / 21,893 B (native) for the same document
 handle replay:    one inspect summary read, no render, no analyze
+labels:           chip scale 5 at 256 px cells, 20:1 contrast, no extra image
 ```
 
 So one sheet costs one to two bounded metadata reads between 0.8 KB and 1.4 KB

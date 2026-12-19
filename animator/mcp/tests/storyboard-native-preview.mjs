@@ -32,6 +32,7 @@ import { fileURLToPath } from "node:url";
 import { after, before, describe, test } from "node:test";
 
 import { decodePng, paintMetrics } from "../../editor/tests/png-metrics.mjs";
+import { contrastRatio, readLabelText } from "../image-labels.mjs";
 import { composeNativePreview } from "../native-preview.mjs";
 import { createStandalone } from "../standalone.mjs";
 import { composeStoryboard, STORYBOARD_TOOL, TIMELINE_FPS } from "../storyboard.mjs";
@@ -190,6 +191,7 @@ describe("storyboard over the native preview sidecar", () => {
       clip: body.clip,
       revision: body.revision,
       layout,
+      labels: body.labels,
       image: body.image,
       text_bytes: measured.text_bytes,
       base64_bytes: measured.base64_bytes,
@@ -299,7 +301,72 @@ describe("storyboard over the native preview sidecar", () => {
     const image = decodePng(Buffer.from(imageOf(result).data, "base64"));
     assert.equal(image.width, body.layout.width);
     assert.equal(image.height, body.layout.height);
+    // The label text is read back out of the returned pixels, so the sheet is
+    // asserted to carry the frame map rather than only reporting it.
+    const read = readLabelText(image, {
+      layout: body.layout,
+      geometry: body.labels.geometry,
+      chips: body.frames.map((frame) => frame.label_chip),
+    });
+    assert.deepEqual(read, [
+      ["#0", "0.000s"],
+      ["#2!", "0.100s"],
+      ["#24!", "1.000s"],
+    ]);
+    assert.deepEqual(read, body.frames.map((frame) => frame.label_lines));
+    assert.ok(contrastRatio(body.labels.ink, body.labels.chip_color) >= 7);
+    await writeFile(join(captureDir, "sheet-frame-map.png"), Buffer.from(imageOf(result).data, "base64"));
     console.log(`frame map: ${body.frames.map((frame) => frame.label).join(" | ")}`);
+    console.log(
+      `labels read from pixels: ${read.map((pair) => pair.join(" ")).join(" | ")}, ` +
+        `contrast ${body.labels.contrast}:1 at scale ${body.labels.scale}`,
+    );
+  });
+
+  test("a tight byte budget still returns one labelled sheet", async () => {
+    // The smallest accepted sheet: one 64px cell, so the label chip has to fit
+    // the cell the layout already allows rather than growing the image.
+    const narrow = await tool.call(STORYBOARD_TOOL, {
+      project: "orbit",
+      clip: "wave",
+      times_s: [0.5],
+      layout: { cell_width: 64, cell_height: 64 },
+    });
+    const narrowBody = bodyOf(narrow);
+    assert.equal(narrow.isError, false, narrow.content[0].text);
+    assert.deepEqual(narrowBody.layout.cell_width, 64);
+    const narrowImage = decodePng(Buffer.from(imageOf(narrow).data, "base64"));
+    const narrowRead = readLabelText(narrowImage, {
+      layout: narrowBody.layout,
+      geometry: narrowBody.labels.geometry,
+      chips: narrowBody.frames.map((frame) => frame.label_chip),
+    });
+    assert.deepEqual(narrowRead, [["#12", "0.500s"]]);
+    const measured = Buffer.from(imageOf(narrow).data, "base64").length;
+    assert.equal(narrowBody.image.bytes, measured);
+    const tight = await tool.call(STORYBOARD_TOOL, {
+      project: "orbit",
+      clip: "wave",
+      times_s: [0.5],
+      layout: { cell_width: 64, cell_height: 64 },
+      image_budget: { max_bytes: measured + 64, max_pixels: 4_096 },
+    });
+    assert.equal(tight.isError, false, tight.content[0].text);
+    assert.equal(bodyOf(tight).image.labels_painted, true);
+    const refused = await tool.call(STORYBOARD_TOOL, {
+      project: "orbit",
+      clip: "wave",
+      times_s: [0.5],
+      layout: { cell_width: 64, cell_height: 64 },
+      image_budget: { max_bytes: measured - 1, max_pixels: 4_096 },
+    });
+    assert.equal(refused.isError, true);
+    assert.equal(bodyOf(refused).error.code, "image_budget_exceeded");
+    await writeFile(join(captureDir, "sheet-tight.png"), Buffer.from(imageOf(tight).data, "base64"));
+    console.log(
+      `tight budget: 64px labelled cell ${measured} B, accepted at ${measured + 64} B, refused at ${measured - 1} B, text ` +
+        narrowRead.map((pair) => pair.join(" ")).join(" | "),
+    );
   });
 
   test("a one-sample request renders exactly one labelled cell", async () => {
@@ -312,15 +379,13 @@ describe("storyboard over the native preview sidecar", () => {
     assert.equal(body.sample_count, 1);
     assert.equal(body.layout.columns, 1);
     assert.equal(body.layout.rows, 1);
-    assert.deepEqual(body.frames, [
-      {
-        index: 0,
-        cell: { column: 0, row: 0 },
-        frame: 18,
-        time_s: 0.75,
-        label: "#18 0.750s",
-      },
-    ]);
+    assert.equal(body.frames.length, 1);
+    const [frame] = body.frames;
+    assert.deepEqual(frame.cell, { column: 0, row: 0 });
+    assert.equal(frame.frame, 18);
+    assert.equal(frame.time_s, 0.75);
+    assert.equal(frame.label, "#18 0.750s");
+    assert.deepEqual(frame.label_lines, ["#18", "0.750s"]);
     const image = decodePng(Buffer.from(imageOf(result).data, "base64"));
     assert.equal(image.width, body.layout.cell_width);
     assert.equal(image.height, body.layout.cell_height);

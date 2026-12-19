@@ -5331,7 +5331,7 @@
   },
   {
     "name": "animator_storyboard",
-    "description": "Plan one clip's storyboard: a range sampled at equal intervals, explicit times, clip events or motion issue peaks, returned as one bounded contact sheet with a compact revision-bound frame map. Reuses the live preview renderer and never writes the document.",
+    "description": "Plan one clip's storyboard: a range sampled at equal intervals, explicit times, clip events or motion issue peaks, returned as one bounded contact sheet whose cells carry painted frame-number and timestamp labels, with a compact revision-bound frame map. Reuses the live preview renderer and never writes the document.",
     "inputSchema": {
       "type": "object",
       "additionalProperties": false,
