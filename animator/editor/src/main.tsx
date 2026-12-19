@@ -134,6 +134,9 @@ import {
 } from "./layout/store";
 import { AnglePanel, useAngle } from "./Angle";
 import { KeyLabels, KeyLanes } from "./KeyLanes";
+import { MaskHandles } from "./MaskHandles";
+import { MaskKeyLane } from "./MaskKeyLane";
+import { maskById } from "./maskKeys";
 import {
   EventEditor,
   EventLabel,
@@ -359,6 +362,9 @@ function AnimatorEditor({
   const pauseForHelp = React.useCallback(() => play(false), [play]);
   const [eventIndex, editEvent] = useState<number | null>(null);
   const [noteIndex, editNote] = useState<number | null>(null);
+  // The mask whose polygon handles and timeline keys the editor addresses.
+  const [maskId, selectMask] = useState<string>();
+  const selectedMask = maskById(doc.slot_range_masks ?? [], maskId);
   React.useLayoutEffect(() => editEvent(null), [revision, clipIndex]);
   React.useLayoutEffect(() => editNote(null), [revision, clipIndex]);
   const [camera, setCamera] = useState(origin),
@@ -1705,6 +1711,19 @@ function AnimatorEditor({
                 )}
               </MeshOverlays>
             )}
+            {!preview && sample && selectedMask && (
+              <MaskHandles
+                camera={camera}
+                pixelsPerUnit={doc.units.pixels_per_unit}
+                mirrored={angle.active && angle.view.mirrored}
+                mask={selectedMask}
+                nodes={sample.nodes}
+                clip={setup ? undefined : clip?.id}
+                time_s={setup ? 0 : time_s}
+                setup={setup}
+                apply={(command) => mutate(() => session.apply(revision, command))}
+              />
+            )}
             </div>
           )}
           {influenceMesh && (
@@ -1916,6 +1935,8 @@ function AnimatorEditor({
                     images={images}
                     imageIds={imageIds}
                     applyMask={(command) => mutate(() => session.apply(revision, command))}
+                    mask={maskId}
+                    selectMask={selectMask}
                     commit={(document, done, active = skin) => mutate(() => {
                       session.apply(revision, { type: "replace_document", document });
                       setSkin(active);
@@ -2289,6 +2310,45 @@ function AnimatorEditor({
                         )}
                       </React.Fragment>
                     ))}
+                  {!preview && !!doc.slot_range_masks?.length && (
+                    <div className="lane maskPicker">
+                      <select
+                        aria-label="Animate mask"
+                        value={selectedMask?.id ?? ""}
+                        onChange={(e) => selectMask(e.target.value || undefined)}
+                      >
+                        <option value="">No mask keys</option>
+                        {doc.slot_range_masks.map((entry) => (
+                          <option key={entry.id} value={entry.id}>
+                            {entry.name || entry.id}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
+                  {!preview && clip && selectedMask && (
+                    <MaskKeyLane
+                      key={`${revision}:${clip.id}:${selectedMask.id}`}
+                      mask={selectedMask}
+                      clip={clip.id}
+                      time_s={time_s}
+                      end={end}
+                      position={(f) => at(f)}
+                      frameOf={keyFrame}
+                      choose={(id, time) => {
+                        selectMask(id);
+                        playback.reset();
+                        setFrame(Math.round(keyFrame(time)));
+                        setExact(time);
+                      }}
+                      apply={(command) =>
+                        mutate(() =>
+                          session.apply(revision, command),
+                          "Mask key refused. Unlock the protected time range first. ",
+                        )
+                      }
+                    />
+                  )}
                   {!preview && tintLanes.length > 0 && (
                     <div
                       className="lane tintLane"

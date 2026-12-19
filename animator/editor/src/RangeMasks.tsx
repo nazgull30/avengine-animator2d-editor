@@ -5,10 +5,13 @@ import type { RangeMaskCommand } from "./session/commands";
 type Props = {
   doc: AnimDocument;
   bone: string;
+  /** Mask whose polygon handles the stage shows, if any. */
+  selected?: string;
+  select: (id?: string) => void;
   apply: (command: RangeMaskCommand) => void;
 };
 
-export function RangeMasks({ doc, bone, apply }: Props) {
+export function RangeMasks({ doc, bone, selected, select, apply }: Props) {
   const masks = doc.slot_range_masks ?? [];
   const [draft, edit] = useState<SlotRangeMask>();
   const [points, setPoints] = useState("");
@@ -16,6 +19,7 @@ export function RangeMasks({ doc, bone, apply }: Props) {
   if (!slots.length) return <small>Add a slot before creating a range mask.</small>;
 
   function start(mask: SlotRangeMask) {
+    select(mask.id);
     edit(mask);
     setPoints(mask.polygon.map(({ x, y }) => `${x}, ${y}`).join("\n"));
   }
@@ -28,7 +32,8 @@ export function RangeMasks({ doc, bone, apply }: Props) {
       polygon: [{ x: -50, y: -50 }, { x: 50, y: -50 }, { x: 0, y: 50 }] });
   }
   if (!draft) return <div className="rangeMasks">
-    {masks.map(mask => <button key={mask.id} onClick={() => start(mask)}>
+    {masks.map(mask => <button key={mask.id} aria-pressed={mask.id === selected}
+      onClick={() => start(mask)}>
       Edit {mask.name || mask.id} · {mask.range.first} – {mask.range.last}
     </button>)}
     <button onClick={create}>Add range mask</button>
@@ -67,8 +72,9 @@ export function RangeMasks({ doc, bone, apply }: Props) {
       onChange={e => edit({ ...draft, invert: e.target.checked })} /> Invert</label>
     {error && <small className="wide" role="alert">{error}</small>}
     <button disabled={!!error}>Apply range mask</button>
-    <button type="button" onClick={() => edit(undefined)}>Cancel</button>
+    <div className="wide maskHint">Drag the polygon handles in the stage to move one vertex.</div>
+    <button type="button" onClick={() => { edit(undefined); select(undefined); }}>Cancel</button>
     {masks.some(m => m.id === mask.id) && <button type="button" className="removeSlot"
-      onClick={() => apply({ type: "remove_slot_range_mask", id: mask.id })}>Remove range mask</button>}
+      onClick={() => { apply({ type: "remove_slot_range_mask", id: mask.id }); select(undefined); }}>Remove range mask</button>}
   </form>;
 }

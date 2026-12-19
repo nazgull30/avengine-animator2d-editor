@@ -41,7 +41,7 @@
 // had a violation keeps loading; a patch cannot add one.
 
 /** Target kinds this module can address by stable id. */
-export const TARGET_KINDS = Object.freeze(["node", "clip", "slot", "layer", "event"]);
+export const TARGET_KINDS = Object.freeze(["node", "clip", "slot", "layer", "event", "clip_mask"]);
 
 /**
  * Kind of object a role or tag can be attached to.
@@ -80,6 +80,8 @@ export const TARGET_KIND_ALIASES = Object.freeze({
   bones: "node",
   clip: "clip",
   clips: "clip",
+  clip_mask: "clip_mask",
+  clip_masks: "clip_mask",
   slot: "slot",
   slots: "slot",
   layer: "layer",
@@ -400,6 +402,7 @@ const COLLECTIONS = Object.freeze({
   clip: ["clips"],
   slot: ["slots"],
   layer: ["layers"],
+  clip_mask: ["slot_range_masks"],
 });
 
 /** Canonical `ObjectRef` id field per object kind (`texture` stores an asset). */
@@ -1204,6 +1207,30 @@ function pathTrackSummary(track) {
   return summary;
 }
 
+/**
+ * Compact read of one animated mask track: one short row per key.
+ *
+ * Activation is stepped and offsets stay sparse (empty reuses the static
+ * polygon), so the row carries the authored values the caller cannot derive
+ * from the polygon alone.
+ *
+ * @param {object} track Parsed mask clip track.
+ */
+function clipMaskTrackSummary(track) {
+  return {
+    clip: track.clip,
+    keys: (isArray(track.keys) ? track.keys : [])
+      .filter(isPlainObject)
+      .map((key) => ({
+        time_s: key.time_s,
+        active: key.active !== false,
+        offsets: (isArray(key.offsets) ? key.offsets : [])
+          .filter(isPlainObject)
+          .map((offset) => ({ x: offset.x, y: offset.y })),
+      })),
+  };
+}
+
 function targetEntry(kind, entry, extra) {
   switch (kind) {
     case "node":
@@ -1272,6 +1299,21 @@ function targetEntry(kind, entry, extra) {
         locked: entry.locked === true,
         mask: entry.mask ?? null,
         slot_count: extra?.slot_count ?? 0,
+      };
+    case "clip_mask":
+      return {
+        kind,
+        id: entry.id,
+        name: typeof entry.name === "string" ? entry.name : "",
+        bone: entry.bone ?? null,
+        polygon: (isArray(entry.polygon) ? entry.polygon : [])
+          .filter(isPlainObject)
+          .map((point) => ({ x: point.x, y: point.y })),
+        range: isPlainObject(entry.range) ? entry.range : { first: null, last: null },
+        invert: entry.invert === true,
+        clip_tracks: (isArray(entry.clip_tracks) ? entry.clip_tracks : [])
+          .filter(isPlainObject)
+          .map(clipMaskTrackSummary),
       };
     case "event":
       return {
@@ -1489,6 +1531,7 @@ const CREATE_FIELDS = Object.freeze({
   ],
   layer: ["id", "name", "visible", "locked", "mask"],
   event: ["id", "time_s", "payload"],
+  clip_mask: ["id", "name", "bone", "polygon", "first", "last", "invert"],
 });
 
 const UPDATE_FIELDS = Object.freeze({
@@ -1506,6 +1549,7 @@ const UPDATE_FIELDS = Object.freeze({
   ],
   layer: ["name", "visible", "locked", "mask"],
   event: ["time_s", "payload"],
+  clip_mask: ["name", "bone", "polygon", "first", "last", "invert"],
 });
 
 /// Slot source-compositing modes in schema order. `normal` is the documented
@@ -1932,6 +1976,46 @@ function assertNodeExists(document, nodeId, path) {
       id: nodeId,
     });
   }
+}
+
+function assertSlotExists(document, slotId, path) {
+  const slots = entriesOf(document, "slot");
+  if (!slots.some((slot) => slot.id === slotId)) {
+    fail("dangling_reference", `${path} references unknown slot "${slotId}"`, {
+      path,
+      kind: "slot",
+      id: slotId,
+    });
+  }
+}
+
+/** A mask outline: at least three finite points in rig units. */
+function requirePolygon(value, path) {
+  const list = requireArray(value, path);
+  if (list.length < 3) {
+    fail("invalid_value", `${path} needs at least three points`, { path, points: list.length });
+  }
+  return list.map((point, index) => requireVec2(point, `${path}[${index}]`));
+}
+
+/**
+ * Resolve one inclusive, non-reversed slot range by document order.
+ *
+ * `first` and `last` name existing slots and `first` must not follow `last` in
+ * the `slots` array, which is the order the runtime clips drawables in.
+ */
+function resolveSlotRange(document, first, last, path) {
+  assertSlotExists(document, first, `${path}.first`);
+  assertSlotExists(document, last, `${path}.last`);
+  const slots = entriesOf(document, "slot");
+  const firstIndex = slots.findIndex((slot) => slot.id === first);
+  const lastIndex = slots.findIndex((slot) => slot.id === last);
+  if (firstIndex > lastIndex) {
+    fail("invalid_value", `${path} range.first must not follow range.last in slot order`, {
+      path,
+    });
+  }
+  return { first, last };
 }
 
 function assertLayerExists(document, layerId, path) {
@@ -2496,6 +2580,78 @@ function deleteLayer(document, id, path) {
   return layer;
 }
 
+function createClipMask(document, value, path) {
+  const fields = requireObject(value, `${path}.value`);
+  rejectUnknownKeys(fields, CREATE_FIELDS.clip_mask, `${path}.value`);
+  const id = requireId(fields.id, `${path}.value.id`);
+  assertUnusedId(document, "clip_mask", id, `${path}.value.id`, "duplicate_clip_mask_id");
+  for (const required of ["bone", "first", "last", "polygon"]) {
+    if (!Object.hasOwn(fields, required)) {
+      fail("invalid_argument", `${path}.value.${required} is required`, {
+        path: `${path}.value.${required}`,
+      });
+    }
+  }
+  const bone = requireId(fields.bone, `${path}.value.bone`);
+  assertNodeExists(document, bone, `${path}.value.bone`);
+  const first = requireId(fields.first, `${path}.value.first`);
+  const last = requireId(fields.last, `${path}.value.last`);
+  const range = resolveSlotRange(document, first, last, `${path}.value`);
+  const mask = {
+    id,
+    name: Object.hasOwn(fields, "name")
+      ? requireName(fields.name, `${path}.value.name`)
+      : "",
+    bone,
+    polygon: requirePolygon(fields.polygon, `${path}.value.polygon`),
+    range,
+    invert: Object.hasOwn(fields, "invert")
+      ? requireBoolean(fields.invert, `${path}.value.invert`)
+      : false,
+  };
+  writableCollection(document, COLLECTIONS.clip_mask).push(mask);
+  return mask;
+}
+
+function updateClipMask(document, id, value, path) {
+  const fields = requireObject(value, `${path}.fields`);
+  rejectUnknownKeys(fields, UPDATE_FIELDS.clip_mask, `${path}.fields`);
+  const masks = writableCollection(document, COLLECTIONS.clip_mask);
+  const mask = findUniqueEntry(masks, id, "clip_mask", "document.slot_range_masks");
+  if (Object.hasOwn(fields, "name")) {
+    mask.name = requireName(fields.name, `${path}.fields.name`);
+  }
+  if (Object.hasOwn(fields, "bone")) {
+    const bone = requireId(fields.bone, `${path}.fields.bone`);
+    assertNodeExists(document, bone, `${path}.fields.bone`);
+    mask.bone = bone;
+  }
+  if (Object.hasOwn(fields, "polygon")) {
+    mask.polygon = requirePolygon(fields.polygon, `${path}.fields.polygon`);
+  }
+  const currentRange = isPlainObject(mask.range) ? mask.range : { first: null, last: null };
+  const first = Object.hasOwn(fields, "first")
+    ? requireId(fields.first, `${path}.fields.first`)
+    : currentRange.first;
+  const last = Object.hasOwn(fields, "last")
+    ? requireId(fields.last, `${path}.fields.last`)
+    : currentRange.last;
+  if (Object.hasOwn(fields, "first") || Object.hasOwn(fields, "last")) {
+    mask.range = resolveSlotRange(document, first, last, `${path}.fields`);
+  }
+  if (Object.hasOwn(fields, "invert")) {
+    mask.invert = requireBoolean(fields.invert, `${path}.fields.invert`);
+  }
+  return mask;
+}
+
+function deleteClipMask(document, id, path) {
+  const masks = writableCollection(document, COLLECTIONS.clip_mask);
+  const mask = findUniqueEntry(masks, id, "clip_mask", "document.slot_range_masks");
+  masks.splice(masks.indexOf(mask), 1);
+  return mask;
+}
+
 function findClipForEvents(document, clipId) {
   const clips = writableCollection(document, COLLECTIONS.clip);
   const clip = findUniqueEntry(clips, clipId, "clip", "document.clips");
@@ -2666,6 +2822,10 @@ function applyOperation(document, index, operation) {
         const layer = createLayer(document, object.value, path);
         return { index, op, kind, id: layer.id };
       }
+      case "clip_mask": {
+        const mask = createClipMask(document, object.value, path);
+        return { index, op, kind, id: mask.id };
+      }
       case "event": {
         const { event } = createEvent(document, clip, object.value, path);
         return { index, op, kind, id: event.id, clip };
@@ -2712,6 +2872,10 @@ function applyOperation(document, index, operation) {
         const updated = updateLayer(document, requireId(id, `${path}.id`), fields, path);
         return { index, op, kind, id: updated.id };
       }
+      case "clip_mask": {
+        const updated = updateClipMask(document, requireId(id, `${path}.id`), fields, path);
+        return { index, op, kind, id: updated.id };
+      }
       case "event": {
         const updated = updateEvent(document, clip, requireId(id, `${path}.id`), fields, path);
         return { index, op, kind, id: updated.event.id, clip };
@@ -2748,6 +2912,10 @@ function applyOperation(document, index, operation) {
     }
     case "layer": {
       const removed = deleteLayer(document, requireId(id, `${path}.id`), path);
+      return { index, op, kind, id: removed.id };
+    }
+    case "clip_mask": {
+      const removed = deleteClipMask(document, requireId(id, `${path}.id`), path);
       return { index, op, kind, id: removed.id };
     }
     case "event": {
@@ -2808,7 +2976,7 @@ export function patchTargets(document, operations) {
     });
   }
 
-  const required = tintRequiredVersion(working);
+  const required = Math.max(tintRequiredVersion(working), clipMaskRequiredVersion(working));
   if (required > (working.schema_version ?? 1)) working.schema_version = required;
 
   return { document: working, applied, counts: countsOf(working) };
@@ -2817,6 +2985,24 @@ export function patchTargets(document, operations) {
 /// Smallest schema version that can carry the RGBA tint constructs this patch
 /// may author. A patch that only edits older fields leaves the version alone.
 const TINT_SCHEMA_VERSION = 7;
+
+/// Smallest schema version that can carry a slot range clipping mask (v4) or
+/// its animated clip tracks (v9). A patch that authors or updates a mask
+/// upgrades the document in the same revision; removing one leaves it alone.
+const CLIP_MASK_SCHEMA_VERSION = 4;
+const ANIMATED_CLIP_MASK_SCHEMA_VERSION = 9;
+
+function clipMaskRequiredVersion(document) {
+  let required = 0;
+  for (const mask of readCollection(document, ["slot_range_masks"])) {
+    if (!isPlainObject(mask)) continue;
+    required = Math.max(required, CLIP_MASK_SCHEMA_VERSION);
+    if (isArray(mask.clip_tracks) && mask.clip_tracks.length > 0) {
+      required = Math.max(required, ANIMATED_CLIP_MASK_SCHEMA_VERSION);
+    }
+  }
+  return required;
+}
 
 function tintRequiredVersion(document) {
   const tinted = entriesOf(document, "slot").some(
@@ -3046,6 +3232,118 @@ function collectViolations(document) {
           `mask:${mask.id}:slot:${slot}`,
           "masks",
           `mask "${mask.id}" uses unknown slot "${slot}"`,
+        );
+      }
+    }
+  }
+
+  const slotOrder = new Map();
+  for (const [position, slot] of slots.entries()) {
+    if (isPlainObject(slot) && typeof slot.id === "string") slotOrder.set(slot.id, position);
+  }
+  const clipIds = new Set(
+    readCollection(document, ["clips"])
+      .filter((clip) => isPlainObject(clip) && typeof clip.id === "string")
+      .map((clip) => clip.id),
+  );
+  const clipMaskIds = new Set();
+  const coveredSlot = new Map();
+  for (const mask of readCollection(document, ["slot_range_masks"])) {
+    if (!isPlainObject(mask) || typeof mask.id !== "string") {
+      push(
+        "invalid_entry",
+        "clip_mask:#malformed",
+        "slot_range_masks",
+        "slot range mask entry is not an object with an id",
+      );
+      continue;
+    }
+    if (clipMaskIds.has(mask.id)) {
+      push(
+        "duplicate_id",
+        `clip_mask:${mask.id}:unique`,
+        "slot_range_masks",
+        `clip mask id "${mask.id}" is repeated`,
+      );
+    }
+    clipMaskIds.add(mask.id);
+    if (typeof mask.bone === "string" && !nodeIds.has(mask.bone)) {
+      push(
+        "dangling_reference",
+        `clip_mask:${mask.id}:bone:${mask.bone}`,
+        "slot_range_masks",
+        `clip mask "${mask.id}" uses unknown node "${mask.bone}"`,
+      );
+    }
+    const polygon = isArray(mask.polygon) ? mask.polygon : [];
+    if (polygon.length < 3) {
+      push(
+        "invalid_value",
+        `clip_mask:${mask.id}:polygon`,
+        "slot_range_masks",
+        `clip mask "${mask.id}" needs at least three polygon points`,
+      );
+    }
+    const range = isPlainObject(mask.range) ? mask.range : {};
+    const first = range.first;
+    const last = range.last;
+    const firstPosition = typeof first === "string" ? slotOrder.get(first) : undefined;
+    const lastPosition = typeof last === "string" ? slotOrder.get(last) : undefined;
+    if (typeof first !== "string" || firstPosition === undefined) {
+      push(
+        "dangling_reference",
+        `clip_mask:${mask.id}:range:first:${first}`,
+        "slot_range_masks",
+        `clip mask "${mask.id}" range starts at unknown slot "${first}"`,
+      );
+    }
+    if (typeof last !== "string" || lastPosition === undefined) {
+      push(
+        "dangling_reference",
+        `clip_mask:${mask.id}:range:last:${last}`,
+        "slot_range_masks",
+        `clip mask "${mask.id}" range ends at unknown slot "${last}"`,
+      );
+    }
+    if (firstPosition !== undefined && lastPosition !== undefined) {
+      if (firstPosition > lastPosition) {
+        push(
+          "invalid_value",
+          `clip_mask:${mask.id}:range:order`,
+          "slot_range_masks",
+          `clip mask "${mask.id}" range.first follows range.last in slot order`,
+        );
+      } else {
+        for (let position = firstPosition; position <= lastPosition; position += 1) {
+          if (coveredSlot.has(position)) {
+            push(
+              "invalid_value",
+              `clip_mask:#range:${position}`,
+              "slot_range_masks",
+              `clip mask "${mask.id}" overlaps clip mask "${coveredSlot.get(position)}" on slot "${slots[position]?.id}"`,
+            );
+          } else {
+            coveredSlot.set(position, mask.id);
+          }
+        }
+      }
+    }
+    for (const track of isArray(mask.clip_tracks) ? mask.clip_tracks : []) {
+      if (!isPlainObject(track)) continue;
+      if (typeof track.clip === "string" && !clipIds.has(track.clip)) {
+        push(
+          "dangling_reference",
+          `clip_mask:${mask.id}:track:${track.clip}`,
+          "slot_range_masks",
+          `clip mask "${mask.id}" animates unknown clip "${track.clip}"`,
+        );
+      }
+      if (isArray(track.keys) && track.keys.length === 0) {
+        push(
+          "invalid_value",
+          `clip_mask:${mask.id}:track:${track.clip}:keys`,
+          "slot_range_masks",
+          `clip mask "${mask.id}" has an empty track for clip "${track.clip}"`,
         );
       }
     }
@@ -3672,6 +3970,43 @@ const TARGETS_DEFS = Object.freeze({
       payload: { $ref: "#/$defs/payload" },
     },
   },
+  clipMaskCreate: {
+    type: "object",
+    additionalProperties: false,
+    required: ["id", "bone", "polygon", "first", "last"],
+    properties: {
+      id: { $ref: "#/$defs/id" },
+      name: { type: "string" },
+      bone: { $ref: "#/$defs/id" },
+      polygon: {
+        type: "array",
+        minItems: 3,
+        maxItems: 65536,
+        items: { $ref: "#/$defs/vec2" },
+      },
+      first: { $ref: "#/$defs/id" },
+      last: { $ref: "#/$defs/id" },
+      invert: { type: "boolean" },
+    },
+  },
+  clipMaskFields: {
+    type: "object",
+    additionalProperties: false,
+    minProperties: 1,
+    properties: {
+      name: { type: "string" },
+      bone: { $ref: "#/$defs/id" },
+      polygon: {
+        type: "array",
+        minItems: 3,
+        maxItems: 65536,
+        items: { $ref: "#/$defs/vec2" },
+      },
+      first: { $ref: "#/$defs/id" },
+      last: { $ref: "#/$defs/id" },
+      invert: { type: "boolean" },
+    },
+  },
 });
 
 const CREATE_CASES = [
@@ -3705,6 +4040,14 @@ const CREATE_CASES = [
       op: { const: "create" },
       kind: { const: "layer" },
       value: { $ref: "#/$defs/layerCreate" },
+    },
+  },
+  {
+    title: "create clip mask",
+    properties: {
+      op: { const: "create" },
+      kind: { const: "clip_mask" },
+      value: { $ref: "#/$defs/clipMaskCreate" },
     },
   },
   {
@@ -3757,6 +4100,15 @@ const UPDATE_CASES = [
     },
   },
   {
+    title: "update clip mask",
+    properties: {
+      op: { const: "update" },
+      kind: { const: "clip_mask" },
+      id: { $ref: "#/$defs/id" },
+      fields: { $ref: "#/$defs/clipMaskFields" },
+    },
+  },
+  {
     title: "update clip event",
     required: ["clip"],
     properties: {
@@ -3769,8 +4121,8 @@ const UPDATE_CASES = [
   },
 ];
 
-const DELETE_CASES = ["node", "clip", "slot", "layer", "event"].map((kind) => ({
-  title: `delete ${kind}`,
+const DELETE_CASES = ["node", "clip", "slot", "layer", "clip_mask", "event"].map((kind) => ({
+  title: `delete ${kind === "clip_mask" ? "clip mask" : kind}`,
   ...(kind === "event" ? { required: ["clip"] } : {}),
   properties: {
     op: { const: "delete" },

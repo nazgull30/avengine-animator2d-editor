@@ -336,6 +336,8 @@ test('animator_apply advertises the document command and constraint shapes', () 
     'remove_symmetric_pair',
     'set_slot_range_mask',
     'remove_slot_range_mask',
+    'set_mask_key',
+    'remove_mask_key',
     'set_contact_point',
     'remove_contact_point',
     'set_influence_key',
@@ -1379,13 +1381,15 @@ test('the advertised list stays inside its size budget', () => {
   // legacy ceiling to 36 KiB; that definition is discoverable rather than hidden
   // behind the scope gate. The rig summary mode adds only its enum member
   // and reuses the existing `limit` property while the inspect description was
-  // tightened to keep that headroom. The additive projection measured 10242 B
-  // inside 10.25 KiB before the merged authoring work. The fourth transform
-  // channel adds one optional `shear` property to the shared transform shape,
-  // and the optional dark end of the slot tint reuses the nullable tint
-  // reference in the slot create and update shapes, so the additive list now
-  // measures 10314 B inside 11 KiB (11264 B, 950 B of headroom) rather than
-  // hiding either field from discovery.
+  // tightened to keep that headroom. The fourth transform channel adds one
+  // optional `shear` property to the shared transform shape, and the optional
+  // dark end of the slot tint reuses the nullable tint reference in the slot
+  // create and update shapes. The `clip_mask` create, update and delete
+  // operations plus the two closed outline shapes add their own bytes, so the
+  // additive list measures 11679 B inside 12 KiB (12288 B, 609 B of headroom)
+  // rather than hiding either family from discovery. The slot tint reference
+  // and its two closed create/update uses fit by compacting the two target
+  // tool descriptions; the next addition there must reclaim bytes.
   //
   // The checkpoint, IK reach and motion-variant tools are advertised in both
   // modes and their definitions are shared, so each is budgeted on its own
@@ -1410,13 +1414,16 @@ test('the advertised list stays inside its size budget', () => {
   // placement and deformation commands plus their closed sparse-offset shape
   // now add their own arm to each projection, so both ceilings take the same
   // one-time step: the legacy list measures 40028 B inside 40 KiB (40960 B)
-  // and the bridge list 62468 B inside 62 KiB (63488 B).
+  // and the bridge list 62468 B inside 62 KiB (63488 B). The animated mask key
+  // commands and the `clip_mask` target operations add their own arms to both
+  // projections, so the bridge ceiling takes another 2 KiB step to 64 KiB
+  // (65536 B); the legacy list still fits below 40 KiB.
   const legacyKiB = 40; // 40960 B; the keyed path command family adds its closed offset shape
   const checkpointKiB = 2; // 2048 B, 191 B of headroom over 1857 B
   const reachKiB = 2; // 2048 B, 953 B of headroom over 1095 B
   const variantKiB = 2; // 2048 B, 381 B of headroom over 1667 B
   const nativeKiB = 2; // 2048 B, the native preview is a compact closed schema
-  const bridgeKiB = 62; // 63488 B; the keyed path command family widens the bridge-only list
+  const bridgeKiB = 64; // 65536 B; the animated mask key and clip_mask target families widen it
   const bridgeSurface = tools.filter((tool) => !STANDALONE_ONLY_TOOL_NAMES.includes(tool.name));
   const bridgeTools = bridgeSurface.filter(
     (tool) =>
@@ -1439,7 +1446,7 @@ test('the advertised list stays inside its size budget', () => {
     standalone.length < legacyKiB * 1024,
     `legacy standalone tools/list grew to ${standalone.length} B`,
   );
-  assert.ok(additive.length < 11 * 1024, `the additive tools grew to ${additive.length} B`);
+  assert.ok(additive.length < 12 * 1024, `the additive tools grew to ${additive.length} B`);
   assert.ok(
     checkpoint.length < checkpointKiB * 1024,
     `the shared checkpoint tool grew to ${checkpoint.length} B`,
