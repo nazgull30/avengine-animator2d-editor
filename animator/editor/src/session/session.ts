@@ -31,6 +31,7 @@ import type {
   MotionReportResult,
   EffectiveRotationLimitsEnvelope,
   MoveKeyframeCommand,
+  LandmarkProposalsEnvelope,
   RigSummaryEnvelope,
   MoveKeyframeTarget,
   MutationEnvelope,
@@ -65,6 +66,8 @@ import type {
   AnimDocument,
   EffectiveRotationLimits,
   EffectiveRotationLimitsRequest,
+  LandmarkProposals,
+  LandmarkProposalsRequest,
   RigSummary,
   RigSummaryRequest,
   ExportFormat,
@@ -481,6 +484,39 @@ export class AnimatorSession {
       total_ambiguous_role_hints: response.total_ambiguous_role_hints,
       unknown: response.unknown,
       total_unknown: response.total_unknown,
+      truncated: response.truncated,
+    };
+  }
+
+  /**
+   * Read-only landmark proposals for the current document, one per layer.
+   *
+   * A layer is one draw slot in document order and a landmark is a skeleton
+   * node in the authored rest pose, so no clip, sample time or packed cell is
+   * ever read as a placement. Name and role evidence always apply; geometry
+   * stays off until `max_distance` names a positive radius in rig units.
+   * Explicit hints win over persisted `landmark:<node>` slot annotations, and
+   * an unknown, repeated or locked assignment is reported as refused instead
+   * of being applied. Never mutates the store, revision or history.
+   */
+  landmarkProposals(
+    request: LandmarkProposalsRequest = {},
+  ): LandmarkProposals {
+    const backend = this.alive();
+    const response = parseEnvelope<LandmarkProposalsEnvelope>(
+      backend.rig_landmark_proposals_json(JSON.stringify(request)),
+      this.revisionOrZero(),
+    );
+    if (!response.ok) throw fromFailure(response);
+    return {
+      proposals: response.proposals,
+      total_proposals: response.total_proposals,
+      ambiguous: response.ambiguous,
+      total_ambiguous: response.total_ambiguous,
+      missing: response.missing,
+      total_missing: response.total_missing,
+      rejected_hints: response.rejected_hints,
+      total_rejected_hints: response.total_rejected_hints,
       truncated: response.truncated,
     };
   }

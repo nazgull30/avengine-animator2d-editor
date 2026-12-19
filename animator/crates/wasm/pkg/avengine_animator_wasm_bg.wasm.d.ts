@@ -31,6 +31,7 @@ export const animator_preview_motion_variants_json: (a: number, b: number, c: nu
 export const animator_redo: (a: number, b: number) => [number, number];
 export const animator_retarget_json: (a: number, b: number, c: number) => [number, number];
 export const animator_revision: (a: number) => number;
+export const animator_rig_landmark_proposals_json: (a: number, b: number, c: number) => [number, number];
 export const animator_rig_summary_json: (a: number, b: number, c: number) => [number, number];
 export const animator_rotation_limits_json: (a: number, b: number, c: number) => [number, number];
 export const animator_sample_angle_json: (a: number, b: number, c: number) => [number, number];

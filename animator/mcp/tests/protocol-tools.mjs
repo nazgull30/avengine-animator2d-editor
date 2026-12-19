@@ -1145,6 +1145,7 @@ test('the symmetric pair commands and inspect symmetry mode stay closed and comp
     'symmetry',
     'rig',
     'contact_windows',
+    'landmarks',
     'clip_notes',
     'clip_keys',
   ]);

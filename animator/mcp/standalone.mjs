@@ -725,6 +725,9 @@ export async function createStandalone() {
     let candidates;
     let sampleCount;
     let maxSlideUnits;
+    let hints;
+    let maxDistance;
+    let tieEpsilon;
     let limit;
     try {
       const object = requireObject(args, "InspectArgs");
@@ -738,6 +741,7 @@ export async function createStandalone() {
           "contact_points",
           "rig",
           "contact_windows",
+          "landmarks",
         ]);
       }
       // Every mode owns one closed argument set: fields from another mode are
@@ -753,7 +757,9 @@ export async function createStandalone() {
                 ? ["mode", "limit"]
                 : mode === "contact_windows"
                   ? ["mode", "clip", "sample_count", "max_slide_units", "limit"]
-                  : ["mode"];
+                  : mode === "landmarks"
+                    ? ["mode", "hints", "max_distance", "tie_epsilon", "limit"]
+                    : ["mode"];
       rejectUnknownFields(object, fields);
       if (mode === "limits") {
         node = expectString(requireField(object, "node"));
@@ -792,6 +798,12 @@ export async function createStandalone() {
         if (Object.hasOwn(object, "max_slide_units")) {
           maxSlideUnits = expectF64(object.max_slide_units);
         }
+        if (Object.hasOwn(object, "limit")) limit = expectU32(object.limit);
+      }
+      if (mode === "landmarks") {
+        if (Object.hasOwn(object, "hints")) hints = parseLandmarkHints(object.hints);
+        if (Object.hasOwn(object, "max_distance")) maxDistance = expectF64(object.max_distance);
+        if (Object.hasOwn(object, "tie_epsilon")) tieEpsilon = expectF64(object.tie_epsilon);
         if (Object.hasOwn(object, "limit")) limit = expectU32(object.limit);
       }
     } catch (error) {
@@ -864,6 +876,29 @@ export async function createStandalone() {
       }
       return toolText(emitTree(envelope), booleanValue(field(envelope, "ok")) !== true);
     }
+    if (mode === "landmarks") {
+      // The adapter resolves every document slot as one layer and every skeleton
+      // node as a landmark in document order, so the same bytes always propose
+      // the same answer. The read borrows the document, so it never mutates.
+      const request = {};
+      if (hints !== undefined) request.hints = hints;
+      if (maxDistance !== undefined) request.max_distance = maxDistance;
+      if (tieEpsilon !== undefined) request.tie_epsilon = tieEpsilon;
+      if (limit !== undefined) request.limit = limit;
+      const envelope = parseTree(animator.rig_landmark_proposals_json(JSON.stringify(request)));
+      const errorNode = booleanValue(field(envelope, "ok")) === true ? null : field(envelope, "error");
+      if (
+        errorNode !== null &&
+        stringValue(field(errorNode, "code")) === "parse_error"
+      ) {
+        const detail = wasmParseDetail(stringValue(field(errorNode, "message")) ?? "");
+        return toolText(
+          commandFailure(current, simpleError("parse_error", `parse arguments: ${detail}`)),
+          true,
+        );
+      }
+      return toolText(emitTree(envelope), booleanValue(field(envelope, "ok")) !== true);
+    }
     if (mode === "contact_points") {
       if (clipProvided !== (timeS !== undefined)) {
         return toolText(
@@ -901,6 +936,10 @@ export async function createStandalone() {
   const VARIANT_SAMPLE_FIELDS = ["clip", "nodes", "pose", "skin", "times_s"];
   const VARIANT_MAX_TIMES = VARIANT_LIMITS.max_times;
   const VARIANT_MAX_NODES = VARIANT_LIMITS.max_nodes;
+
+  /// Most explicit assignments one `mode: "landmarks"` read accepts, matching
+  /// the limit bound the adapter applies to each returned list.
+  const LANDMARK_MAX_HINTS = 256;
 
   /// Parse the two proposed batches of `animator_apply { variants }`.
   function parseVariantBatches(value) {
@@ -944,6 +983,23 @@ export async function createStandalone() {
       times_s,
       nodes,
     };
+  }
+
+  /// One explicit layer-to-landmark assignment from `animator_inspect
+  /// { mode: "landmarks" }`; bounded so one request stays one small answer.
+  function parseLandmarkHints(value) {
+    const listed = expectArray(value);
+    if (listed.length > LANDMARK_MAX_HINTS) {
+      throw new ArgumentError(`hints must have at most ${LANDMARK_MAX_HINTS} entries`);
+    }
+    return listed.map((entry) => {
+      const hint = sortMemberKeys(requireObject(entry, "LandmarkHintArgs"));
+      rejectUnknownFields(hint, ["layer", "landmark"]);
+      return {
+        layer: expectString(requireField(hint, "layer")),
+        landmark: expectString(requireField(hint, "landmark")),
+      };
+    });
   }
 
   function toolApply(args) {

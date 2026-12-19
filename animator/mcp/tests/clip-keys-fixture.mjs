@@ -124,6 +124,7 @@ export const inspectModes = [
   "symmetry",
   "rig",
   "contact_windows",
+  "landmarks",
   "clip_notes",
   "clip_keys",
 ];
@@ -138,6 +139,7 @@ export const inspectFields = {
   symmetry: ["target", "suffixes", "candidates", "limit"],
   rig: ["limit"],
   contact_windows: ["clip", "sample_count", "max_slide_units", "limit"],
+  landmarks: ["hints", "max_distance", "tie_epsilon", "limit"],
   clip_notes: ["clip", "cursor", "limit"],
   clip_keys: ["clip", "node", "channels", "cursor", "limit"],
 };
@@ -152,6 +154,9 @@ export const validInspectArgs = {
   suffixes: [{ from: ".L", to: ".R" }],
   candidates: [{ kind: "node", node: "head" }],
   limit: 4,
+  hints: [{ layer: "slot.head", landmark: "head" }],
+  max_distance: 0.5,
+  tie_epsilon: 0.0001,
   channels: ["rotation"],
   sample_count: 32,
   max_slide_units: 0.5,

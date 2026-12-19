@@ -96,6 +96,7 @@ import { SetupBones } from "./RigSetup";
 import { SkeletonEdit } from "./skeleton/SkeletonEdit";
 import { addNodeCommand, nextJointId, placementLocal } from "./skeleton/edit";
 import { RigSemantics } from "./RigSemantics";
+import { LandmarkProposalsPanel } from "./LandmarkProposals";
 import { ConstraintSetup } from "./modifiers/Host";
 import { ImageAssets } from "./imageAssets";
 import { createBundledPackAssets } from "./examples/bundledCharacters";
@@ -2011,6 +2012,12 @@ function AnimatorEditor({
                       key={`${selected}:${revision}`}
                       doc={doc}
                       selected={selected}
+                      apply={(command) => mutate(() => session.apply(revision, command))}
+                    />
+                    <LandmarkProposalsPanel
+                      doc={doc}
+                      revision={revision}
+                      propose={(request) => session.landmarkProposals(request)}
                       apply={(command) => mutate(() => session.apply(revision, command))}
                     />
                   </SlotSetup>}

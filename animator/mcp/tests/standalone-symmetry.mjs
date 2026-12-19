@@ -307,7 +307,7 @@ describe("standalone symmetric pairs", () => {
     assert.equal(unknownMode.error.code, "parse_error");
     assert.match(
       unknownMode.error.message,
-      /expected `summary`, `snapshot`, `order`, `limits`, `symmetry`, `contact_points`, `rig` or `contact_windows`/,
+      /expected `summary`, `snapshot`, `order`, `limits`, `symmetry`, `contact_points`, `rig`, `contact_windows` or `landmarks`/,
     );
 
     assert.deepEqual(await snapshot(), before);

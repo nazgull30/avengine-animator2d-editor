@@ -17,7 +17,7 @@
   },
   {
     "name": "animator_inspect",
-    "description": "Inspect: summary, snapshot, order, limits, symmetric pairs, contact points, bounded temporal contact windows, bounded clip-note and clip-key pages, or a bounded rig summary.",
+    "description": "Inspect: summary, snapshot, order, limits, symmetric pairs, contact points, bounded temporal contact windows, bounded clip-note and clip-key pages, a bounded rig summary, or bounded read-only landmark proposals.",
     "inputSchema": {
       "additionalProperties": false,
       "$defs": {
@@ -234,6 +234,7 @@
             "symmetry",
             "rig",
             "contact_windows",
+            "landmarks",
             "clip_notes",
             "clip_keys"
           ],
@@ -296,6 +297,37 @@
           },
           "maxItems": 256,
           "type": "array"
+        },
+        "hints": {
+          "description": "Explicit layer-to-landmark assignments for mode landmarks; a hint that names an unknown layer or landmark, repeats a layer, or touches a locked attachment or bone is refused, not applied.",
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "landmark": {
+                "type": "string"
+              },
+              "layer": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "layer",
+              "landmark"
+            ],
+            "type": "object"
+          },
+          "maxItems": 256,
+          "type": "array"
+        },
+        "max_distance": {
+          "description": "Largest placement-to-landmark distance geometry may propose inside, in rig units; 0 disables the geometry tier.",
+          "minimum": 0,
+          "type": "number"
+        },
+        "tie_epsilon": {
+          "description": "Distance under which two geometry candidates are equal, in rig units.",
+          "minimum": 0,
+          "type": "number"
         },
         "limit": {
           "default": 64,
