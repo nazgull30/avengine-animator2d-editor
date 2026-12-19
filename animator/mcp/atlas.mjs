@@ -65,7 +65,12 @@
 //   batch on a throwaway store and writes neither side; a commit validates the
 //   document batch first, re-reads the record bytes it planned against, writes
 //   the record atomically and then commits, restoring the record when the store
-//   refuses.
+//   refuses. A record that no rename or placement binds is written without a
+//   document batch, so the commit compares the caller's `base_revision` with
+//   the open document before it writes: a stale value is refused with the same
+//   `stale_revision` reply the batch would have produced, a supplied value with
+//   no document open is refused with `document_unavailable`, and a file-only
+//   edit that omits the revision still writes.
 //
 // An atlas edit spans two files that one document revision cannot hold: the
 // record is a download and the placements live in the document. The composed
@@ -76,7 +81,8 @@
 // matches. That journal is in memory and bounded, and it only covers records
 // this session wrote: a record another editor changed is reported and never
 // reverted, and a record-only edit that committed no revision is reported as
-// outside document history instead of guessed at. `lock` and `unlock` name
+// outside document history instead of guessed at, though a supplied
+// `base_revision` is still checked before it writes. `lock` and `unlock` name
 // document attachments to authoring-lock in the same batch, and every reply
 // states which lock kind the edit answered to.
 //
@@ -1123,10 +1129,16 @@ function parseApplyArguments(args) {
     operation: "apply",
     paths: [path],
     path,
-    base_revision: integerField(args.base_revision, "base_revision", {
-      min: 0,
-      max: MAX_JS_SAFE_INTEGER,
-    }),
+    // A file-only edit names no document revision, so an omitted value stays
+    // omitted instead of being invented; the record digest check still guards
+    // the bytes it read.
+    base_revision:
+      args.base_revision === undefined
+        ? undefined
+        : integerField(args.base_revision, "base_revision", {
+            min: 0,
+            max: MAX_JS_SAFE_INTEGER,
+          }),
     preview: args.preview === undefined ? false : booleanField(args.preview, "preview"),
     changes:
       emptyChanges && (locksRequested || placementsRequested)
@@ -3316,6 +3328,63 @@ async function journalSnapshot(inner) {
   return envelope.document;
 }
 
+/**
+ * The live document revision, or null when no document is open.
+ *
+ * A record-only edit sends no document batch, so this read-only snapshot is
+ * the only thing that can compare the caller's `base_revision` with the
+ * document the record was authored beside.
+ */
+async function liveRevision(inner) {
+  let result;
+  try {
+    result = await inner.call("animator_inspect", { mode: "snapshot" });
+  } catch {
+    return null;
+  }
+  const envelope = envelopeOf(result);
+  if (envelope === null || envelope.ok !== true) return null;
+  return Number.isSafeInteger(envelope.revision) ? envelope.revision : null;
+}
+
+/**
+ * Refuse one record-only edit whose base_revision cannot be honoured.
+ *
+ * A stale value reuses the document batch's own code, message and fields, so a
+ * caller reads the same `stale_revision` reply whether the edit also names a
+ * placement or writes metadata alone. An explicitly supplied value with no
+ * open document is refused with `document_unavailable`, because that write
+ * precondition cannot be verified. A file-only edit that omits the revision
+ * has no precondition and stays authorable on its own.
+ */
+async function refuseStaleRecordRevision(inner, baseRevision) {
+  if (baseRevision === undefined) return;
+  const live = await liveRevision(inner);
+  if (live === null) {
+    throw new AtlasError(
+      "document_unavailable",
+      `base_revision ${baseRevision} cannot be checked because no document is open`,
+      {
+        path: "arguments.base_revision",
+        document: { base_revision: baseRevision, applied: false },
+      },
+    );
+  }
+  if (live === baseRevision) return;
+  throw new AtlasError(
+    "stale_revision",
+    `base_revision ${baseRevision} does not match current revision ${live}`,
+    {
+      document: {
+        base_revision: baseRevision,
+        revision: live,
+        expected: baseRevision,
+        actual: live,
+      },
+    },
+  );
+}
+
 /** Start tracking one record path, so a history step keeps it in step. */
 function journalOf(session, path) {
   let record = session.records.get(path);
@@ -3655,9 +3724,11 @@ function guardOf(baseRevision, { locked = [], locks = false } = {}) {
     lock_kinds: locks || locked.length > 0 ? "attachment" : "none",
     locked_attachments: locked,
     note:
-      locked.length > 0
-        ? `attachment locks cover image-side state: ${locked.join(", ")} ${locked.length === 1 ? "is" : "are"} locked, so the batch is refused until it is unlocked, and nothing is written on either side`
-        : "no attachment this edit names is locked, so the base_revision check and the single atomic batch guard the edit",
+      baseRevision === undefined
+        ? "no document revision was supplied, so this file-only edit is guarded by the record digest it read"
+        : locked.length > 0
+          ? `attachment locks cover image-side state: ${locked.join(", ")} ${locked.length === 1 ? "is" : "are"} locked, so the batch is refused until it is unlocked, and nothing is written on either side`
+          : "no attachment this edit names is locked, so the base_revision check and the single atomic batch guard the edit",
   };
 }
 
@@ -3707,6 +3778,15 @@ async function applyCall(inner, root, request, session) {
   const plan = lockPlanOf(request, snapshotBefore);
   const summary = recordSummary(before, edited.regions);
   const commands = commandsOf(request, record, plan);
+  // A record-only edit sends no document batch, so nothing else would compare
+  // the caller's base_revision with the live document. The check runs before
+  // the preview return and before the record is read for a write, so a stale
+  // caller, or one whose revision cannot be verified, never writes metadata
+  // the document has already moved past. A file-only edit that omits the
+  // revision keeps writing on the strength of its record digest.
+  if (commands.length === 0) {
+    await refuseStaleRecordRevision(inner, request.base_revision);
+  }
   const limits = limitsOf({
     max_apply_changes: MAX_APPLY_CHANGES,
     max_placements: MAX_PLACEMENTS,
