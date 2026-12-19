@@ -597,23 +597,30 @@ bridge discovery:  inspect 396 B, analyze 973 B, 4-7 ms per warm read
 native discovery:  inspect 458 B, analyze 971 B, 1-32 ms per warm read
 snapshot:         13,695 B (bridge) / 21,893 B (native) for the same document
 handle replay:    one inspect summary read, no render, no analyze
-detail crop:      192x232 px cell 14,180 B PNG, one inspect summary read, no render
-detail strip:     576x232 px 3 cells 29,374 B PNG, no sidecar spawn
-detail onion:     192x232 px 2 ghosts 21,483 B PNG, no sidecar spawn
+bridge detail:    192x232 crop 13,241 B PNG, 660 B text, one inspect read, no render
+bridge strip:     576x232 3 cells 27,348 B PNG, 1,176 B text, no render
+bridge onion:     192x232 ghosts 0/2/3 22,038 B PNG, 2,067 B text, no render
+native detail:    192x232 crop 14,180 B PNG, 29,374 B strip, 21,483 B onion, no sidecar spawn
 labels:           caption band 40 px below 256 px artwork, scale 2, 20:1 contrast, no extra image
 ```
 
 So one sheet costs one to two bounded metadata reads between 0.8 KB and 1.4 KB
 and one render whose PNG is returned once as base64, against the 13.7 KB to
-21.9 KB snapshot the same clip metadata would otherwise cost. The text envelope
-stays under 1 KB on both owners. The byte counts are stable; the wall-clock
-figures vary with host load and a first analyze on a cold page also pays the
-WebAssembly start.
+21.9 KB snapshot the same clip metadata would otherwise cost. The sheet's text
+envelope stays under 1 KB on both owners. The byte counts are stable; the
+wall-clock figures vary with host load and a first analyze on a cold page also
+pays the WebAssembly start.
 A detail request costs less than that: one inspect summary read and no render,
-because it copies cells the sheet already paid for. The readings above are one
-real sidecar sheet over the Orbit `wave` clip at 192 px cells; replaying a crop,
-a three-cell pose strip or a two-ghost onion skin from its handle spawned the
-sidecar zero times.
+because it copies cells the sheet already paid for. Over the Chromium bridge a
+4-cell 192 px sheet is 41,924 client bytes; from its handle a crop answered in
+13,901 B, a three-cell strip in 28,524 B and a two-ghost onion skin in
+24,105 B, so 32-67% below refetching the sheet, and each reply spent 660-2,067 B
+of text against 1,369 B for the plan's `animator_inspect` and `animator_analyze`.
+`animator/editor/tests/storyboard-bridge.mjs` compares those pixels with the
+sheet's own cells and checks that an edited document and an unknown handle are
+refused; it measured a one-cell render at 14,538 B and 350.6 ms against the
+17.7 ms crop. Wall clock varies, and the native lines above replay the same
+detail from one sidecar sheet without spawning it again.
 
 ## Previewing and baking motion variants
 
