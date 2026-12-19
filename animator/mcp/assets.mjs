@@ -38,8 +38,9 @@
 // The remaining bridge actions (`export`, `import`, `reference`,
 // `clear_reference`, `read`, `write`, `finish`, `cancel`) need a browser tab or
 // a ZIP transfer and are answered with `unsupported_operation` naming the
-// standalone reason. WebP bytes are a valid declaration and replacement, but
-// `convert` and the native preview need PNG; both report that explicitly.
+// standalone reason. WebP bytes are a valid declaration, replacement and
+// contour source; the native preview sidecar still needs PNG and reports that
+// explicitly.
 //
 // Under strict scoped editing only `list` stays available: `bind`, `replace`,
 // `unbind` and `convert` are refused with `unscoped_write` before any file byte
@@ -55,7 +56,9 @@ import {
   MAX_CONVERT_COVERAGE,
   MAX_IMAGE_DIMENSION,
   MAX_IMAGE_PIXELS,
+  decodeWebp,
   imageHeader,
+  isWebp,
   readAlphaMask,
 } from "./image-alpha.mjs";
 import { ProjectError, parseProjectPath, resolveProjectFile, resolveProjectTarget } from "./project.mjs";
@@ -313,7 +316,14 @@ async function readImage(root, path) {
   }
   let header;
   try {
-    header = imageHeader(bytes);
+    if (isWebp(bytes)) {
+      // The shared WASM decoder validates the complete static image and its
+      // dimensions, with stable error codes matching the Rust crate.
+      const decoded = decodeWebp(bytes);
+      header = { format: "webp", width: decoded.width, height: decoded.height };
+    } else {
+      header = imageHeader(bytes);
+    }
   } catch (error) {
     throw new AssetError(error.code ?? "invalid_image", error.message, { path });
   }
@@ -941,13 +951,6 @@ export function composeAssets(owner, { env = process.env } = {}) {
     }
     const path = documentPath(context, declared);
     const source = await readImage(context.root, path);
-    if (source.header.format !== "png") {
-      throw new AssetError(
-        "unsupported_format",
-        `${declared} is WebP; alpha extraction and the native preview need PNG bytes`,
-        { asset, path: declared, mime: mimeOf(source.header.format) },
-      );
-    }
     const region = Array.isArray(kind.region) ? kind.region : null;
     let mask;
     try {
