@@ -995,9 +995,25 @@ unused and untouched, because a region is never identified by its rectangle,
 slot or file name: on the document side identity is the attachment id, and on
 the sheet side it is the region asset. Every one of these commands is a single
 revision and a single undo step, and a refusal leaves the document, revision and
-both history stacks untouched. No lock kind covers image-side state, so each
-write is guarded by the `base_revision` check, atomic refusal and the schema's
-region bounds check instead of by an authoring lock.
+both history stacks untouched.
+
+No lock kind covers image-side state, so each of these writes is guarded by the
+`base_revision` check, atomic refusal and the schema's region bounds check
+instead of by an authoring lock. Its relationship to the four existing locks is
+measured rather than assumed: `locked_bones`, `locked_tracks`, `locked_keys`,
+`locked_color_keys` and `locked_time_ranges` are snapshotted before every
+command except the lock setters and a `batch`, and compared afterwards, so a
+lock refuses a change to the state it protects and never a change to a region,
+pivot, texture entry or asset id, which none of them records. Each traversal of
+a `batch` re-guards every inner command on the same staged clone, so an import
+that runs before a refused locked edit is discarded with the rest of the batch.
+A per-vertex mesh weight lock belongs to the mesh attachment and is neither read
+nor rewritten by these commands: a rename or an import that updates an
+attachment leaves every weight lock, corrective shape and mesh vertex in place.
+The gap this leaves is exactly the one the atlas audit records: a caller can
+always edit a region whose bone, track, key or time range is locked, and a
+project that needs that protection needs a texture or region lock kind, which
+this command set deliberately does not add.
 
 ### Mesh vertex and diagonal editing
 
