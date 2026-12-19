@@ -9,9 +9,12 @@
 // answer bytes.
 //
 // The brief is concrete: a snappy 1.15x tempo wave, then a generated walk loop
-// with a half-cycle arm offset and a quarter-cycle torso bob on the humanoid
-// reference rig. The repair scene uses the committed flawed motion-quality
-// fixture, whose `sliding_plant` clip carries one measured foot slide.
+// with alternating legs, a half-cycle arm offset and a quarter-cycle torso bob
+// on the humanoid reference rig. The walk is read back frame by frame through
+// `animator_sample`, so opposing arm swing, foot lift, planted-foot drift and
+// footfall timing are measured rather than assumed. The repair scene uses the
+// committed flawed motion-quality fixture, whose `sliding_plant` clip carries
+// one measured foot slide.
 //
 // Covered, in order, across four server processes:
 //
@@ -101,11 +104,43 @@ const WALK_REQUEST = Object.freeze({
   torso_bob_units: { x: 0.0, y: 0.15 },
   easing: { control1: { x: 0.37, y: 0.0 }, control2: { x: 0.63, y: 1.0 } },
   phases: {
-    leg_phase_offset_cycles: 0.0,
+    // Opposite legs are a request parameter, not a generator default: the loop
+    // only alternates when the right leg is offset by half a cycle. The same
+    // offset is what makes the phase-shifted arms swing against each other.
+    leg_phase_offset_cycles: 0.5,
     arm_phase_offset_cycles: 0.5,
     torso_phase_offset_cycles: 0.25,
   },
 });
+
+/** 24 fps grid the walk loop is sampled on for the gait reading. */
+const WALK_FPS = 24;
+const WALK_FRAME_COUNT = 24;
+/**
+ * Every second frame over the whole cycle. The sampler reply carries the whole
+ * filtered store, so a one-frame grid would spend the text budget the scene
+ * is held to; two frames still resolve each foot's lowest sampled frame, the
+ * stance travel and the seam at the closing frame.
+ */
+const WALK_SAMPLE_STEP = 2;
+const WALK_FRAME_TIMES = Array.from(
+  { length: WALK_FRAME_COUNT / WALK_SAMPLE_STEP + 1 },
+  (_, index) => (index * WALK_SAMPLE_STEP) / WALK_FPS,
+);
+/**
+ * Six storyboard cells across the whole cycle: the loop start, the passing
+ * quarter, frame 13, the opposite stance, the opposite passing quarter and the
+ * seam. Sampling `representative` frames clustered on frames 11-13 instead and
+ * never showed a contact, an opposing stance or the seam.
+ */
+const WALK_STORYBOARD_TIMES = Object.freeze([
+  0,
+  0.25,
+  13 / WALK_FPS,
+  0.5,
+  0.75,
+  1,
+]);
 
 /** The one threshold profile the diagnostics are judged against. */
 const WALK_THRESHOLDS = Object.freeze({
@@ -287,8 +322,176 @@ function sheetOf(answer) {
   return { buffer, decoded, layout, cellHashes, labels };
 }
 
+/**
+ * Read the generated walk back from `animator_sample` alone.
+ *
+ * The reading answers the acceptance questions about the clip the brief
+ * produced: do the arms swing against each other, how high does each foot
+ * lift, does a planted foot hold still in the locomotion frame, when do the
+ * footfalls land and how much shorter than the requested lift is the measured
+ * swing. Nothing here imports the generator, the motion repair or the
+ * storyboard planner: every number is sampler output over the same standalone
+ * surface a host uses.
+ */
+async function measureWalk(session) {
+  const snapshot = await session.snapshot();
+  const rest = new Map(
+    snapshot.document.skeleton.nodes.map(node => [node.id, node.rest.rotation_rad]),
+  );
+  const nodes = ["foot_l", "foot_r", "upper_arm_l", "upper_arm_r"];
+  const tracks = new Map(nodes.map(id => [id, []]));
+  const sampleAt = async time => {
+    const answer = await session.ok("animator_sample", {
+      clip: WALK_REQUEST.clip,
+      skin: SKIN,
+      time_s: time,
+      nodes,
+    });
+    for (const entry of answer.body.sample.nodes) {
+      tracks.get(entry.id).push({
+        time_s: time,
+        x: entry.world.tx,
+        y: entry.world.ty,
+        rotation: entry.local.rotation_rad,
+      });
+    }
+  };
+  for (const time of WALK_FRAME_TIMES) await sampleAt(time);
+  const swingOf = id => tracks.get(id).map(point => point.rotation - rest.get(id));
+  const leftArm = swingOf("upper_arm_l");
+  const rightArm = swingOf("upper_arm_r");
+  const amplitude = values => Math.max(...values.map(Math.abs));
+  const opposing = leftArm.filter((value, index) => value * rightArm[index] < 0).length;
+
+  const footOf = id => {
+    const points = [...tracks.get(id)].sort((left, right) => left.time_s - right.time_s);
+    const heights = points.map(point => point.y);
+    const floor = Math.min(...heights);
+    const ceiling = Math.max(...heights);
+    const band = floor + Math.max(0.01, (ceiling - floor) * 0.02);
+    const stance = points.filter(point => point.y <= band);
+    const first = stance[0];
+    const last = stance[stance.length - 1];
+    const span = last.time_s - first.time_s;
+    // A stance foot travels with the cycle, so the locomotion frame is the one
+    // where `x + speed * time` stays constant: that is the ground the foot is
+    // planted on, not the moving rig root.
+    const speed = span > 0 ? -(last.x - first.x) / span : 0;
+    const ground = stance.map(point => point.x + speed * point.time_s);
+    return {
+      lowest_frame: Math.round(points[heights.indexOf(floor)].time_s * WALK_FPS),
+      lift: Math.round((ceiling - floor) * 100) / 100,
+      stance_frames: stance.length,
+      speed: Math.round(speed * 100) / 100,
+      stride: Math.round(speed * WALK_REQUEST.duration_s * 100) / 100,
+      planted_drift: Math.round((Math.max(...ground) - Math.min(...ground)) * 100) / 100,
+    };
+  };
+  const leftCoarse = footOf("foot_l");
+  const rightCoarse = footOf("foot_r");
+  // The two-frame grid can miss a contact by one frame, so the frame either
+  // side of each coarse low sample is read before the reading is taken. This
+  // keeps the walk read inside the scene's text ceiling.
+  for (const coarse of [leftCoarse.lowest_frame, rightCoarse.lowest_frame]) {
+    for (const frame of [coarse - 1, coarse + 1]) {
+      if (frame < 0 || frame > WALK_FRAME_COUNT) continue;
+      if (WALK_FRAME_TIMES.includes(frame / WALK_FPS)) continue;
+      await sampleAt(frame / WALK_FPS);
+    }
+  }
+  const leftFoot = footOf("foot_l");
+  const rightFoot = footOf("foot_r");
+  const gapFrames = Math.abs(leftFoot.lowest_frame - rightFoot.lowest_frame);
+  const contactFrames = Math.min(gapFrames, WALK_FRAME_COUNT - gapFrames);
+  const contactSeparation = contactFrames / WALK_FPS;
+  const seamTrack = [...tracks.get("foot_l")].sort((left, right) => left.time_s - right.time_s);
+  const seamStart = seamTrack[0];
+  const seamEnd = seamTrack[seamTrack.length - 1];
+  const seamGap = Math.max(
+    Math.abs(seamStart.x - seamEnd.x),
+    Math.abs(seamStart.y - seamEnd.y),
+  );
+
+  const verdict = ok => (ok ? "matches the request" : "differs from the request");
+  const near = (actual, expected, slack) => Math.abs(actual - expected) <= slack;
+  const readings = [
+    {
+      reading: "opposing arm frames",
+      measured: `${opposing} of ${WALK_FRAME_TIMES.length}`,
+      expected: "every frame",
+      verdict: verdict(opposing === WALK_FRAME_TIMES.length),
+    },
+    {
+      reading: "left arm swing rad",
+      measured: Math.round(amplitude(leftArm) * 1000) / 1000,
+      expected: WALK_REQUEST.arm_swing_rad,
+      verdict: verdict(near(amplitude(leftArm), Math.abs(WALK_REQUEST.arm_swing_rad), 0.02)),
+    },
+    {
+      reading: "right arm swing rad",
+      measured: Math.round(amplitude(rightArm) * 1000) / 1000,
+      expected: WALK_REQUEST.arm_swing_rad,
+      verdict: verdict(near(amplitude(rightArm), Math.abs(WALK_REQUEST.arm_swing_rad), 0.02)),
+    },
+    {
+      reading: "left foot lift units",
+      measured: leftFoot.lift,
+      expected: WALK_REQUEST.lift_units,
+      verdict: verdict(near(leftFoot.lift, WALK_REQUEST.lift_units, WALK_REQUEST.lift_units * 0.05)),
+    },
+    {
+      reading: "right foot lift units",
+      measured: rightFoot.lift,
+      expected: WALK_REQUEST.lift_units,
+      verdict: verdict(near(rightFoot.lift, WALK_REQUEST.lift_units, WALK_REQUEST.lift_units * 0.05)),
+    },
+    {
+      reading: "left planted drift units",
+      measured: leftFoot.planted_drift,
+      expected: "under 0.5",
+      verdict: verdict(leftFoot.planted_drift < 0.5),
+    },
+    {
+      reading: "right planted drift units",
+      measured: rightFoot.planted_drift,
+      expected: "under 0.5",
+      verdict: verdict(rightFoot.planted_drift < 0.5),
+    },
+    {
+      reading: "footfall separation s",
+      measured: Math.round(contactSeparation * 1000) / 1000,
+      expected: WALK_REQUEST.duration_s / 2,
+      verdict: verdict(near(contactSeparation, WALK_REQUEST.duration_s / 2, 1 / WALK_FPS)),
+    },
+    {
+      reading: "seam position gap units",
+      measured: Math.round(seamGap * 1000) / 1000,
+      expected: "under 0.5",
+      verdict: verdict(seamGap < 0.5),
+    },
+  ];
+  return {
+    clip: WALK_REQUEST.clip,
+    fps: WALK_FPS,
+    samples: WALK_FRAME_TIMES.length,
+    cadence_s: 1 / WALK_FPS,
+    duration_s: WALK_REQUEST.duration_s,
+    contact_frames: { left: leftFoot.lowest_frame, right: rightFoot.lowest_frame },
+    contact_separation_s: Math.round(contactSeparation * 1000) / 1000,
+    arms: {
+      opposing_frames: opposing,
+      samples: WALK_FRAME_TIMES.length,
+      left_amplitude: Math.round(amplitude(leftArm) * 1000) / 1000,
+      right_amplitude: Math.round(amplitude(rightArm) * 1000) / 1000,
+    },
+    feet: { left: leftFoot, right: rightFoot },
+    seam_position_gap: Math.round(seamGap * 1000) / 1000,
+    readings,
+  };
+}
+
 /** One receipt page for the reviewer, written next to the sheets. */
-async function writeReceipt({ scenes, saved, sheets, ledger, gaps }) {
+async function writeReceipt({ scenes, saved, sheets, ledger, gaps, gait }) {
   const total = {
     tool_calls: ledger.filter(entry => entry.tool !== "server_spawn").length,
     text_bytes: ledger.reduce((sum, entry) => sum + entry.text_bytes, 0),
@@ -334,7 +537,8 @@ measured foot slide.
 1. cold session: brief catalogue, a preview that writes nothing, the briefed
    clip, the generated loop, the aggregated report and one atomic save;
 2. cold reopen: the saved bytes and SHA-256 return, the clips are the authored
-   ones, and two native storyboards render the sheets below;
+   ones, the walk is read back frame by frame through the sampler and two native
+   storyboards render the sheets below;
 3. cold repair: the measured defect, one bounded scoped repair, a bone lock that
    refuses the same repair, two undos that restore the repaired and then the
    original document exactly, and one save;
@@ -363,6 +567,29 @@ ${savedRows}
 | --- | --- | --- | --- | --- |
 ${sheetRows}
 
+## Walk cycle read
+
+The readings below come from \`animator_sample\` on the saved loop, sampled
+every second frame of ${WALK_FPS} fps and refined around each foot's lowest
+sample, then compared with the values the brief asked for. This is a
+production reading, not an edit: the generator is untouched.
+
+| Reading | Measured | Expected | Verdict |
+| --- | --- | --- | --- |
+${gait.readings.map(row => `| ${row.reading} | ${row.measured} | ${row.expected} | ${row.verdict} |`).join("\n")}
+
+| Foot | Lowest frame | Lift units | Stance frames | Speed units/s | Stride units | Planted drift units |
+| --- | --- | --- | --- | --- | --- | --- |
+| left | ${gait.feet.left.lowest_frame} | ${gait.feet.left.lift} | ${gait.feet.left.stance_frames} | ${gait.feet.left.speed} | ${gait.feet.left.stride} | ${gait.feet.left.planted_drift} |
+| right | ${gait.feet.right.lowest_frame} | ${gait.feet.right.lift} | ${gait.feet.right.stance_frames} | ${gait.feet.right.speed} | ${gait.feet.right.stride} | ${gait.feet.right.planted_drift} |
+
+Footfall frames are the frame of each foot's lowest sampled world y; the
+separation is the shorter circular distance between them. The humanoid
+reference rig is 1 unit per pixel and its legs are fully extended at rest, so
+the default stride is at the two-link reach limit: the reach clamp carries the
+ankle above the requested lift and shortens the visible contact. Values that
+differ from the request are reported here rather than asserted away.
+
 ## Gaps
 
 ${gapText}
@@ -378,6 +605,7 @@ ${gapText}
         total,
         saved,
         sheets,
+        gait,
         limits: LIMITS,
         provider: {
           available: false,
@@ -402,6 +630,7 @@ describe("standalone MCP acceptance: one brief, one repair, one saved file", { c
   let sidecar = null;
   let briefState = null;
   let repairState = null;
+  let gaitState = null;
 
   test("a cold session authors the brief, generates the loop, reads diagnostics and saves", async () => {
     await rm(projectRoot, { recursive: true, force: true });
@@ -450,6 +679,26 @@ describe("standalone MCP acceptance: one brief, one repair, one saved file", { c
       assert.equal(generated.body.clip, WALK_REQUEST.clip);
       assert.equal(generated.body.looping, true);
       assert.equal(generated.body.track_count, 9);
+      assert.deepEqual(
+        generated.body.feedback,
+        [],
+        "the generator authored the request without a compatibility note",
+      );
+      assert.deepEqual(
+        [...generated.body.node_ids].sort(),
+        [
+          "thigh_l",
+          "thigh_r",
+          "shin_l",
+          "shin_r",
+          "foot_l",
+          "foot_r",
+          "upper_arm_l",
+          "upper_arm_r",
+          "chest",
+        ].sort(),
+        "the composed planted walk authored every bound limb",
+      );
 
       const report = await session.ok("animator_analyze", {
         mode: "report",
@@ -517,8 +766,25 @@ describe("standalone MCP acceptance: one brief, one repair, one saved file", { c
       const snapshot = await session.snapshot();
       assert.equal(snapshot.document.name, "Humanoid Reference Rig");
 
+      // The walk is read back frame by frame before the sheet is planned, so
+      // the storyboard and the receipt describe the clip that was saved rather
+      // than the request that produced it.
+      gaitState = await measureWalk(session);
+      assert.equal(gaitState.samples, WALK_FRAME_TIMES.length);
+      assert.ok(gaitState.arms.opposing_frames > 0, "the arms swing against each other");
+      for (const foot of [gaitState.feet.left, gaitState.feet.right]) {
+        assert.ok(foot.lift > 0, "each foot leaves the ground");
+        assert.ok(foot.stride > 0, "the stance foot travels with the cycle");
+      }
+
       const planned = [
-        { clip: WALK_REQUEST.clip, mode: "representative", file: "walk-brief-sheet.png" },
+        {
+          clip: WALK_REQUEST.clip,
+          mode: "times",
+          times_s: WALK_STORYBOARD_TIMES,
+          layout: { columns: WALK_STORYBOARD_TIMES.length },
+          file: "walk-brief-sheet.png",
+        },
         { clip: WAVE_BRIEF.controls.clip, mode: "times", file: "wave-brief-sheet.png" },
       ];
       if (sidecar === null) {
@@ -529,29 +795,49 @@ describe("standalone MCP acceptance: one brief, one repair, one saved file", { c
         const answer = await session.ok("animator_storyboard", {
           project: briefProject,
           clip: plan.clip,
-          sample_count: 4,
+          ...(plan.times_s ? { times_s: plan.times_s } : { sample_count: 4 }),
+          ...(plan.layout ? { layout: plan.layout } : {}),
           mode: plan.mode,
           image_budget: IMAGE_BUDGET,
         });
+        const expectedCells = plan.times_s?.length ?? 4;
         assert.equal(answer.body.clip, plan.clip);
-        assert.equal(answer.body.frames.length, 4);
+        assert.equal(answer.body.frames.length, expectedCells);
+        if (plan.times_s) {
+          const measured = answer.body.frames.map(frame => frame.time_s).sort((a, b) => a - b);
+          const requested = [...plan.times_s].sort((a, b) => a - b);
+          assert.equal(measured.length, requested.length);
+          requested.forEach((time, index) =>
+            assert.ok(
+              Math.abs(measured[index] - time) <= 0.001,
+              `the sheet sampled ${measured[index]}s for the requested ${time}s`,
+            ),
+          );
+        }
         assert.ok(answer.body.image.bytes <= IMAGE_BUDGET.max_bytes);
         assert.equal(answer.body.image.local_only, true);
         assert.ok(answer.body.layout.pixels <= IMAGE_BUDGET.max_pixels);
         const sheet = sheetOf(answer);
         const hashes = new Set(sheet.cellHashes.map(cell => cell.hash));
-        // A looping clip plans its seam, so frame 0 and the closing frame can
-        // hold the same pose, and a brief with a hold can sample two equivalent
-        // times. Distinctness is therefore bounded, not four-of-four.
+        // A looping clip plans its seam, so the first and closing cell can hold
+        // the same pose, and a brief with a hold can repeat a pose too.
+        // Distinctness is therefore bounded, not one cell per capture.
+        const minimumDistinct = plan.times_s
+          ? expectedCells - 1
+          : Math.min(3, expectedCells);
         assert.ok(
-          hashes.size >= 3,
-          `${plan.clip}: ${hashes.size} of 4 cells carry different pixels`
+          hashes.size >= minimumDistinct,
+          `${plan.clip}: ${hashes.size} of ${expectedCells} cells carry different pixels`
         );
         assert.ok(
-          sheet.cellHashes.every(cell => cell.paint.coverage > 0),
+          sheet.cellHashes.slice(0, expectedCells).every(cell => cell.paint.coverage > 0),
           "every cell carries drawn rig pixels",
         );
-        assert.equal(sheet.labels.length, 4, "the sheet carries four readable labels");
+        assert.equal(
+          sheet.labels.length,
+          expectedCells,
+          `the sheet carries ${expectedCells} readable labels`,
+        );
         assert.match(sheet.labels[0][0], /^#\d+/, `a painted frame number: ${sheet.labels[0][0]}`);
         const file = `sheets/${plan.file}`;
         await writeFile(join(runRoot, file), sheet.buffer);
@@ -735,6 +1021,7 @@ describe("standalone MCP acceptance: one brief, one repair, one saved file", { c
 
   test("the run stays inside its measured cost ceilings and writes the receipt", async () => {
     assert.equal(scenes.length, 4, "every scene reported its measurements");
+    assert.ok(gaitState, "the reopen scene read the saved walk back");
     const totals = {
       tool_calls: ledger.filter(entry => entry.tool !== "server_spawn").length,
       text_bytes: ledger.reduce((sum, entry) => sum + entry.text_bytes, 0),
@@ -758,7 +1045,10 @@ describe("standalone MCP acceptance: one brief, one repair, one saved file", { c
       );
     }
     if (gaps.length > 0) for (const gap of gaps) test.diagnostic?.(gap);
-    await writeReceipt({ scenes, saved, sheets, ledger, gaps });
+    for (const row of gaitState.readings) {
+      test.diagnostic?.(`walk read: ${row.reading} ${row.measured} (expected ${row.expected})`);
+    }
+    await writeReceipt({ scenes, saved, sheets, ledger, gaps, gait: gaitState });
     const receipt = await readFile(join(runRoot, "receipt.md"), "utf8");
     assert.match(receipt, /Provider usage: not available/);
     assert.match(receipt, /cold start ms/);
