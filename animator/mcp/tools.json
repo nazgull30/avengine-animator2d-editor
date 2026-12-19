@@ -6496,19 +6496,20 @@
       ]
     }
   },
-{
+  {
     "name": "animator_atlas",
-    "description": "Read-only atlas pages for the standalone project server: summarises named avengine.texture-atlas records, returns one bounded page of compact region rows with page coordinates, original dimensions, trim, quarter turns and measured alpha coverage, or copies selected regions into one bounded labelled PNG whose cells carry the asset name, page coordinates and source dimensions with alpha preserved. Paths stay inside the configured project root, no browser is required and no rig snapshot is returned.",
+    "description": "Atlas pages and authoring for the standalone project server: summarises named avengine.texture-atlas records, returns one bounded page of compact region rows with page coordinates, original dimensions, trim, quarter turns and measured alpha coverage, copies selected regions into one bounded labelled PNG, or applies an ordered list of create, crop, rename, adjust and import changes to one record and to the attachments that sample its sheet. A preview runs the identical record edits and the identical document batch without writing either side, a commit writes the record atomically and applies one revision that one undo step reverts, and paths stay inside the configured project root with no browser and no rig snapshot in the reply.",
     "inputSchema": {
       "type": "object",
-      "description": "Name one or more project-relative atlas metadata JSON files with path or paths. operation: \"pages\" summarises them; \"regions\" returns a bounded, filtered page of region rows; \"preview\" returns one labelled PNG for up to 12 regions named by id, or the same filter paged from cursor. Region ids are \"<page path>#<asset>\", and every sheet path is read relative to the record that names it.",
+      "description": "Name one or more project-relative atlas metadata JSON files with path or paths. operation: \"pages\" summarises them; \"regions\" returns a bounded, filtered page of region rows; \"preview\" returns one labelled PNG for up to 12 regions named by id, or the same filter paged from cursor; \"apply\" writes one record and its document attachments at base_revision. Region ids are \"<page path>#<asset>\", every sheet path is read relative to the record that names it, and placements name the attachments that sample the sheet so a region is created or re-pointed in one revision.",
       "additionalProperties": false,
       "properties": {
         "operation": {
           "enum": [
             "pages",
             "regions",
-            "preview"
+            "preview",
+            "apply"
           ]
         },
         "path": {
@@ -6585,6 +6586,117 @@
           "type": "integer",
           "minimum": 1,
           "maximum": 4
+        },
+        "base_revision": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "preview": {
+          "type": "boolean"
+        },
+        "sheet": {
+          "type": "string",
+          "pattern": "^[A-Za-z_][A-Za-z0-9_.:-]{0,127}$"
+        },
+        "sheet_path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024
+        },
+        "skin": {
+          "type": "string",
+          "pattern": "^[A-Za-z_][A-Za-z0-9_.:-]{0,127}$"
+        },
+        "placements": {
+          "type": "array",
+          "maxItems": 32,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "attachment": {
+                "type": "string",
+                "pattern": "^[A-Za-z_][A-Za-z0-9_.:-]{0,127}$"
+              },
+              "slot": {
+                "type": "string",
+                "pattern": "^[A-Za-z_][A-Za-z0-9_.:-]{0,127}$"
+              },
+              "asset": {
+                "type": "string",
+                "pattern": "^[A-Za-z_][A-Za-z0-9_.:-]{0,127}$"
+              },
+              "name": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128
+              },
+              "size": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "x": {
+                    "type": "number"
+                  },
+                  "y": {
+                    "type": "number"
+                  }
+                },
+                "required": [
+                  "x",
+                  "y"
+                ]
+              },
+              "pivot": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "offset": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "x": {
+                        "type": "number"
+                      },
+                      "y": {
+                        "type": "number"
+                      }
+                    },
+                    "required": [
+                      "x",
+                      "y"
+                    ]
+                  },
+                  "rotation_rad": {
+                    "type": "number"
+                  }
+                },
+                "required": [
+                  "offset",
+                  "rotation_rad"
+                ]
+              }
+            },
+            "required": [
+              "attachment",
+              "slot",
+              "asset"
+            ]
+          }
+        },
+        "changes": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 32,
+          "description": "Ordered record changes: create adds a region, crop sets or clears its trim, rename moves its asset id (document: true also renames the document asset), adjust moves or re-derives it, import replaces the record from another packed record.",
+          "items": {
+            "type": "object",
+            "required": [
+              "kind"
+            ],
+            "additionalProperties": true
+          }
         }
       },
       "required": [
