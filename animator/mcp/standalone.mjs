@@ -75,6 +75,11 @@ export const MESH_LIMITS = Object.freeze({
   iterations: 4_294_967_295,
 });
 
+/// Numeric slack for a rigid bind's per-vertex budget, matching the editor
+/// panel's own comparison so both surfaces refuse the same locked-target
+/// cells.
+const MESH_RIGID_EPSILON = 1e-9;
+
 /// The six `animator_mesh` workflows. Each one commits at most one revision,
 /// so the matching undo restores the whole stage.
 const MESH_OPERATIONS = Object.freeze([
@@ -3207,7 +3212,7 @@ export async function createStandalone() {
 
     switch (parsed.operation) {
       case "rigid":
-        return meshRigid(parsed, current, info);
+        return meshRigid(parsed, current, info, located.attachment);
       case "contour":
         return meshContour(parsed, current, info);
       case "paint":
@@ -3221,10 +3226,15 @@ export async function createStandalone() {
     }
   }
 
-  /// Bind the selected part rigidly. A mesh gets one weight of 1 on `bone` for
-  /// every vertex; an image attachment is already rigid on its slot bone, so it
-  /// is returned unchanged without spending a revision.
-  function meshRigid(parsed, current, info) {
+  /// Bind the selected part rigidly. A mesh is rigid on `bone` for every
+  /// vertex, except where persistent locks are authoritative: a locked cell
+  /// keeps the share the document already stores, so `bone` receives the
+  /// remaining budget and a vertex whose locked shares already fill it is left
+  /// alone. A locked cell on `bone` that stores a different value refuses the
+  /// whole batch, so no lock is ever rewritten and nothing is committed. An
+  /// image attachment is already rigid on its slot bone, so it is returned
+  /// unchanged without spending a revision.
+  function meshRigid(parsed, current, info, attachment) {
     if (info.kind === "image") return meshSuccess(parsed, current, false, info);
     if (info.kind !== "mesh") return meshUnsupported(parsed, current);
     if (parsed.bone === undefined) {
@@ -3240,15 +3250,74 @@ export async function createStandalone() {
         true,
       );
     }
+    const rows = meshRigidRows(attachment.kind, parsed.bone, vertices);
+    if (rows.error !== undefined) {
+      return toolText(
+        commandFailure(current, simpleError("invalid_argument", rows.error)),
+        true,
+      );
+    }
     return meshApply(parsed, current, [
       {
         type: "set_mesh_vertex_weights",
         slot: parsed.slot,
         attachment: parsed.attachment,
         vertices,
-        bone_influences: [{ bone: parsed.bone, weights: vertices.map(() => 1) }],
+        bone_influences: rows.rows,
       },
     ]);
+  }
+
+  /// The complete influence rows a rigid bind sends for one bone, in document
+  /// row order with the target bone appended when the mesh does not have it
+  /// yet. Every cell is decided per vertex: a persistently locked cell keeps
+  /// its stored value, the unlocked target bone receives the budget the locked
+  /// cells leave over, and every other unlocked cell becomes zero. The budget
+  /// is never negative, so a vertex whose locked shares already reach 1 sends
+  /// the target bone zero instead of an impossible sum. A target cell that is
+  /// locked on another value is a refusal, because the batch would rewrite a
+  /// lock; the store's own sum and lock checks stay the final authority.
+  function meshRigidRows(kind, bone, vertices) {
+    const influences = Array.isArray(kind?.bone_influences) ? kind.bone_influences : [];
+    const locks = Array.isArray(kind?.bone_weight_locks) ? kind.bone_weight_locks : [];
+    const locked = new Map(
+      locks.map((lock) => [
+        lock.bone,
+        new Set(Array.isArray(lock.vertices) ? lock.vertices : []),
+      ]),
+    );
+    const stored = new Map(
+      influences.map((row) => [row.bone, Array.isArray(row.weights) ? row.weights : []]),
+    );
+    const names = influences.map((row) => row.bone);
+    if (!names.includes(bone)) names.push(bone);
+    const rows = names.map((name) => ({ bone: name, weights: [] }));
+    for (const vertex of vertices) {
+      let pinnedMass = 0;
+      for (const row of influences) {
+        if (row.bone === bone) continue;
+        if (locked.get(row.bone)?.has(vertex) === true) {
+          pinnedMass += stored.get(row.bone)?.[vertex] ?? 0;
+        }
+      }
+      const budget = Math.max(0, 1 - pinnedMass);
+      const targetLocked = locked.get(bone)?.has(vertex) === true;
+      const targetStored = stored.get(bone)?.[vertex] ?? 0;
+      if (targetLocked && Math.abs(targetStored - budget) > MESH_RIGID_EPSILON) {
+        return {
+          error: `vertex ${vertex} is locked on bone ${bone}; unlock it before binding rigidly` ,
+        };
+      }
+      for (const row of rows) {
+        const value = locked.get(row.bone)?.has(vertex) === true
+          ? stored.get(row.bone)?.[vertex] ?? 0
+          : row.bone === bone
+            ? budget
+            : 0;
+        row.weights.push(value);
+      }
+    }
+    return { rows };
   }
 
   /// Convert an image part to a contour mesh and, when `chain` is given, weight

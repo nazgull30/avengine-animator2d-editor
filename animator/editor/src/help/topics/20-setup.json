@@ -40,7 +40,7 @@
         "title": "Safety rules and undo",
         "paragraphs": [
           "Joint identifiers stay fixed once created. Roots, parents of other joints, and joints referenced by constraints, slots, masks, poses or clips cannot be deleted.",
-          "Each **Place joint**, **Apply joint**, **Mirror**, **Bind part** and **Apply pivot** action is one undo step. A locked joint disables placement, mirroring, binding and joint edits until you press **Unlock joint**, and the **Locks** section lists every locked joint."
+          "Each **Place joint**, **Apply joint**, **Mirror**, **Bind part**, **Apply pivot** and **Delete joint** action is one undo step. A leaf joint that no slot, clip, pose, mask or constraint uses can be deleted: press **Delete joint**, confirm, and press **Undo** to restore it. A locked joint disables placement, mirroring, binding, deletion and joint edits until you press **Unlock joint**, and the **Locks** section lists every locked joint."
         ]
       },
       {
@@ -129,12 +129,13 @@
         "title": "Bind an image part rigidly",
         "steps": [
           "Select the image part in **Part**.",
-          "Set **Contour grid** to 0 for a boundary-only contour, or to a pixel step such as 8 to add interior vertices.",
-          "Press **Bind rigidly to <bone>**, where the bone is the slot's bone.",
+          "Press **Bind rigidly to <bone>**, where the bone is the slot's bone. The sprite already follows that bone, so the button reports it and writes nothing.",
+          "To turn the image into geometry, set **Contour grid** to 0 for a boundary-only contour or to a pixel step such as 8 to add interior vertices, then press **Make rigid contour mesh**.",
           "The image attachment becomes a textured contour mesh traced from the bound artwork's alpha, and every vertex receives full weight on that bone."
         ],
         "tips": [
-          "Rigid binding keeps the part following one bone, exactly as the image did, and is the cheapest start for a part that should not bend.",
+          "A rigid sprite binding is not a conversion: an image and a mesh without bone influences both follow their slot bone, so nothing has to be written.",
+          "Make rigid contour mesh is the explicit conversion. It keeps the part following one bone, exactly as the image did, and is the cheapest start for a part that should not bend.",
           "The traced contour replaces the image in the same attachment id, so slot placement, pivot, asset and source region are preserved.",
           "Conversion needs the part's image bytes. Bind the asset in the image assets panel first, otherwise the panel reports the missing file and changes nothing."
         ]
@@ -159,7 +160,7 @@
           "The list shows every influencing bone with its share and a numeric weight field.",
           "Type a share between 0 and 1 and press Enter or leave the field to commit it; the other free bones keep their proportions and the vertex still totals one hundred percent.",
           "Press **Free** to lock that bone at that vertex, and **Locked** to release it again.",
-          "Press **Paint weights** to paint with the brush: choose **Add** or **Reduce**, a radius and a strength, then drag across the stage."
+          "Press **Paint weights** to paint with the brush: choose **Add** or **Reduce**, a radius and a strength, then drag across the stage. The toolbar covers the top of the stage, so **Fit** frames the artwork below it, and **▴** collapses the toolbar when a manual framing needs the whole pane."
         ],
         "paragraphs": [
           "A locked cell is quoted bit for bit. A numeric edit that asks for more than the free budget is clamped to that budget and reports it, and a locked cell cannot be typed over.",
@@ -170,7 +171,7 @@
         "title": "Locks, undo and selection",
         "paragraphs": [
           "Locks are stored in the document with the mesh, so they survive saving, reopening and undo like any other authored value. **Locked** cells are drawn as locked markers in the influence overlay.",
-          "Each conversion, automatic weighting, numeric edit, lock toggle and paint stroke is one document command. **Undo** and **Redo** in the toolbar step through them in order; converting an image and then weighting it is two steps.",
+          "Each conversion, automatic weighting, numeric edit, lock toggle and paint stroke is one document command. **Undo** and **Redo** in the toolbar step through them in order; converting an image together with its weighting is one revision and one step, and a weighting that cannot be built leaves the image part untouched.",
           "Painting pauses playback, needs **Bone influence** on, and is refused while the layer is locked."
         ]
       },

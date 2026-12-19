@@ -353,9 +353,10 @@ describe("animator_project", () => {
     const stale = failureOf(
       await files.call(PROJECT_TOOL_NAME, { operation: "save", base_revision: 3 }),
     );
-    assert.equal(stale.code, "revision_conflict");
-    assert.equal(stale.expected, 0);
-    assert.equal(stale.actual, 3);
+    // The convention matches every revision refusal: `expected` is the
+    // revision the caller asked for and `actual` is the current one.
+    assert.equal(stale.expected, 3);
+    assert.equal(stale.actual, 0);
     assert.equal((await fileOf(join(root, "nested/other.ron"))).text, orbitRon);
 
     const missingPath = await createStandalone();

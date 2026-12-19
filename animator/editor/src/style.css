@@ -444,6 +444,9 @@ h2 small {
   width: 90px;
   height: 8px;
 }
+/* A compact toggle keeps the legend one short row, so a manual framing can still
+   reach the top of the stage without a fit moving the camera. */
+.influenceLegend .legendToggle { padding: 0 6px; line-height: 1.2; }
 .toolbar code {
   width: 42px;
   text-align: center;
@@ -532,6 +535,14 @@ h2 small {
 }
 .meshWeights input[type=number]:focus { border-color: var(--mint); }
 .weightActions { display: flex; flex-wrap: wrap; gap: 6px; }
+/* Binding and normalization pass over the whole mesh, so a separator keeps them
+   from reading as another weight-brush mode. */
+.weightActions.weightBinding {
+  border-top: 1px solid var(--line);
+  padding-top: 6px;
+}
+/* The brush is the panel footer; the gap keeps it off the influence rows. */
+.meshWeights .weightPaint { margin-top: 8px; justify-self: start; }
 .vertexPick { display: flex; align-items: center; gap: 6px; }
 .vertexPick button { padding: 2px 7px; }
 .influenceList {
@@ -905,9 +916,12 @@ h3 {
 .rigSemanticsRow { display: flex; gap: 4px; }
 .rigSemanticsRow button:first-child { flex: 1; text-align: left; }
 .rigSemanticsPair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
-.landmarkProposalsTitle { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.landmarkProposalsTitle h4 { margin: 0; font-size: 12px; color: var(--mint); }
-.landmarkProposalsTitle button { padding: 5px 9px; color: var(--mint); background: #73e5c410; border-radius: 4px; }
+/* These headings are parts of a section, not track rulers: clear the sticky h4
+   rule above, or a wrapped heading spills over the controls under it. */
+.landmarkProposals h4 { position: static; height: auto; margin: 0; padding: 0; border: 0; background: none; font-size: 12px; line-height: 1.4; letter-spacing: normal; text-transform: none; }
+.landmarkProposalsTitle { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 6px 8px; }
+.landmarkProposalsTitle h4 { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; font-weight: 600; color: var(--mint); }
+.landmarkProposalsTitle button { flex: none; margin-left: auto; padding: 5px 9px; color: var(--mint); background: #73e5c410; border-radius: 4px; }
 .landmarkProposalsHead { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-top: 8px; }
 .landmarkProposalsHead button { grid-column: 1 / -1; }
 .landmarkProposalsToggle { display: flex; align-items: center; gap: 6px; font-size: 12px; color: #bfc6d1; }
@@ -921,12 +935,51 @@ h3 {
 .landmarkProposalsControls { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
 .landmarkProposalsControls label { display: flex; flex-direction: column; gap: 4px; font-size: 11px; color: #bfc6d1; }
 .landmarkProposalsControls select, .landmarkProposalsControls input { width: 100%; height: 26px; padding: 2px 5px; border: 1px solid var(--line); border-radius: 4px; background: #191c22; color: inherit; }
+/* A joint name is longer than one column, so the selector takes the whole row
+   rather than clipping the chosen name inside half of it. */
+.landmarkProposalsControls .landmarkProposalsChoice { grid-column: 1 / -1; }
 .landmarkProposalsControls button { grid-column: 1 / -1; padding: 5px 9px; color: var(--mint); background: #73e5c410; border-radius: 4px; }
 .landmarkProposalsNote { font-size: 11px; color: #8a93a6; margin: 4px 0; }
 .landmarkProposalsCounts { font-size: 11px; color: #bfc6d1; margin: 6px 0; }
 .landmarkProposalsError { font-size: 11px; color: #ffa191; margin: 4px 0; }
 .landmarkProposalsBlock { margin-top: 8px; }
 .landmarkProposalsBlock h4 { font-size: 11px; color: var(--mint); margin: 0 0 4px; }
+/* These headings are parts of a section, not track rulers: clear the sticky h4
+   rule above, or a wrapped heading spills over the controls under it. */
+.autoRig h4 { position: static; height: auto; margin: 0; padding: 0; border: 0; background: none; font-size: 12px; line-height: 1.4; letter-spacing: normal; text-transform: none; }
+.autoRigTitle { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 6px 8px; }
+.autoRigTitle h4 { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; font-weight: 600; color: var(--mint); }
+.autoRigTitle button { flex: none; margin-left: auto; padding: 5px 9px; color: var(--mint); background: #73e5c410; border-radius: 4px; }
+/* The load control names its whole action, so it takes the row above the
+   geometry controls instead of sharing a line with them and crowding. */
+.autoRigHead { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: end; gap: 8px; margin-top: 8px; }
+.autoRigHead > button { grid-column: 1 / -1; justify-self: start; padding: 5px 9px; color: var(--mint); background: #73e5c410; border-radius: 4px; }
+.autoRigHead .autoRigToggle { grid-column: 1 / -1; }
+.autoRigToggle { display: flex; align-items: center; gap: 6px; font-size: 12px; color: #bfc6d1; }
+.autoRigHead label:not(.autoRigToggle) { display: flex; flex-direction: column; gap: 4px; min-width: 0; font-size: 12px; color: #bfc6d1; }
+.autoRigHead input[type=number], .autoRigHead select { width: 100%; height: 28px; padding: 3px 5px; border: 1px solid var(--line); border-radius: 4px; background: #191c22; color: inherit; }
+.autoRigLandmarks { display: grid; gap: 8px; margin: 8px 0; padding: 0; list-style: none; overflow-wrap: anywhere; }
+.autoRigLandmarks > li { display: grid; gap: 4px; padding: 6px; border: 1px solid var(--line); border-radius: 4px; }
+.autoRigLandmarkHead { display: flex; justify-content: space-between; gap: 6px; }
+.autoRigAnchor { font-size: 12px; color: var(--mint); }
+.autoRigBasis { font-size: 10px; color: #8a93a6; text-transform: uppercase; letter-spacing: .04em; }
+.autoRigPosition { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+.autoRigPosition label { display: flex; flex-direction: column; gap: 4px; font-size: 11px; color: #bfc6d1; }
+.autoRigPosition input { width: 100%; height: 26px; padding: 2px 5px; border: 1px solid var(--line); border-radius: 4px; background: #191c22; color: inherit; }
+.autoRigNote { font-size: 11px; color: #8a93a6; margin: 4px 0; }
+.autoRigCounts { font-size: 11px; color: #bfc6d1; margin: 6px 0; }
+.autoRigError, .autoRigStale { font-size: 11px; color: #ffa191; margin: 4px 0; }
+.autoRigApplied { font-size: 11px; color: var(--mint); margin: 4px 0; }
+.autoRigActions { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; }
+.autoRigActions button { padding: 5px 9px; color: var(--mint); background: #73e5c410; border-radius: 4px; }
+.autoRigActions button:disabled { color: #6c7380; background: #ffffff08; }
+.autoRigChains, .autoRigOmissions { display: grid; gap: 6px; margin: 6px 0; padding: 0; list-style: none; overflow-wrap: anywhere; }
+.autoRigChains > li { padding: 6px; border: 1px solid var(--line); border-radius: 4px; }
+.autoRigNodes { display: grid; gap: 2px; margin: 6px 0 0; padding: 0; list-style: none; font-size: 11px; color: #bfc6d1; }
+.autoRigAction { color: var(--mint); text-transform: uppercase; font-size: 10px; letter-spacing: .04em; }
+.autoRigNode { color: #e6ebf2; }
+.autoRigOmissions { font-size: 11px; color: #bfc6d1; }
+.autoRig h5 { font-size: 11px; color: var(--mint); margin: 10px 0 4px; }
 .skinPreview { margin: 8px 0; }
 .skinPreview figcaption { display: flex; justify-content: space-between; font-size: 11px; margin-bottom: 4px; }
 .skinPreview span { color: var(--mint); }

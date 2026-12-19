@@ -6,12 +6,14 @@
 // One synthetic rig carries a single image part on the hip slot, with a knee
 // joint below it. The PNG is generated in the capture directory, so no binary
 // asset is committed. The run opens the project, binds the artwork, then walks
-// the workflow the Help topic documents: convert the part rigidly and undo it,
-// convert it into a deformable contour mesh with normalized automatic weights,
-// inspect one vertex, lock a bone, change the other share numerically, undo
-// that, paint a real stroke on the stage, and confirm mesh-mode selection
-// isolation. Every assertion is text or a numeric weight; screenshots are
-// written to the capture directory and never compared.
+// the workflow the Help topic documents: convert the part without a chain and
+// undo that, convert it rigidly and undo and redo that, convert it into a
+// deformable contour mesh with normalized automatic weights, undo and redo
+// that, inspect one vertex, lock a bone, refuse a rigid bind against the lock,
+// change the other share numerically, undo that, paint a real stroke on the
+// stage, and confirm mesh-mode selection isolation. Every assertion is text or
+// a numeric weight; screenshots are written to the capture directory and never
+// compared.
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { mkdir, writeFile } from "node:fs/promises";
@@ -144,18 +146,73 @@ try {
   await settle();
   await page.screenshot({ path: join(dir, "01-bound.png") });
 
-  // Select the chain tip before the panel opens: mesh mode then owns the stage.
+  // Opening the panel on the slot bone itself leaves no chain to weight, which is
+  // the MCP `contour` without a chain: the image becomes an unweighted contour
+  // mesh that follows its slot bone, in one revision.
+  await page.locator(".tree button").filter({ hasText: "Hip" }).first().click();
+  assert.equal(await selectedJoint(), "Hip");
+  await button("Mesh weights").click();
+  await panel.waitFor();
+  await panel.getByText("image part").waitFor();
+  assert.match(await text(panel), /hip · base layer · image part/);
+  // The sprite keeps following its slot bone: opening the panel is not a
+  // conversion, so the part gains no mesh vertices and no undo step.
+  assert.equal(
+    await page.locator("[data-weight-vertex]").count(),
+    0,
+    "an image sprite stays an image until a conversion button is pressed",
+  );
+  await panel.getByLabel("Contour grid step", { exact: true }).fill("8");
+  await page.screenshot({ path: join(dir, "02-panel.png") });
+  await panel.getByRole("button", { name: "Make deformable mesh", exact: true }).click();
+  await page.waitForFunction(
+    () =>
+      /press Auto weights/.test(
+        document.querySelector('section[aria-label="Mesh weights"]')?.textContent ?? "",
+      ),
+    undefined,
+    { timeout: 30_000 },
+  );
+  assert.match(
+    await text(panel),
+    /Select a joint below hip and press Auto weights/,
+    "a conversion without a chain leaves the contour unweighted",
+  );
+  assert.match(await text(panel), /This mesh has no weights yet/);
+  await page.screenshot({ path: join(dir, "02b-unweighted.png") });
+  await button("Undo").click();
+  await panel.getByRole("button", { name: "Make deformable mesh", exact: true }).waitFor();
+  assert.match(await text(panel), /image part/, "one undo restores the image");
+  await button("Close mesh weights").click();
+
+  // Select the chain tip before the panel opens again: mesh mode then owns the
+  // stage, and a hierarchy pick cannot change the bone under the panel.
   await page.locator(".tree button").filter({ hasText: "Knee" }).first().click();
   assert.equal(await selectedJoint(), "Knee");
   await button("Mesh weights").click();
   await panel.waitFor();
   await panel.getByText("image part").waitFor();
-  assert.match(await text(panel), /hip · base layer · image part/);
   await panel.getByLabel("Contour grid step", { exact: true }).fill("8");
-  await page.screenshot({ path: join(dir, "02-panel.png") });
 
-  // A rigid conversion binds every vertex to the slot bone and is one undo.
+  // A rigid bind on an image writes nothing: the sprite already follows the
+  // slot bone, which is what the MCP tool answers with `changed: false`, so no
+  // conversion happens and the part gains no geometry.
   await panel.getByRole("button", { name: "Bind rigidly to hip", exact: true }).click();
+  await page.waitForFunction(
+    () =>
+      /already follows hip/.test(
+        document.querySelector('section[aria-label="Mesh weights"]')?.textContent ?? "",
+      ),
+    undefined,
+    { timeout: 30_000 },
+  );
+  assert.equal(await page.locator("[data-weight-vertex]").count(), 0, "a rigid sprite bind converts nothing");
+  assert.match(await text(panel), /image part/);
+  await page.screenshot({ path: join(dir, "02c-rigid-sprite.png") });
+
+  // The conversion is its own explicitly labelled action: a rigid contour mesh
+  // binds every vertex to the slot bone in one undoable revision.
+  await panel.getByRole("button", { name: "Make rigid contour mesh", exact: true }).click();
   await page.waitForFunction(
     () => /Rigid contour mesh/.test(document.querySelector('section[aria-label="Mesh weights"]')?.textContent ?? ""),
     undefined,
@@ -170,14 +227,25 @@ try {
   await panel.getByRole("button", { name: "Paint weights", exact: true }).click();
   await page.waitForFunction(() => document.querySelectorAll("[data-weight-vertex]").length > 0);
 
-  // The conversion and the rigid weighting are two commands, so two undos
-  // restore the image part.
-  await button("Undo").click();
-  await settle();
-  assert.match(await text(panel), /mesh/);
+  // The conversion and the rigid weighting are one atomic revision, so a single
+  // undo restores the image part and a single redo brings the weighted mesh
+  // back.
   await button("Undo").click();
   await panel.getByRole("button", { name: "Make deformable mesh", exact: true }).waitFor();
-  assert.match(await text(panel), /image part/, "undo restores the image part");
+  assert.match(await text(panel), /image part/, "one undo restores the image part");
+  await button("Redo").click();
+  // The redo restores the weighted mesh; the conversion notice belongs to the
+  // revision it described, so the test reads the mesh itself instead of it.
+  await page.waitForFunction(
+    () =>
+      document.querySelector('section[aria-label="Mesh weights"] .influenceBone')
+        ?.textContent === "hip",
+    undefined,
+    { timeout: 30_000 },
+  );
+  assert.equal(await share("hip"), 1, "one redo restores the rigid weights");
+  await button("Undo").click();
+  await panel.getByRole("button", { name: "Make deformable mesh", exact: true }).waitFor();
 
   // The deformable path converts and weights the hip-to-knee chain in one click.
   await panel.getByRole("button", { name: "Make deformable mesh", exact: true }).click();
@@ -192,8 +260,102 @@ try {
   const bones = await panel.locator(".influenceBone").allInnerTexts();
   assert.deepEqual(bones, ["hip", "knee"], "both chain bones influence the mesh");
   await page.screenshot({ path: join(dir, "04-deformable.png") });
+  // The expanded brush toolbar is a stage overlay, so the fit reserves the height
+  // it really occupies: no influence marker is drawn under it and every vertex
+  // stays reachable without moving the camera by hand.
+  await panel.getByRole("button", { name: "Paint weights", exact: true }).waitFor();
+  // A fit-to-view reserves the expanded toolbar; the toolbar is not a pane, so
+  // only this explicit fit frames for it and the stage never jumps on its own.
+  await button("Fit").click();
+  await page.waitForTimeout(300);
+  const toolbar = page.locator(".influenceLegend");
+  await toolbar.getByRole("button", { name: "Collapse brush controls", exact: true }).waitFor();
+  const toolbarBox = await toolbar.boundingBox();
+  assert(toolbarBox, "the brush toolbar is on the stage");
+  const drawnTop = await page.evaluate(() => {
+    const canvas = document.querySelector(".meshOverlays canvas");
+    const frame = canvas.getBoundingClientRect();
+    const ratio = canvas.width / (canvas.clientWidth || 1);
+    const pixels = canvas.getContext("2d").getImageData(0, 0, canvas.width, canvas.height).data;
+    for (let y = 0; y < canvas.height; y++)
+      for (let x = 0; x < canvas.width; x++)
+        if (pixels[(y * canvas.width + x) * 4 + 3] > 0) return frame.top + y / ratio;
+    return null;
+  });
+  assert(drawnTop !== null, "the influence overlay draws the weighted mesh");
+  assert(
+    drawnTop > toolbarBox.y + toolbarBox.height,
+    `the top of the mesh (${drawnTop}) stays below the expanded toolbar (${toolbarBox.y + toolbarBox.height})`
+  );
+  await page.screenshot({ path: join(dir, "04b-toolbar.png") });
+
+  // The collapse control gives the stage back without a fit: the toolbar shrinks
+  // while the camera keeps exactly the framing it had.
+  const cameraKeyOf = () =>
+    page.locator(".meshOverlays").evaluate((node) => [node.dataset.scale, node.dataset.origin]);
+  const cameraBefore = await cameraKeyOf();
+  await toolbar.getByRole("button", { name: "Collapse brush controls", exact: true }).click();
+  await page.waitForTimeout(200);
+  const collapsedBox = await toolbar.boundingBox();
+  assert(collapsedBox && collapsedBox.height < toolbarBox.height, "the toolbox collapses");
+  assert.deepEqual(await cameraKeyOf(), cameraBefore, "collapsing the toolbar keeps the camera");
+  await toolbar.getByRole("button", { name: "Expand brush controls", exact: true }).click();
+  await page.waitForTimeout(200);
   await panel.getByRole("button", { name: "Paint weights", exact: true }).click();
   await page.waitForFunction(() => document.querySelectorAll("[data-weight-vertex]").length > 0);
+  // The hotspot is a ring, so the top vertex is clickable and selecting it keeps
+  // the influence colour underneath: only the pixels around it change.
+  const topHotspot = await page.locator("[data-weight-vertex]").evaluateAll((nodes) =>
+    nodes
+      .map((node) => ({ index: Number(node.dataset.weightVertex), ...node.getBoundingClientRect().toJSON() }))
+      .sort((a, b) => a.top - b.top)[0],
+  );
+  const hotspotCentre = [topHotspot.x + topHotspot.width / 2, topHotspot.y + topHotspot.height / 2];
+  const influencePixel = () =>
+    page.evaluate(({ cx, cy }) => {
+      const canvas = document.querySelector(".meshOverlays canvas");
+      const frame = canvas.getBoundingClientRect();
+      const ratio = canvas.width / (canvas.clientWidth || 1);
+      const x = Math.round((cx - frame.left) * ratio);
+      const y = Math.round((cy - frame.top) * ratio);
+      return Array.from(canvas.getContext("2d").getImageData(x, y, 1, 1).data);
+    }, { cx: hotspotCentre[0], cy: hotspotCentre[1] });
+  const colourBefore = await influencePixel();
+  await page.mouse.click(hotspotCentre[0], hotspotCentre[1]);
+  await settle();
+  assert.equal(
+    await panel.getByLabel("Mesh weight vertex", { exact: true }).inputValue(),
+    String(topHotspot.index),
+    "the top vertex hotspot is clickable",
+  );
+  assert(colourBefore[3] > 0, "the vertex draws its influence colour");
+  assert.deepEqual(
+    await influencePixel(),
+    colourBefore,
+    "the selection ring leaves the influence colour visible",
+  );
+  await page.screenshot({ path: join(dir, "04c-selection-ring.png") });
+  // The deformable conversion is one revision as well: one undo restores the
+  // image part and one redo restores the weighted contour mesh.
+  await button("Undo").click();
+  await panel.getByRole("button", { name: "Make deformable mesh", exact: true }).waitFor();
+  assert.match(
+    await text(panel),
+    /image part/,
+    "one undo restores the image part after weighting",
+  );
+  await button("Redo").click();
+  await page.waitForFunction(
+    () =>
+      document.querySelectorAll('section[aria-label="Mesh weights"] .influenceBone').length === 2,
+    undefined,
+    { timeout: 30_000 },
+  );
+  assert.deepEqual(
+    await panel.locator(".influenceBone").allInnerTexts(),
+    ["hip", "knee"],
+    "one redo restores the deformable weights",
+  );
 
   // Inspect vertex 0: both chain bones share it and the total is one.
   await panel.getByLabel("Mesh weight vertex", { exact: true }).fill("0");
@@ -267,6 +429,24 @@ try {
   );
   await page.screenshot({ path: join(dir, "06-locked.png") });
 
+  // A rigid bind cannot rewrite that locked cell, so the whole request is
+  // refused and every share stays where it was, like the MCP tool's atomic
+  // refusal of a conflicting manual payload.
+  await panel.getByRole("button", { name: "Bind rigidly to hip", exact: true }).click();
+  await page.waitForFunction(
+    () =>
+      /Unlock it before binding rigidly/.test(
+        document.querySelector('section[aria-label="Mesh weights"]')?.textContent ?? "",
+      ),
+    undefined,
+    { timeout: 30_000 },
+  );
+  assert.ok(Math.abs((await share("hip")) - hip1) < 1e-3, "a refused bind keeps the locked share");
+  assert.ok(
+    Math.abs((await share("knee")) - (1 - hip1)) < 1e-3,
+    "a refused bind keeps the free share",
+  );
+
   // Paint a real stroke over vertex 0, then confirm the lock at vertex 1 held.
   await panel.getByLabel("Mesh weight vertex", { exact: true }).fill("0");
   await settle();
@@ -292,6 +472,13 @@ try {
     `the stroke changed vertex 0 (${paintedBefore} to ${painted})`,
   );
   assert.ok(Math.abs((await share("hip")) + painted - 1) < 1e-6, "the vertex still sums to 1");
+  // A successful stroke moves the document past the refused bind, so the panel
+  // drops that notice instead of showing a refusal that no longer applies.
+  assert.doesNotMatch(
+    await text(panel),
+    /Unlock it before binding rigidly/,
+    "a successful paint clears the refused bind notice",
+  );
   await panel.getByLabel("Mesh weight vertex", { exact: true }).fill("1");
   await settle();
   assert.ok(
@@ -320,12 +507,16 @@ try {
   await dialog.getByRole("heading", { name: "Bind a part and author mesh weights" }).waitFor();
   const article = await dialog.getByRole("article").innerText();
   assert.match(article, /Make deformable mesh/);
+  assert.match(article, /Make rigid contour mesh/);
+  assert.match(article, /already follows/);
   assert.match(article, /Auto weights/);
   assert.match(article, /locked/i);
   await dialog.getByRole("button", { name: "Русский", exact: true }).click();
   await dialog.getByRole("heading", { name: "Привязка части и веса меша" }).waitFor();
   const russian = await dialog.getByRole("article").innerText();
   assert.match(russian, /Auto weights/);
+  assert.match(russian, /Make rigid contour mesh/);
+  assert.match(russian, /уже следует/);
   assert.match(russian, /Lock/);
   await page.screenshot({ path: join(dir, "09-help-ru.png") });
   await button("Close Help").click();

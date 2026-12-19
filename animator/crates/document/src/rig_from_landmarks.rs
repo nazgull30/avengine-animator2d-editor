@@ -1,7 +1,11 @@
 //! Deterministic, read-only auto-rig planning from landmark anchors.
 //!
 //! A caller supplies the confirmed landmarks it wants a rig for: `id`, `x`,
-//! `y` and an optional local orientation (`rotation_rad`, `scale`). Explicit
+//! `y` and an optional local orientation (`rotation_rad`, `scale`). An omitted
+//! orientation means zero rotation and unit scale for a node the plan creates,
+//! and the authored rest orientation for a node it updates, so a rerun over an
+//! already rigged skeleton never re-aims a bone the request did not name.
+//! Explicit
 //! `parent`/`child` links make the hierarchy confirmed; a landmark without a
 //! link is a root. [`plan`] never writes to the document: it reports the exact
 //! parent-first nodes, pivots, rest transforms, link lengths, slot bindings,
@@ -18,7 +22,10 @@
 //!
 //! The root of every generated chain must join the document's single skeleton
 //! root, and every rest transform is computed from the parent's rest world with
-//! `local == rest`, which keeps a new rig at its rest pose.
+//! `local == rest`, which keeps a new rig at its rest pose. An anchor that omits
+//! its orientation leaves a new node at zero rotation and unit scale and keeps
+//! an existing node's authored rest rotation and scale, so an update never
+//! re-aims artwork the request did not name.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -35,10 +42,6 @@ pub const MAX_RIG_LANDMARKS: usize = 512;
 
 /// Below this determinant a parent rest frame cannot be inverted.
 const SINGULAR_EPSILON: f64 = 1e-12;
-
-fn default_scale() -> Vec2 {
-    Vec2::ONE
-}
 
 fn default_true() -> bool {
     true
@@ -58,12 +61,14 @@ pub struct RigAnchor {
     pub x: f64,
     /// Document-space Y of the joint origin.
     pub y: f64,
-    /// Local orientation of the generated bone; defaults to `0`.
+    /// Local orientation of the generated bone. An omitted value means `0`
+    /// for a created node and the authored rest rotation for an updated one.
     #[serde(default)]
-    pub rotation_rad: f64,
-    /// Local scale of the generated bone; defaults to unit scale.
-    #[serde(default = "default_scale")]
-    pub scale: Vec2,
+    pub rotation_rad: Option<f64>,
+    /// Local scale of the generated bone. An omitted value means unit scale
+    /// for a created node and the authored rest scale for an updated one.
+    #[serde(default)]
+    pub scale: Option<Vec2>,
 }
 
 /// One parent link for a landmark anchor.
@@ -456,7 +461,11 @@ pub fn plan(document: &AnimDocument, request: &RigRequest) -> Result<RigPlan, Co
                 anchor.id.as_str()
             )));
         }
-        if !anchor.rotation_rad.is_finite() || !anchor.scale.is_finite() {
+        if anchor
+            .rotation_rad
+            .is_some_and(|rotation_rad| !rotation_rad.is_finite())
+            || anchor.scale.is_some_and(|scale| !scale.is_finite())
+        {
             return Err(CommandError::invalid_argument(format!(
                 "landmark {} must have a finite orientation",
                 anchor.id.as_str()
@@ -761,6 +770,18 @@ fn emit_landmark(
         }
     }
     let selected = selection.is_empty() || selection.contains(id);
+    // An anchor that names no orientation keeps what the document already
+    // authored on an existing node; only a created node falls back to the
+    // identity orientation the request documents.
+    let authored = existing.get(id).map(|node| node.rest);
+    let rotation_rad = anchor
+        .rotation_rad
+        .or_else(|| authored.map(|rest| rest.rotation_rad))
+        .unwrap_or(0.0);
+    let scale = anchor
+        .scale
+        .or_else(|| authored.map(|rest| rest.scale))
+        .unwrap_or(Vec2::ONE);
 
     if let Some(node) = existing.get(id) {
         let world = base_worlds.get(id).copied().unwrap_or(Frame {
@@ -831,7 +852,7 @@ fn emit_landmark(
         Some(frame) => {
             let distance = (point.x - frame.origin.x).hypot(point.y - frame.origin.y);
             let translation = frame.local_translation(point)?;
-            let linear = compose_linear(frame.linear, anchor.rotation_rad, anchor.scale);
+            let linear = compose_linear(frame.linear, rotation_rad, scale);
             (
                 translation,
                 (distance > 0.0).then_some(distance),
@@ -845,7 +866,7 @@ fn emit_landmark(
             point,
             None,
             Frame {
-                linear: Frame::root_linear(anchor.rotation_rad, anchor.scale),
+                linear: Frame::root_linear(rotation_rad, scale),
                 origin: point,
             },
         ),
@@ -858,8 +879,8 @@ fn emit_landmark(
     }
     let rest = Transform2d {
         translation,
-        rotation_rad: anchor.rotation_rad,
-        scale: anchor.scale,
+        rotation_rad,
+        scale,
         shear: Vec2::ZERO,
     };
     if !rest.is_finite() {

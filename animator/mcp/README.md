@@ -840,8 +840,10 @@ Two further refusals keep the file on disk intact:
   overwritten; reopen it to accept the outside edit.
 
 `base_revision` is required on a save and is compared with the revision of the
-text that would be written, so a concurrent edit is `revision_conflict` with
-`expected` and `actual`, the same optimistic guard `animator_apply` uses.
+text that would be written, so a concurrent edit is `revision_conflict`. This
+tool and `animator_rig` report the same pair as the store's `stale_revision`:
+`expected` is the revision the caller requested and `actual` is the current
+revision, so a client reconciles every refusal one way.
 Unreadable input is `file_not_found`, `read_failed`, `not_text` or
 `file_too_large`; an invalid root is `project_unavailable`; and any filesystem
 write error is `write_failed`. Under strict scoped editing
@@ -855,6 +857,30 @@ and delegates every document operation to the owner below it, so no launcher
 or port is involved. See
 [`tests/standalone-project.mjs`](tests/standalone-project.mjs) for the disk
 reopen, overwrite, external-edit, failed-write and browser-free checks.
+
+The same folder is the handoff between a person and an agent, and
+[`tests/standalone-human-handoff.mjs`](tests/standalone-human-handoff.mjs)
+checks both directions on one project file. An agent rigs from confirmed
+landmarks and saves; the person's own save corrects a joint and locks it; a
+fresh session reopens the file, reanalyses the corrected landmarks and saves
+again. That run pins the folder's preservation contract: the locked joint
+keeps its pivot, rotation, scale and length byte for byte, a moved landmark
+moves exactly one joint, a preview writes nothing, and one undo restores the
+reopened document. A save made after the person's edit is `external_edit` and
+leaves their bytes on disk, and reopening that edit and saving it is
+byte-identical to the reopened export. Both revision refusals are covered
+there with the shared convention: `expected` is the requested revision and
+`actual` is the current one, whether the refusal comes from `animator_rig` or
+from a project save. The same run covers an agent-authored contour mesh: its
+selective weights and locked vertices survive a person's one-vertex save, a
+reanalysis keeps every weight and lock, a stale mesh paint is refused with the
+same pair, and one undo restores the reopened mesh while a fresh reopen and
+save stays byte-identical. The browser-side half of the same handoff is
+[`../editor/tests/agent-handoff.mjs`](../editor/tests/agent-handoff.mjs), which
+opens the saved folder in Chromium, makes a joint correction and lock through
+the Setup panel, edits one mesh weight and locks that vertex, saves, and lets
+a fresh stdio session reopen, reanalyse and paint one vertex before the
+editor reopens and verifies both.
 
 ## Storyboarding a clip
 
@@ -2777,7 +2803,7 @@ undo step; a refusal writes nothing and leaves the history untouched.
 
 | `operation` | extra fields | result |
 | --- | --- | --- |
-| `rigid` | `bone` | one weight of 1 on `bone` for every mesh vertex; an image attachment is already rigid on its slot bone and is returned unchanged with `changed: false` |
+| `rigid` | `bone` | one weight of 1 on `bone` for every mesh vertex; a persistently locked cell keeps its stored share, so `bone` receives only the budget the locks leave over and a vertex already filled by them keeps its state; a locked cell on `bone` that stores a different value is refused atomically; an image attachment is already rigid on its slot bone and is returned unchanged with `changed: false` |
 | `contour` | `alpha`, optional `chain` | converts an image part to a textured contour mesh; with `chain` it also spreads automatic weights over the new vertices in the same revision |
 | `paint` | `vertices`, `bone_influences` | replaces those vertices with hand-authored rows; a conflicting persistent lock is refused atomically |
 | `correct` | optional `mode` (`smooth` or `prune`, default `smooth`), `vertices`, `iterations`, `strength`, `prune_threshold`, `threshold` | smooths or prunes the selection and normalizes it in the same batch |
@@ -2789,6 +2815,21 @@ bone, exactly like an image sprite. `rigid` on an image therefore writes
 nothing and keeps the sprite, while `contour` without `chain` converts the
 image but leaves the new mesh unweighted. Only `contour` with `chain` (or a
 later `rigid`, `paint` or `correct`) commits weights.
+
+`rigid` on a mesh is lock-aware and matches the editor panel's rigid bind
+exactly. Per vertex it sums the stored weight of every persistently locked
+cell whose bone is not `bone`, gives `bone` the remaining budget
+`max(0, 1 - locked_sum)` and writes `0` to every other unlocked cell. Locked
+cells keep their exact stored bits, so a vertex whose locked shares already
+reach 1 sends `bone` a `0` instead of an impossible sum, and a partially
+locked vertex is renormalized around the lock rather than refused. A locked
+cell on `bone` itself is authoritative too: it is accepted only when the
+document already stores that budget there, and any other value refuses the
+whole batch with `invalid_argument` before the store writes, because the
+alternative is silently rewriting a lock. The batch sends one row for every
+current influence in document order plus `bone` when the mesh does not name
+it yet, so a successful bind is exactly the state the editor computes and
+still one revision and one undo step.
 
 The contour conversion produces its vertex count only after the store traces
 the mask, so a chain-weighted `contour` first runs that one command on a
@@ -2820,8 +2861,10 @@ document order, and `locked_cells` counts the persistent locked cells.
 [`tests/standalone-mesh-workflow.mjs`](tests/standalone-mesh-workflow.mjs)
 drives the tool over the real stdio server on auto-rig output: the image
 sprite stays rigid, one contour call converts and weights, one undo restores
-the sprite, locks survive and protect a paint, a correction stays normalized,
-and stale or malformed requests write nothing.
+the sprite, a contour without a chain followed by `rigid` still gives one
+rigid row, a bind over locked shares keeps them and refuses a locked target
+without a write, locks survive and protect a paint, a correction stays
+normalized, and stale or malformed requests write nothing.
 
 
 ## Bounded clip pages and the authorized layer scope

@@ -48,6 +48,14 @@ export type StageFitRequest = {
   pixelsPerUnit: number;
   /** Keep the authored Orbit framing when the rig already fits at unit scale. */
   preserveOrbit?: boolean;
+  /**
+   * Height a stage overlay reserves at the top of the pane, in CSS pixels.
+   *
+   * The influence legend and the brush toolbar are anchored to the top edge and
+   * swallow a click on anything under them, so a measured fit frames the artwork
+   * below that bar instead of hiding its top under it.
+   */
+  insetTop?: number;
 };
 
 function union(a: OverlayBounds | undefined, b: OverlayBounds | undefined) {
@@ -141,13 +149,23 @@ export function fitStageCamera(input: StageFitRequest): Camera | null {
   const spanY = bounds.maxY - bounds.minY;
   // A single flat axis still frames through the other one; a point does not.
   if (!(spanX > 0) && !(spanY > 0)) return null;
+  // A bar taller than the pane leaves nothing to frame, so the reservation is
+  // bounded by the room the fit itself needs.
+  const requested = input.insetTop ?? 0;
+  const inset = Math.min(
+    Number.isFinite(requested) ? Math.max(0, requested) : 0,
+    Math.max(0, input.height - FIT_PADDING),
+  );
+  const usableHeight = input.height - inset;
   const scale = Math.min(
     spanX ? Math.max(1, input.width - FIT_PADDING) / spanX : Infinity,
-    spanY ? Math.max(1, input.height - FIT_PADDING) / spanY : Infinity,
+    spanY ? Math.max(1, usableHeight - FIT_PADDING) / spanY : Infinity,
   );
   return {
     x: 0,
-    y: 0,
+    // The reserved bar belongs to the pane, not to the artwork, so the measured
+    // centre moves down by half of it and the frame fills the free area.
+    y: inset / 2,
     zoom: Number.isFinite(scale) ? scale / input.pixelsPerUnit : 1,
     // The camera centre is Y-down, so the measured document centre is negated.
     center: {

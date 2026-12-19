@@ -27,11 +27,11 @@ try {
   const hidden = () => tip.waitFor({ state: "hidden" });
   const capture = (name) =>
     page.screenshot({ path: `${dir}/1280x720-${name}.png` });
-  async function check(name, pattern) {
+  async function verify(control, name, pattern) {
     assert.equal(await tip.locator("strong").innerText(), name);
     assert.match(await tip.innerText(), pattern);
     assert.match(
-      await button(name).getAttribute("aria-describedby"),
+      await control.getAttribute("aria-describedby"),
       /animator-button-hint/,
     );
     const box = await tip.boundingBox();
@@ -51,6 +51,7 @@ try {
       }),
     );
   }
+  const check = (name, pattern) => verify(button(name), name, pattern);
   await page.goto(server.resolvedUrls.local[0]);
   await button("Animate").click();
   const rotation = page.getByRole("spinbutton", { name: "Rotation" });
@@ -69,6 +70,33 @@ try {
   await capture("hover-en");
   await page.keyboard.press("Escape");
   await hidden();
+  await page.mouse.move(600, 300);
+  assert.match(await help.getAttribute("title"), /F1/);
+  // A hint follows real pointer movement. Hover is also re-targeted when the
+  // page changes under a still pointer (a dialog closing reveals the launcher
+  // beneath it), and that must not raise a hint: next to the stage it paints
+  // over the frame a browser check captures, and the person never asked for it.
+  await help.hover();
+  await check("Help", /F1/);
+  await page.keyboard.press("Escape");
+  await hidden();
+  await help.evaluate((el) =>
+    el.dispatchEvent(
+      new PointerEvent("pointerover", { bubbles: true, pointerType: "mouse" }),
+    ),
+  );
+  const raised = await page
+    .waitForFunction(
+      () => document.getElementById("animator-button-hint") !== null,
+      null,
+      // Longer than the delay a hover hint waits before it appears.
+      { timeout: 900 },
+    )
+    .then(
+      () => true,
+      () => false,
+    );
+  assert.equal(raised, false, "hover without pointer movement raises no hint");
   await page.mouse.move(600, 300);
   assert.match(await help.getAttribute("title"), /F1/);
   await button("Undo").focus();
@@ -109,8 +137,20 @@ try {
   await page.keyboard.press("Escape");
   await button("Cancel").waitFor({ state: "hidden" });
   await button("Setup").click();
-  await button("Add child").hover();
-  await check("Add child", /дочерний/);
+  // Setup creates a child joint from its skeleton editing panel, which is the
+  // mounted control: arm the stage, then place the joint by hand. The panel
+  // follows the help language, so its hint resolves from the stable key.
+  const panel = page.locator(".skeletonEdit");
+  await panel.waitFor();
+  assert.equal(await panel.getAttribute("data-language"), "ru");
+  const onStage = panel.locator(".skeletonArm");
+  const placeJoint = panel.locator(".skeletonPlace button[type=submit]");
+  await onStage.hover();
+  await verify(onStage, await onStage.innerText(), /дочерний/);
+  await page.mouse.move(600, 300);
+  await hidden();
+  await placeJoint.hover();
+  await verify(placeJoint, await placeJoint.innerText(), /дочерний/);
   await page.mouse.move(600, 300);
   await hidden();
   await button("Animate").click();
