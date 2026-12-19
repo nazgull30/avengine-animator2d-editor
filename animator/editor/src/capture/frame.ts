@@ -56,6 +56,13 @@ export type CaptureSource = {
   /** Current document as RON, including unsaved edits. */
   readonly ron: string;
   readonly assets: CaptureAssets;
+  /**
+   * Identity and publish generation of the asset store. A document can keep the
+   * same text and revision while its local image bindings change, so a hosted
+   * capture compares these too and reloads its textures.
+   */
+  readonly assetOwner?: unknown;
+  readonly assetGeneration?: number;
 };
 
 /** One captured frame after the requested background alpha. */

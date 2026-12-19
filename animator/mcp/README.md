@@ -28,7 +28,7 @@ result with `isError: true` and a canonical JSON envelope in `content[0].text`.
 `0` leaves requests unbounded, which is the parity default.
 `AVENGINE_ANIMATOR_MCP_SCOPE_CLIP` is the standalone-only authorized layer clip
 described in
-[Clip note pages and the authorized layer scope](#clip-note-pages-and-the-authorized-layer-scope);
+[Bounded clip pages and the authorized layer scope](#bounded-clip-pages-and-the-authorized-layer-scope);
 bridge mode resolves the same scope from the editor selection instead.
 `AVENGINE_ANIMATOR_MCP_SCOPED_EDITING=1` (or `true`) is the host's explicit
 opt-in to strict scoped editing: every write that cannot be proven inside that
@@ -51,16 +51,17 @@ host sets these; no tool argument chooses the executable or the root.
 | `protocol-stdio.mjs` | Newline framing over stdin/stdout and clean EOF exit |
 | `standalone.mjs` | In-process store over `../crates/wasm/pkg`; `createStandalone()` |
 | `targets.mjs` | Targeted read/patch helpers and their two additive tool definitions |
-| `scope.mjs` | Bounded clip-note pages, the authorized-layer gate over the typed selected-edit command and the strict scoped-editing policy |
+| `scope.mjs` | Bounded clip-note and clip-key pages, the authorized-layer gate over the typed selected-edit command and the strict scoped-editing policy |
 | `reach.mjs` | Closed argument, document and sample helpers for the additive `animator_reach` tool |
 | `preview.mjs` | Bounded document diff for `animator_apply { preview: true }` and the two-proposal sample comparison |
 | `native-preview.mjs` | Standalone-only `animator_native_preview`: strict arguments, allowed-root containment and the prebuilt Rust sidecar |
 | `storyboard.mjs` | `animator_storyboard`: pure frame-map planning, image budget and the revision-bound handle over either preview owner |
+| `comparison.mjs` | `animator_compare`: synchronized two-row planning, header/footer labelling and the bounded sheet over either preview owner |
 | `storyboard-detail.mjs` | `animator_storyboard` details: a crop, neighbouring poses or an onion skin copied out of one stored sheet capture without rendering again |
-| `image-labels.mjs` | PNG reader/writer, 5x7 label font and the caption band a storyboard composes below each artwork cell |
+| `image-labels.mjs` | PNG reader/writer, 5x7 label font and the caption bands a storyboard cell or a comparison sheet composes around artwork, plus the crop and onion detail renderers |
 | `bridge.mjs` | Loopback WebSocket client transport; `createBridge()` |
 | `bridge-protocol.mjs`, `bridge-validators.mjs` | Bridge wire types, framing, auth and argument/result validation |
-| `tools.json` | The single copy of the twenty-two `tools/list` definitions, mode-only tools last |
+| `tools.json` | The single copy of the twenty-three `tools/list` definitions, mode-only tools last |
 | `tests/` | Node test suites, including the optional external-oracle parity check |
 
 Both owner factories resolve to `{ call(name, args), close() }`, where
@@ -77,15 +78,18 @@ must be pure JavaScript with no native addon, and is shipped from
 
 ## Tools
 
-`tools/list` advertises all twenty-two definitions. Standalone mode filters the
-six bridge-only names and advertises the sixteen tools it can actually serve,
-including `animator_native_preview`; bridge mode filters that native name and
-advertises the other twenty-one, including `animator_preview`,
+`tools/list` advertises all twenty-three definitions. Standalone mode filters
+the six bridge-only names and advertises the seventeen tools it can actually
+serve, including `animator_native_preview`; bridge mode filters that native
+name and advertises the other twenty-two, including `animator_preview`,
 `animator_export_video`, `animator_view`, `animator_assets`, `animator_library`
 and `animator_screenshot`. The nine standalone tools keep their names, arguments,
 results and error codes; the additive names, `animator_checkpoint`,
-`animator_variants`, `animator_native_preview` and `animator_storyboard` are the
-only additions — no protocol revision changes. `animator_native_preview` is a standalone-only name
+`animator_reach`, `animator_variants`, `animator_native_preview`,
+`animator_storyboard` and `animator_compare` are the only additions, with no
+protocol revision change. `animator_native_preview` is a standalone-only name
+because a connected editor already serves `animator_preview` from its live
+stage. The one additive argument is
 because a connected editor already serves `animator_preview` from its live
 stage. The one additive argument is
 `animator_apply`'s optional `preview` switch, together with the `variants` and
@@ -180,8 +184,12 @@ Stable error codes match the document store: `stale_revision`,
   [Rig summary inspection](#rig-summary-inspection).
   Explicit `mode: "clip_notes"` returns one bounded page of
   `{ ok, revision, clip, total, returned, truncated, next_cursor, notes }`
-  for one clip's `clip_notes` entries, described in
-  [Clip note pages and the authorized layer scope](#clip-note-pages-and-the-authorized-layer-scope).
+  for one clip's `clip_notes` entries, and `mode: "clip_keys"` returns one
+  bounded page of
+  `{ ok, revision, clip, duration_s, total, returned, truncated, next_cursor, channels, keys }`
+  for one clip's transform keys. Both are described in
+  [Bounded clip pages and the authorized layer scope](#bounded-clip-pages-and-the-authorized-layer-scope).
+  Every other inspect mode also refuses fields it does not own.
 - `animator_apply { base_revision, command? | commands? }` — apply one
   revisioned canonical `Command` (`replace_document`, `set_keyframe`,
   `move_keyframe`, `remove_keyframe`, the two symmetric pair commands in
@@ -206,7 +214,7 @@ Stable error codes match the document store: `stale_revision`,
   the four authoring lock commands in
   [Authoring locks over MCP](#authoring-locks-over-mcp), the layer-scoped
   `apply_proposed_edits` command in
-  [Clip note pages and the authorized layer scope](#clip-note-pages-and-the-authorized-layer-scope), `batch`)
+  [Bounded clip pages and the authorized layer scope](#bounded-clip-pages-and-the-authorized-layer-scope), `batch`)
   or the `commands`
   array shorthand as one atomic `batch`. The convert command replaces one
   existing image attachment with a textured mesh traced from caller-provided
@@ -225,6 +233,22 @@ Stable error codes match the document store: `stale_revision`,
   same switch compares two proposals instead of one; see
   [Comparing two proposals](#comparing-two-proposals). A correction batch
   returns `metrics` with one measured entry per correction in execution order.
+  An optional `motion_delta: { sample_count, skin?, pose?, thresholds?,
+  contact_windows?, joint_limits? }` compares existing `animator_analyze`
+  summaries taken before and after the commit: it reports one entry per
+  corrected clip with `before_revision`, `after_revision`, threshold coverage,
+  `issue_metrics_available`, `issues_truncated` and a `metrics` row per existing
+  summary value (`detail`, `unit`, `before`, `after`, `delta`). A row without
+  both measured sides, and a finding count without caller-supplied thresholds,
+  carries `available: false` and its `reason` instead of a zero, and no row
+  combines several measurements into a new score. The switch needs a committed
+  apply with at least one clip correction (`filter_clip_motion`,
+  `simplify_clip_motion`, `repair_clip_loop_seam`, `correct_contact_drift`,
+  `bake_procedural_motion` or `bake_motion_variant`) and is refused before any
+  write for a preview, a variant comparison or a batch without one. Measured on
+  the flawed motion-quality fixture, one `correct_contact_drift` apply with a
+  delta was 2071 B against 87 B without it, and each internal summary read was
+  938 B.
 - `animator_undo { base_revision }` / `animator_redo { base_revision }` —
   bounded history operations that increment the revision monotonically. The
   store keeps the last 64 undo states, so a long editing run can age out the
@@ -309,6 +333,20 @@ Stable error codes match the document store: `stale_revision`,
   `issues_truncated`; the full report adds per-node peaks/bounds/jerk values
   and `path_turn`, loop gaps, contact sliding and joint-angle diagnostics, and
   the bounded `issues` list with its `truncated` flag.
+  `mode: "issues"` returns one bounded page of the same findings instead of the
+  whole report: `{ ok, revision, clip, skin, pose, sample_count, thresholds:
+  { provided, missing }, issue_metrics: { available, reason }, issue_count,
+  issue_error_count, issue_warning_count, issues_truncated, limit, returned,
+  truncated, detail_base, issues }`. The page is a prefix of the runtime's fixed
+  kind/time/node order and is never re-ranked, `limit` is 1 to 64 (default 16),
+  and each entry names a stable `detail` index (`report.issues[N]`) plus `kind`,
+  `severity`, `node`, `time_s`, `value`, `threshold` and `unit`.
+  `thresholds.provided` and `thresholds.missing` state the coverage, and a
+  request without thresholds reports `issue_metrics.available: false` with its
+  reason rather than an empty list as a clean verdict. `truncated` is true when
+  the page cut the report or the runtime cap did, and `issues_truncated` carries
+  the runtime cap alone. On the flawed fixture the full report was 3547 B and
+  the two-finding page 813 B (all three findings 980 B).
 
   `jerk_peak` carries `node`, `units_per_s3` in rig units per second cubed and
   `time_s`; the reported time is a grid sample and is only accurate to one
@@ -691,6 +729,90 @@ refused; it measured a one-cell render at 14,538 B and 350.6 ms against the
 17.7 ms crop. Wall clock varies, and the native lines above replay the same
 detail from one sidecar sheet without spawning it again.
 
+## Comparing two sides of one document
+
+`animator_compare` renders two sides into one comparison sheet: the rows are
+the sides and the columns are synchronized sample positions. A side names a
+`clip` and an optional `skin`, so the pair is either two motion variants
+(different clips or skins) or a before/after pair of clips. Like the
+storyboard planner it adds no renderer: both rows go to the preview tool the
+live mode already owns, with the same cell size, column count and sample
+plan, so neither preview schema changes and the document is never written.
+
+```sh
+# Two clips of the same length compared at shared seconds.
+animator_compare { "project": "owl", "sides": [ { "label": "before", "clip": "walk" },
+                                            { "label": "after", "clip": "walk_fixed" } ] }
+# Clips of unequal length compared at normalized phase.
+animator_compare { "project": "owl", "sides": [ { "clip": "idle" }, { "clip": "jump" } ],
+                  "basis": "phase", "sample_count": 5 }
+```
+
+`basis: "auto"` (the default) keeps shared seconds when both clip durations
+match and switches to normalized phase when they differ by more than one
+percent, which is what keeps unequal clips interpretable. In `phase` mode each
+column is a fraction of each side's own duration (0%, 50%, 100% for three
+columns of a one-shot pair, or 0%, 33%, 67% when both sides loop, which
+drops the duplicate first frame the storyboard planner also drops), and every
+column reports both sides' resolved `times_s`, so a viewer
+can map the percentage back to either clip. `times_s` supplies explicit shared
+seconds, `phase` supplies explicit fractions, and either replaces
+`sample_count` (1..6, default four). In `seconds` mode `end_s` is clamped to
+the shorter clip and reported as `truncated_to_s`; an explicit time past that
+clip is refused with `invalid_argument` and points at `basis: "phase"`. A
+`phase` plan samples each clip's full duration and ignores `start_s`/`end_s`.
+The scalar `project` argument is standalone-only, matching the native preview.
+
+The returned image has one header chip per column and one label chip below
+each side. Column headers carry the frame number and explicit seconds in
+`seconds` mode, or the percentage and `phase` in `phase` mode; row chips carry
+the side label and its clip duration. Artwork pixels are copied row for row,
+so neither side is rescaled or cropped. The bundled 5x7 font paints digits,
+uppercase and lowercase names and the punctuation a project name uses; a label
+carrying a character it cannot paint is refused with `invalid_argument`
+instead of leaving a blank chip. The compact text envelope adds
+`basis`, `framing`, `range`, `sample_count`, `columns` (`phase` or `frame`,
+`label`, `times_s` for both sides, painted `header`), `sides` (`label`,
+`clip`, `duration_s`, `looping`, `row`), `layout` with the measured header and
+footer bands, `labels` with the painted `header_texts`/`rows_text` and the
+geometry a receipt needs to read them back, `image` bytes and `discovery`.
+`image_budget { max_pixels, max_bytes }` shrinks the cells until the stacked
+sheet fits, and refuses a byte overrun with `image_budget_exceeded`, so one
+request returns one bounded image and no second render.
+
+Discovery is bounded and reported exactly: one `animator_analyze` summary per
+side for `duration_s`, `looping` and the revision, then one preview call per
+row. Both analyze reads must report the same revision as the renders, or the
+call answers `revision_changed` instead of mixing two document states. A
+preview that reports other times, another image size or different artwork rows
+is refused with `preview_mismatch`.
+
+In standalone mode the comparison forwards `framing: "document"` to both native
+preview rows, so one camera is fitted over the phase grid of every clip of the
+document and the two rows cannot drift apart in camera or scale: the same world
+landmark lands on the same pixel in either row. The receipt records
+`framing: "document"`, and each row is pixel-identical to a direct
+document-framed render at the same times. A connected-editor comparison keeps
+the bridge preview's own per-row fit, because `animator_preview` does not
+advertise framing, so the receipts record `framing: "clip"` there.
+
+### Measured overhead
+
+Apple Silicon macOS, Node 24, real renders through the native preview sidecar
+over wgpu/Metal, three columns of 256 px cells. Both receipts live under
+`runs/compare-native` and each names its own PNG:
+
+```text
+orbit Wave vs Reach, shared seconds:
+  768x632 (3 columns, 2 rows, 40 px header, 40 px row footer), framing
+  document, both clips 2.000 s, PNG 68,873 B, budget 2,000,000 px / 1,500,000 B
+fabric Breeze vs Gust, normalized phase:
+  768x632, framing document, 2.000 s vs 1.000 s, columns 0% / 33% / 67%
+  resolving to 0 / 0.667 / 1.333 s on Breeze and 0 / 0.333 / 0.667 s on Gust,
+  PNG 155,688 B
+discovery:    inspect 1 (only when a skin is omitted) + analyze 2 + preview 2
+```
+
 ## Previewing and baking motion variants
 
 `animator_variants { request, times_s?, nodes? }` previews the shared Rust
@@ -812,6 +934,12 @@ fails. The reply is a success envelope in the usual canonical JSON form:
   "preview": true,
   "change_count": 2,
   "truncated": false,
+  "changed_node_ids": ["pelvis", "upper_arm.L"],
+  "clips": [
+    {"clip": "wave", "first_time_s": 0.25, "last_time_s": 0.5,
+     "change_count": 2, "channels": ["transform:rotation"],
+     "node_ids": ["pelvis", "upper_arm.L"], "detail": [0, 1]}
+  ],
   "changes": [
     {
       "path": "/clips/wave/transform_tracks/pelvis/rotation/0.5/value",
@@ -838,9 +966,22 @@ is compared positionally.
 
 The diff is bounded on purpose (`preview.mjs`): at most 32 changes are listed,
 one rendered value is cut at 120 characters, and the traversal stops after
-20000 visited values. `change_count` counts every difference seen and
-`truncated` reports that a bound cut the list or the traversal short, so a client
-never reads a partial list as the whole change set.
+20000 visited values or 16 levels of nesting. A subtree the scan stopped in is
+still compared as one value, so an exhausted scan reports a coarse `changed`
+entry for it (carrying `"detail": "coarse"`) instead of answering
+`change_count: 0` for a document that does differ. `change_count` therefore
+counts every difference seen, one coarse entry per unexamined subtree, and
+`truncated` reports that a bound cut the list or the traversal short, so a
+client never reads a partial list as the whole change set.
+
+The reply also carries the compact summary a checkpoint comparison reports:
+`changed_node_ids` in first-seen order and one `clips` entry per affected clip
+with `clip`, `first_time_s`, `last_time_s`, `change_count`, `channels`,
+`node_ids` and `detail`. A channel is `transform:translation`,
+`transform:rotation`, `transform:scale`, `transform:shear`, `attachment`,
+`draw_order`, `influence`, `mesh_deform`, `events` or `clip`; `detail` holds
+the positions in the bounded `changes` list that produced the entry, so a
+summary line always resolves to its own evidence in the same reply.
 
 ## Comparing two proposals
 
@@ -965,13 +1106,17 @@ included.
 
 `changed_node_ids` collects node ids from skeleton entries, pose entries and
 transform tracks in first-seen order. Each `clips` entry is
-`{clip, first_time_s, last_time_s, change_count, node_ids}`: times come from
-the `time_s` keys of transform, attachment, draw-order, influence and
-deform tracks and from events, so a changed key reports the touched span
-rather than the whole clip. A clip that changed without a timestamped key,
-such as an added whole track, reports `null` times and still appears with its
-change count. The diff uses the preview bounds and the summary caps node ids
-at 32, clips at 16 and node ids per clip at 32; any cap sets `truncated`.
+`{clip, first_time_s, last_time_s, change_count, channels, node_ids, detail}`:
+times come from the `time_s` keys of transform, attachment, draw-order,
+influence and deform tracks and from events, so a changed key reports the
+touched span rather than the whole clip. `channels` names the affected
+channels (`transform:rotation`, `attachment`, `events` and the rest) and
+`detail` lists the positions in the bounded `changes` list that produced the
+entry. A clip that changed without a timestamped key, such as an added whole
+track, reports `null` times and still appears with its change count. The diff
+uses the preview bounds and the summary caps node ids at 32, clips at 16,
+node ids per clip at 32, channels per clip at 8 and detail references per clip
+at 8; any cap sets `truncated`.
 Bridge mode forwards the same comparison to the editor's checkpoint namespace,
 so both owners answer the same schema.
 
@@ -2157,9 +2302,10 @@ needed to serve new document variants from the standalone MCP process, since
 the adapter already forwards whole command JSON to the document store.
 
 
-## Clip note pages and the authorized layer scope
+## Bounded clip pages and the authorized layer scope
 
-`document.clip_notes` is commentary anchored to one clip; it never changes a
+`document.clip_notes` is commentary anchored to one clip and
+`document.clips[].transform_tracks` holds its keys; neither read changes a
 pose, key or event. Two additive behaviours sit above the document owner in
 [`scope.mjs`](scope.mjs) and work the same way in both modes.
 
@@ -2182,6 +2328,34 @@ clip's own filtered list. Fields from another inspect mode are refused.
   `invalid_cursor`, and a token from another revision `stale_cursor`.
 - A note that does not belong to `clip` is never in the page, so reading is
   bounded by one clip rather than the whole commentary list.
+
+### Reading a clip's transform keys
+
+`animator_inspect { mode: "clip_keys", clip?, node?, channels?, cursor?, limit? }`
+returns `{ ok, revision, clip, duration_s, total, returned, truncated,
+next_cursor, channels, keys }`. It is the bounded replacement for the
+document-sized `mode: "snapshot"` read: a caller sees the keys of one clip
+without the rest of the document.
+
+- Keys are enumerated in a fixed order — `transform_tracks` in document order,
+  then `translation`, `rotation`, `scale` and `shear`, then the stored time
+  order — so `index` and a cursor address the same key across calls.
+- Each entry is `{ index, node, channel, time_s, value, interpolation, locked }`.
+  `value` is `{ x, y }` for the two-dimensional channels and a number for
+  `rotation` and `shear`. `locked` is true when a bone, track, key or time-range
+  lock covers that key, so a caller knows which listed keys an edit cannot
+  move before it proposes one.
+- `channels` narrows the page to one or more of the four transform channels;
+  `node` narrows it to one skeleton node and an unknown id is `unknown_node`.
+- `channels` in the reply summarises each listed channel with `key_count`,
+  `first_time_s`, `last_time_s` and `locked_key_count`, so the affected range of
+  a clip is readable without paging its keys.
+- `limit` is `1..=128` and defaults to `32`; a page is also narrowed until the
+  serialized keys fit 16 KiB, and a key is never split.
+- `clip` defaults to the authorized layer clip (below). The cursor works like
+  the note cursor: `invalid_cursor` for a malformed or cross-clip token,
+  `stale_cursor` for a token from another revision or one past the current key
+  list because the traversal has to restart.
 
 ### Editing only on the authorized layer
 
@@ -2936,22 +3110,26 @@ target, pass, readback and PNG encoding.
 
 The closed schema takes `project` (required, relative to
 `AVENGINE_ANIMATOR_NATIVE_PREVIEW_ROOT`), optional `clip` and `skin`, exactly
-one of `times_s` or `frames`, and optional `cell_width`, `cell_height` and
-`columns`. `times_s` holds 1..12 finite nonnegative seconds; `frames` holds
-1..12 integers 0..1000000 at 24 fps and the success text echoes the resolved
-`times_s`. Cells are 64..512 pixels per side (default 256), columns are 1..6
-(default `min(4, sample count)`), and the sheet never exceeds 12 * 512 * 512
-pixels. `overlays`, `bones` and `node` are refused with an explicit
+one of `times_s` or `frames`, optional `cell_width`, `cell_height` and
+`columns`, and optional `framing`. `times_s` holds 1..12 finite nonnegative
+seconds; `frames` holds 1..12 integers 0..1000000 at 24 fps and the success
+text echoes the resolved `times_s`. Cells are 64..512 pixels per side (default
+256), columns are 1..6 (default `min(4, sample count)`), and the sheet never
+exceeds 12 * 512 * 512 pixels. `framing` `clip` (the default) fits the camera
+to the samples the request names; `document` fits one camera over the phase
+grid of every clip, so two preview calls on one document share a camera and a
+scale. `overlays`, `bones` and `node` are refused with an explicit
 `invalid_argument` because the native renderer has no editor overlay pass.
 
 Success returns the bridge preview's two-item shape: compact text
-`{ "ok": true, "revision": N, "times_s": [...] }` and one standard MCP PNG
-image. The tool never calls `animator_apply`, `animator_undo` or `animator_redo`,
-so the revision, document and history are unchanged. A missing sidecar, root or
-adapter, or a render failure, is one canonical failure envelope with
-`native_preview_unavailable` or `native_preview_failed`; an absolute project or
-a symlink that resolves outside the allowed root is `unsafe_asset` and the
-sidecar never starts. There is no Chromium fallback in a private session.
+`{ "ok": true, "revision": N, "times_s": [...], "framing": "clip" }` and one
+standard MCP PNG image. The tool never calls `animator_apply`, `animator_undo`
+or `animator_redo`, so the revision, document and history are unchanged. A
+missing sidecar, root or adapter, or a render failure, is one canonical
+failure envelope with `native_preview_unavailable` or `native_preview_failed`;
+an absolute project or a symlink that resolves outside the allowed root is
+`unsafe_asset` and the sidecar never starts. There is no Chromium fallback in
+a private session.
 
 Build the sidecar once from the repository root (it is not built implicitly by
 the Node server, which never runs Cargo):
@@ -3165,6 +3343,8 @@ node --test animator/mcp/tests/standalone-native-preview.mjs # native preview ar
 node --test animator/mcp/tests/standalone-storyboard.mjs # storyboard frames, budgets, event/issue sampling and handle expiry
 node --test animator/mcp/tests/standalone-storyboard-detail.mjs # detail crop, poses and onion from a stored sheet, staleness and bounds
 node --test animator/mcp/tests/storyboard-native-preview.mjs # real sidecar sheet: cells, camera, frame map, handles and budgets (needs the built sidecar, skips without it)
+node --test animator/mcp/tests/standalone-compare.mjs # comparison arguments, seconds/phase planning, budgets, composition and discovery
+node --test animator/mcp/tests/standalone-compare-native.mjs # real sidecar comparison: labelled rows/columns and samples under runs/compare-native (needs the built sidecar, skips without it)
 node --test animator/mcp/tests/standalone-export-json.mjs # JSON export reopens with the same sampled poses
 node --test animator/mcp/tests/targets-select-mesh.test.mjs # mesh weight pages through select
 node --test animator/mcp/tests/bridge-simulated-peer.mjs  # bridge wire and peer

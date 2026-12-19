@@ -263,6 +263,55 @@ Each of these can be picked up alone; none depends on the others.
 9. Record or close the retargeting gap: retarget stays editor-only through
    `animator_library`, or a standalone path is specified.
 
+
+### Follow-ups closed since this baseline
+
+Two of the gaps above are no longer accurate for the current surface; the
+measurements themselves are unchanged and stand as recorded.
+
+- Gap 1, "No bounded read of a clip's keyframes", is closed by
+  `animator_inspect { mode: "clip_keys", clip, node?, channels?, cursor?,
+  limit? }`: one page of one clip's transform keys with node, channel, time,
+  value, interpolation and lock state, bounded at 128 keys and 16 KiB, with a
+  per-channel range summary. Covered by
+  `node --test animator/mcp/tests/standalone-clip-keys.mjs` on the Orbit fixture
+  and a generated 3,200-key rig.
+- Gap 3's false zero-change answer is fixed: a diff whose scan budget or depth
+  bound stops the walk now compares the remaining subtree as one value and
+  reports a coarse `changed` entry (`"detail": "coarse"`), so an exhausted
+  scan of a large document can no longer answer `change_count: 0` for a real
+  change. A preview also carries the compact `changed_node_ids` and per-clip
+  `channels`, time ranges, `node_ids` and `detail` references that a checkpoint
+  comparison reports. Covered by the same suite, including a 40-node, 3,200-key
+  document whose only change sits past the 20,000-value scan budget.
+- The `animator_inspect` schema no longer advertises modes it does not parse:
+  every advertised field belongs to exactly one closed mode set, and the
+  suite asserts both that each advertised field is accepted by its mode and
+  that a foreign field is refused.
+- Next-task item 7, "Add before/after motion metrics to the correction
+  envelopes", is closed by `animator_apply { ..., motion_delta: {
+  sample_count, skin?, pose?, thresholds?, contact_windows?, joint_limits? }
+  }`: the reply carries `before_revision`, `after_revision`, threshold
+  coverage, `issue_metrics_available`, `issues_truncated` and one `{ detail,
+  unit, before, after, delta }` row per existing `animator_analyze` summary
+  metric. A row without both measured sides, and a finding count without
+  caller-supplied thresholds, reports `available: false` with its reason
+  instead of a zero, and no row invents a composite score. The same baseline's
+  gap 10 ("Motion quality has no feedback channel") also gains an on-demand
+  read: `animator_analyze { mode: "issues", limit? }` returns a bounded prefix
+  of the same bounded `issues` list in the runtime's fixed order, with a
+  stable `report.issues[N]` detail per entry, `provided`/`missing` threshold
+  coverage and `truncated`/`issues_truncated` flags, so an empty list without
+  thresholds is never presented as a clean verdict. On the flawed
+  motion-quality fixture the full report was 3547 B and the two-finding page
+  813 B (all three 980 B); one `correct_contact_drift` apply with a delta was
+  2071 B against 87 B without it, and the bounded page plus the delta's closed
+  shape added 355 B to each advertised `tools/list` projection (legacy 40895 to
+  41250 B, bridge 65257 to 65612 B), which raised both ceilings by 1 KiB.
+
+The remaining follow-ups and every measured cost still apply, except that the
+second analyze round trip above can now be folded into the correction apply.
+
 ## Verification
 
 Measured with `node runs/mcp-baseline/baseline.mjs` (three archetypes, 157 tool
