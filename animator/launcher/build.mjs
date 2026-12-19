@@ -80,10 +80,8 @@ const SCAN_SKIP_DIRS = new Set(["node_modules", "target", "dist", "pkg", ".git",
  * for a checkout and for an unpacked portable ZIP alike: the same
  * `animator/...` layout, a prebuilt editor `dist` and installed `node_modules`.
  *
- * `mcpServer` is the bundled Node bridge entry point and is what the launcher
- * starts by default. `mcpBin` only carries an external custom bridge binary
- * override (`AVENGINE_ANIMATOR_MCP_BIN`), used by test clients and by an
- * operator who supplies their own bridge; it is null when unset.
+ * `mcpDir` holds the optional stdio MCP package; the launcher no longer
+ * starts it, so the editor bundle is the only served artifact.
  */
 export function resolvePaths({ root = REPO_ROOT, env = process.env } = {}) {
   const animatorDir = path.join(root, "animator");
@@ -92,8 +90,6 @@ export function resolvePaths({ root = REPO_ROOT, env = process.env } = {}) {
     root,
     animatorDir,
     mcpDir,
-    mcpServer: path.join(mcpDir, "server.mjs"),
-    mcpBin: env.AVENGINE_ANIMATOR_MCP_BIN || null,
     wasmPkgDir: path.join(animatorDir, "crates", "wasm", "pkg"),
     editorDir: path.join(animatorDir, "editor"),
     editorDist: env.AVENGINE_ANIMATOR_DIST_DIR || path.join(animatorDir, "editor", "dist"),

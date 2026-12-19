@@ -11,9 +11,9 @@
 //      carries the two additive names next to the nine legacy ones;
 //   3. the real `node server.mjs` process over stdin/stdout: `tools/list`,
 //      open, select, a valid patch, a refused patch, a stale patch and undo;
-//   4. the real loopback bridge with a simulated browser peer forwarding every
-//      generic tool call to a real standalone store, so the composed pair works
-//      through the bridge transport as two sequential legacy calls.
+//   4. the composed pair over a recording owner that delegates to a real
+//      standalone store, so every call still crosses as two sequential
+//      legacy names.
 //
 // Run with: node --test animator/mcp/tests/targets-tools.test.mjs
 
@@ -25,11 +25,7 @@ import { dirname, join, resolve } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-import { Peer, TEST_ORIGIN, TEST_SECRET } from './bridge-peer.mjs';
-import { createBridge } from '../bridge.mjs';
 import {
-  ADDITIVE_BRIDGE_TOOL_NAMES,
-  BRIDGE_ONLY_TOOL_NAMES,
   LEGACY_TOOL_NAMES,
   SERVER_NAME,
   CHECKPOINT_TOOL_NAMES,
@@ -382,26 +378,13 @@ test('tools.json carries the additive definitions after the legacy nine', () => 
     ...STORYBOARD_TOOL_NAMES,
     ...COMPARISON_TOOL_NAMES,
     ...PROJECT_TOOL_NAMES,
-    ...BRIDGE_ONLY_TOOL_NAMES.slice(0, 3),
     'animator_assets',
-    ...BRIDGE_ONLY_TOOL_NAMES.slice(3),
   ]);
-  assert.deepEqual(
-    [...LEGACY_TOOL_NAMES],
-    [
-      ...STANDALONE_TOOL_NAMES,
-      ...BRIDGE_ONLY_TOOL_NAMES.filter((name) => !ADDITIVE_BRIDGE_TOOL_NAMES.includes(name)),
-    ],
-  );
-  // The checkpoint tool sits between the additive targets and the bridge-only
-  // tail. Both modes serve it and its schema is shared, so it must stay out of
-  // the legacy projection and out of the bridge-only name list.
+  assert.deepEqual([...LEGACY_TOOL_NAMES], [...STANDALONE_TOOL_NAMES]);
+  // The checkpoint tool sits between the additive targets and the asset
+  // tail, so it must stay out of the legacy projection.
   for (const name of CHECKPOINT_TOOL_NAMES) {
     assert.equal(LEGACY_TOOL_NAMES.includes(name), false, `${name} must stay out of the legacy projection`);
-    assert.equal(BRIDGE_ONLY_TOOL_NAMES.includes(name), false, `${name} must not be bridge-only`);
-  }
-  for (const name of ADDITIVE_BRIDGE_TOOL_NAMES) {
-    assert.equal(LEGACY_TOOL_NAMES.includes(name), false, `${name} must stay additive`);
   }
   for (const definition of TARGET_TOOL_DEFINITIONS) {
     const shipped = advertisedTools.find((tool) => tool.name === definition.name);
@@ -621,10 +604,10 @@ test('valid, refused, stale and undone patches through the real process', async 
 });
 
 // ---------------------------------------------------------------------------
-// 4. simulated bridge forwarding
+// 4. every composed call reaches the store through legacy names
 // ---------------------------------------------------------------------------
 
-test('the composed pair runs through the loopback bridge as legacy calls', async (t) => {
+test('the composed pair reaches the store only through legacy calls', async (t) => {
   const { createStandalone } = await import('../standalone.mjs');
   const store = await createStandalone();
   t.after(async () => {
@@ -633,49 +616,15 @@ test('the composed pair runs through the loopback bridge as legacy calls', async
   const opened = await store.call('animator_open', { content: orbitRon });
   assert.equal(JSON.parse(opened.content[0].text).ok, true);
 
-  const bridge = await createBridge({
-    config: { origin: TEST_ORIGIN, secret: TEST_SECRET, port: 0 },
-    timeouts: { handshakeMs: 2_000, authMs: 2_000, toolMs: 5_000, writeMs: 2_000 },
-    stderr: () => {},
-  });
-  t.after(async () => {
-    await bridge.close();
-  });
-
-  const peer = await Peer.connect(bridge.port);
-  peer.upgrade();
-  assert.equal(await peer.readHttpStatus(), 101);
-  peer.authenticate();
-  assert.deepEqual(await peer.nextJson(), {
-    type: 'bridge_auth_ok',
-    protocol: 'avengine-animator-mcp-bridge-v1',
-  });
-
-  // The simulated browser answers every generic tool call from the real store,
-  // exactly as the editor does, and records what reached the wire.
   const forwarded = [];
-  let pumping = true;
-  const pump = (async () => {
-    while (pumping) {
-      let message;
-      try {
-        message = await peer.nextJson();
-      } catch {
-        return;
-      }
-      assert.equal(message.type, 'tool_request');
-      forwarded.push({ id: message.id, name: message.name, arguments: message.arguments });
-      const result = await store.call(message.name, message.arguments);
-      peer.sendText({ type: 'tool_result', id: message.id, result });
-    }
-  })();
-  t.after(async () => {
-    pumping = false;
-    peer.destroy();
-    await pump;
-  });
+  const owner = {
+    async call(name, args) {
+      forwarded.push({ name, arguments: args });
+      return store.call(name, args);
+    },
+  };
 
-  const composed = composeTargets(bridge);
+  const composed = composeTargets(owner);
   const selected = JSON.parse(
     (await composed.call('animator_select', { kinds: ['clip'], limit: 1 })).content[0].text,
   );
@@ -702,15 +651,11 @@ test('the composed pair runs through the loopback bridge as legacy calls', async
   assert.equal(patchedBody.ok, true);
   assert.equal(patchedBody.revision, selected.revision + 1);
 
-  // Only legacy names crossed the bridge, one request at a time, and the write
-  // used the revision the read reported — no tab or peer change in between.
+  // Only legacy names reached the store, one call at a time, and the write
+  // used the revision the read reported.
   assert.deepEqual(
     forwarded.map((entry) => entry.name),
     ['animator_inspect', 'animator_inspect', 'animator_apply'],
-  );
-  assert.deepEqual(
-    forwarded.map((entry) => entry.id),
-    ['1', '2', '3'],
   );
   assert.equal(forwarded[2].arguments.base_revision, selected.revision);
   assert.equal(forwarded[2].arguments.command.type, 'replace_document');
@@ -835,51 +780,6 @@ test('multiple node pose targets use one revision and undo in standalone', async
   });
   assert.equal(bodyOf(await store.call('animator_open', { content: orbitRon })).ok, true);
   await checkMultipleNodePoseTargets(composeTargets(store));
-});
-
-test('multiple node pose targets use one revision and undo through the bridge', async (t) => {
-  const { createStandalone } = await import('../standalone.mjs');
-  const store = await createStandalone();
-  t.after(async () => {
-    await store.close();
-  });
-  assert.equal(bodyOf(await store.call('animator_open', { content: orbitRon })).ok, true);
-  const bridge = await createBridge({
-    config: { origin: TEST_ORIGIN, secret: TEST_SECRET, port: 0 },
-    timeouts: { handshakeMs: 2_000, authMs: 2_000, toolMs: 5_000, writeMs: 2_000 },
-    stderr: () => {},
-  });
-  t.after(async () => {
-    await bridge.close();
-  });
-  const peer = await Peer.connect(bridge.port);
-  peer.upgrade();
-  assert.equal(await peer.readHttpStatus(), 101);
-  peer.authenticate();
-  assert.deepEqual(await peer.nextJson(), {
-    type: 'bridge_auth_ok',
-    protocol: 'avengine-animator-mcp-bridge-v1',
-  });
-  let pumping = true;
-  const pump = (async () => {
-    while (pumping) {
-      let message;
-      try {
-        message = await peer.nextJson();
-      } catch {
-        return;
-      }
-      assert.equal(message.type, 'tool_request');
-      const result = await store.call(message.name, message.arguments);
-      peer.sendText({ type: 'tool_result', id: message.id, result });
-    }
-  })();
-  t.after(async () => {
-    pumping = false;
-    peer.destroy();
-    await pump;
-  });
-  await checkMultipleNodePoseTargets(composeTargets(bridge));
 });
 
 // ---------------------------------------------------------------------------
@@ -1017,51 +917,6 @@ test('mirrored pose targets swap pairs and keep unpaired nodes in standalone', a
   });
   assert.equal(bodyOf(await store.call('animator_open', { content: orbitRon })).ok, true);
   await checkMirroredPoseTargets(composeTargets(store));
-});
-
-test('mirrored pose targets swap pairs and keep unpaired nodes through the bridge', async (t) => {
-  const { createStandalone } = await import('../standalone.mjs');
-  const store = await createStandalone();
-  t.after(async () => {
-    await store.close();
-  });
-  assert.equal(bodyOf(await store.call('animator_open', { content: orbitRon })).ok, true);
-  const bridge = await createBridge({
-    config: { origin: TEST_ORIGIN, secret: TEST_SECRET, port: 0 },
-    timeouts: { handshakeMs: 2_000, authMs: 2_000, toolMs: 5_000, writeMs: 2_000 },
-    stderr: () => {},
-  });
-  t.after(async () => {
-    await bridge.close();
-  });
-  const peer = await Peer.connect(bridge.port);
-  peer.upgrade();
-  assert.equal(await peer.readHttpStatus(), 101);
-  peer.authenticate();
-  assert.deepEqual(await peer.nextJson(), {
-    type: 'bridge_auth_ok',
-    protocol: 'avengine-animator-mcp-bridge-v1',
-  });
-  let pumping = true;
-  const pump = (async () => {
-    while (pumping) {
-      let message;
-      try {
-        message = await peer.nextJson();
-      } catch {
-        return;
-      }
-      assert.equal(message.type, 'tool_request');
-      const result = await store.call(message.name, message.arguments);
-      peer.sendText({ type: 'tool_result', id: message.id, result });
-    }
-  })();
-  t.after(async () => {
-    pumping = false;
-    peer.destroy();
-    await pump;
-  });
-  await checkMirroredPoseTargets(composeTargets(bridge));
 });
 
 // ---------------------------------------------------------------------------

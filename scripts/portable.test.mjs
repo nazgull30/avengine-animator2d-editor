@@ -238,14 +238,10 @@ test("collects only the allowlisted runtime set", async () => {
       "animator/launcher/start.mjs",
       "animator/launcher/server.mjs",
       "animator/launcher/build.mjs",
-      "animator/launcher/ipc.mjs",
-      "animator/launcher/call.mjs",
-      "animator/launcher/export.mjs",
       "animator/mcp/server.mjs",
       "animator/mcp/standalone.mjs",
       "animator/mcp/targets.mjs",
       "animator/mcp/tools.json",
-      "animator/mcp/bridge.mjs",
       "animator/mcp/parametric-motion.mjs",
       "animator/mcp/project.mjs",
       "animator/mcp/assets.mjs",
@@ -312,7 +308,7 @@ test("ships every MCP module the shipped entry points import", async () => {
 
 test("generated package.json carries launch entry points only", () => {
   const parsed = JSON.parse(portablePackageJson({ version: "0.0.0" }));
-  assert.deepEqual(Object.keys(parsed.scripts).sort(), ["animator", "animator:call", "mcp"]);
+  assert.deepEqual(Object.keys(parsed.scripts).sort(), ["animator", "mcp"]);
   assert.equal(parsed.type, "module");
   assert.equal(parsed.engines.node, ">=22.12");
   assert.ok(!JSON.stringify(parsed).includes("test"));
@@ -490,7 +486,7 @@ test("refuses symbolic links, unlisted modules, source maps and private paths", 
   }
 });
 
-test("the generated manifest satisfies the launcher's portable identity contract", async () => {
+test("the generated manifest lists the shipped launcher and MCP modules", async () => {
   const root = await makeFixture();
   const workspace = await tempDir("portable-identity-");
   try {
@@ -501,24 +497,18 @@ test("the generated manifest satisfies the launcher's portable identity contract
       await mkdir(path.dirname(target), { recursive: true });
       await writeFile(target, entry.data);
     }
-    // The launcher decides whether a folder is a shipped portable install from
-    // this marker alone, so the packer's manifest has to satisfy its contract.
-    const { inspectPortableRoot, PORTABLE_IDENTITY_FILES } = await import(
-      pathToFileURL(path.join(root, "animator/launcher/ipc.mjs")).href
-    );
-    const identity = inspectPortableRoot(folder);
-    assert.deepEqual(identity, { ok: true });
     const manifest = JSON.parse(await readFile(path.join(folder, "PORTABLE-MANIFEST.json"), "utf8"));
     const inventory = new Map(manifest.files.map((file) => [file.path, file]));
-    for (const relativePath of PORTABLE_IDENTITY_FILES) {
+    for (const relativePath of [
+      "animator/launcher/start.mjs",
+      "animator/launcher/server.mjs",
+      "animator/launcher/build.mjs",
+      "animator/mcp/server.mjs",
+      "animator/mcp/tools.json",
+    ]) {
       assert.ok(inventory.has(relativePath), `manifest does not list ${relativePath}`);
       assert.match(inventory.get(relativePath).sha256, /^[0-9a-f]{64}$/);
     }
-    const marker = path.join(folder, "PORTABLE-MANIFEST.json");
-    await writeFile(marker, "{}\n");
-    assert.deepEqual(inspectPortableRoot(folder), { ok: false, reason: "has format undefined, expected 1" });
-    await rm(marker);
-    assert.equal(inspectPortableRoot(folder), null);
   } finally {
     await rm(root, { recursive: true, force: true });
     await rm(workspace, { recursive: true, force: true });

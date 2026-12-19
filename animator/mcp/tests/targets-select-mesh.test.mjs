@@ -10,8 +10,8 @@
 //      response bound on a mesh with many influences;
 //   2. the real standalone store over the committed WebAssembly package: the
 //      same query reads weights and locks the store itself serialises;
-//   3. the real loopback bridge with a simulated browser peer forwarding to a
-//      real standalone store, so a mesh page also works through the bridge.
+//   3. a recording owner that delegates to the real store, so a mesh page
+//      still crosses as one inspect call.
 //
 // Run with: node --test animator/mcp/tests/targets-select-mesh.test.mjs
 
@@ -21,8 +21,6 @@ import { dirname, join, resolve } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-import { Peer, TEST_ORIGIN, TEST_SECRET } from './bridge-peer.mjs';
-import { createBridge } from '../bridge.mjs';
 import { composeTargets } from '../server.mjs';
 import { MAX_MESH_BONE_CELLS, selectTargets } from '../targets.mjs';
 
@@ -331,7 +329,7 @@ test('the standalone store answers the same mesh page through the wrapper', asyn
   );
 });
 
-test('a mesh page crosses the loopback bridge as one inspect call', async (t) => {
+test('a mesh page reaches the store as one inspect call', async (t) => {
   const { createStandalone } = await import('../standalone.mjs');
   const store = await createStandalone();
   t.after(async () => {
@@ -340,47 +338,15 @@ test('a mesh page crosses the loopback bridge as one inspect call', async (t) =>
   const opened = bodyOf(await store.call('animator_open', { content: meshDocumentJson() }));
   assert.equal(opened.ok, true);
 
-  const bridge = await createBridge({
-    config: { origin: TEST_ORIGIN, secret: TEST_SECRET, port: 0 },
-    timeouts: { handshakeMs: 2_000, authMs: 2_000, toolMs: 5_000, writeMs: 2_000 },
-    stderr: () => {},
-  });
-  t.after(async () => {
-    await bridge.close();
-  });
-
-  const peer = await Peer.connect(bridge.port);
-  peer.upgrade();
-  assert.equal(await peer.readHttpStatus(), 101);
-  peer.authenticate();
-  assert.deepEqual(await peer.nextJson(), {
-    type: 'bridge_auth_ok',
-    protocol: 'avengine-animator-mcp-bridge-v1',
-  });
-
   const forwarded = [];
-  let pumping = true;
-  const pump = (async () => {
-    while (pumping) {
-      let message;
-      try {
-        message = await peer.nextJson();
-      } catch {
-        return;
-      }
-      assert.equal(message.type, 'tool_request');
-      forwarded.push({ name: message.name, arguments: message.arguments });
-      const result = await store.call(message.name, message.arguments);
-      peer.sendText({ type: 'tool_result', id: message.id, result });
-    }
-  })();
-  t.after(async () => {
-    pumping = false;
-    peer.destroy();
-    await pump;
-  });
+  const owner = {
+    async call(name, args) {
+      forwarded.push({ name, arguments: args });
+      return store.call(name, args);
+    },
+  };
 
-  const composed = composeTargets(bridge);
+  const composed = composeTargets(owner);
   const result = await composed.call('animator_select', {
     attachment: ATTACHMENT,
     slot: SLOT,

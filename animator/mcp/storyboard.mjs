@@ -167,10 +167,9 @@ export class StoryboardError extends Error {
  * answered from the stored capture rather than a new render.
  *
  * @param {unknown} args Tool arguments.
- * @param {{mode: "standalone"|"bridge"}} options Live owner mode.
  * @returns {{ok: true, request: object}|{ok: false, message: string}}
  */
-export function parseStoryboardArgs(args, { mode = "standalone" } = {}) {
+export function parseStoryboardArgs(args) {
   if (!isPlainObject(args)) return { ok: false, message: "arguments must be an object" };
   const allowed = [
     "clip",
@@ -214,12 +213,8 @@ export function parseStoryboardArgs(args, { mode = "standalone" } = {}) {
     return { ok: false, message: "skin must be a string of at most 256 characters" };
   }
   const project = args.project;
-  if (mode === "standalone") {
-    if (typeof project !== "string" || project.length === 0 || project.length > 256) {
-      return { ok: false, message: "project must be a nonempty string of at most 256 characters" };
-    }
-  } else if (project !== undefined) {
-    return { ok: false, message: "project locates sidecar assets and is standalone-only" };
+  if (typeof project !== "string" || project.length === 0 || project.length > 256) {
+    return { ok: false, message: "project must be a nonempty string of at most 256 characters" };
   }
   for (const key of ["start_s", "end_s"]) {
     const value = args[key];
@@ -337,7 +332,7 @@ export function parseStoryboardArgs(args, { mode = "standalone" } = {}) {
     request: {
       clip: args.clip,
       ...(args.skin !== undefined ? { skin: args.skin } : {}),
-      ...(mode === "standalone" ? { project } : {}),
+      project,
       ...(args.start_s !== undefined ? { start_s: args.start_s } : {}),
       ...(args.end_s !== undefined ? { end_s: args.end_s } : {}),
       mode: sampling,
@@ -849,18 +844,17 @@ function decoratedSheet(image, { layout, frames }) {
 /**
  * Compose the storyboard tool over one document owner.
  *
- * Bridge mode leaves `animator_preview` untouched and only adds one name;
- * standalone mode forwards to `animator_native_preview`, which already owns the
- * local sidecar and asset root. Every forwarded argument is one the target
- * preview tool already advertises.
+ * It forwards to `animator_native_preview`, which already owns the local
+ * sidecar and asset root. Every forwarded argument is one the target preview
+ * tool already advertises.
  *
  * @param {{call: Function, close?: Function}} owner Document owner.
- * @param {{mode?: "standalone"|"bridge", ttlMs?: number, limit?: number, now?: Function}} [options]
+ * @param {{ttlMs?: number, limit?: number, now?: Function}} [options]
  * @returns {{call: Function, close?: Function}}
  */
 export function composeStoryboard(
   owner,
-  { mode = "standalone", ttlMs = DEFAULT_HANDLE_TTL_MS, limit = DEFAULT_HANDLE_LIMIT, now } = {},
+  { ttlMs = DEFAULT_HANDLE_TTL_MS, limit = DEFAULT_HANDLE_LIMIT, now } = {},
 ) {
   if (owner === null || typeof owner !== "object" || typeof owner.call !== "function") {
     throw new TypeError("composeStoryboard(owner) requires an owner with { call }");
@@ -997,7 +991,7 @@ export function composeStoryboard(
       max_chars: labelMaxChars,
     });
     const forwarded = {
-      ...(mode === "standalone" ? { project: request.project } : {}),
+      project: request.project,
       clip: request.clip,
       ...(skin !== undefined ? { skin } : {}),
       times_s: plan.times,
@@ -1005,7 +999,7 @@ export function composeStoryboard(
       cell_height: layout.cell_height,
       columns: layout.columns,
     };
-    const previewName = mode === "standalone" ? "animator_native_preview" : "animator_preview";
+    const previewName = "animator_native_preview";
     const rendered = await owner.call(previewName, forwarded);
     if (rendered?.isError === true) {
       const envelope = envelopeOf(rendered);
@@ -1150,7 +1144,7 @@ export function composeStoryboard(
       if (name !== STORYBOARD_TOOL) return owner.call(name, args);
       return serialize(async () => {
         try {
-          const parsed = parseStoryboardArgs(args ?? {}, { mode });
+          const parsed = parseStoryboardArgs(args ?? {});
           if (!parsed.ok) {
             return fail(undefined, "invalid_argument", `parse arguments: ${parsed.message}`);
           }

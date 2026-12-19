@@ -132,10 +132,9 @@ export class ComparisonError extends Error {
  * Validate one `animator_compare` argument object.
  *
  * @param {unknown} args Tool arguments.
- * @param {{mode: "standalone"|"bridge"}} options Live owner mode.
  * @returns {{ok: true, request: object}|{ok: false, message: string}}
  */
-export function parseComparisonArgs(args, { mode = "standalone" } = {}) {
+export function parseComparisonArgs(args) {
   if (!isPlainObject(args)) return { ok: false, message: "arguments must be an object" };
   const allowed = [
     "sides",
@@ -153,12 +152,8 @@ export function parseComparisonArgs(args, { mode = "standalone" } = {}) {
     if (!allowed.includes(key)) return { ok: false, message: `unknown field ${key}` };
   }
   const project = args.project;
-  if (mode === "standalone") {
-    if (typeof project !== "string" || project.length === 0 || project.length > 256) {
-      return { ok: false, message: "project must be a nonempty string of at most 256 characters" };
-    }
-  } else if (project !== undefined) {
-    return { ok: false, message: "project locates sidecar assets and is standalone-only" };
+  if (typeof project !== "string" || project.length === 0 || project.length > 256) {
+    return { ok: false, message: "project must be a nonempty string of at most 256 characters" };
   }
   if (!Array.isArray(args.sides) || args.sides.length !== COMPARE_ROWS) {
     return { ok: false, message: `sides must be an array of exactly ${COMPARE_ROWS} sides` };
@@ -299,7 +294,7 @@ export function parseComparisonArgs(args, { mode = "standalone" } = {}) {
   return {
     ok: true,
     request: {
-      ...(mode === "standalone" ? { project } : {}),
+      project,
       sides,
       ...(times !== undefined ? { times_s: times } : {}),
       ...(phases !== undefined ? { phase: phases } : {}),
@@ -700,10 +695,9 @@ async function timelineOf(owner, side) {
  * Compose the comparison tool over one document owner.
  *
  * @param {{call: Function, close?: Function}} owner Document owner.
- * @param {{mode?: "standalone"|"bridge"}} [options] Owner mode.
  * @returns {{call: Function, close?: Function}}
  */
-export function composeComparison(owner, { mode = "standalone" } = {}) {
+export function composeComparison(owner) {
   if (owner === null || typeof owner !== "object" || typeof owner.call !== "function") {
     throw new TypeError("composeComparison(owner) requires an owner with { call }");
   }
@@ -790,20 +784,20 @@ export function composeComparison(owner, { mode = "standalone" } = {}) {
       header_chars: headerChars,
       footer_chars: footerChars,
     });
-    const previewName = mode === "standalone" ? "animator_native_preview" : "animator_preview";
+    const previewName = "animator_native_preview";
     const images = [];
     for (let index = 0; index < plan.sides.length; index += 1) {
       const side = plan.sides[index];
       const times = plan.columns.map((column) => column.times_s[index]);
       const forwarded = {
-        ...(mode === "standalone" ? { project: request.project } : {}),
+        project: request.project,
         clip: side.clip,
         ...(side.skin !== undefined ? { skin: side.skin } : {}),
         times_s: times,
         cell_width: layout.cell_width,
         cell_height: layout.cell_height,
         columns: plan.columns.length,
-        ...(mode === "standalone" ? { framing: SHARED_FRAMING } : {}),
+        framing: SHARED_FRAMING,
       };
       const rendered = await owner.call(previewName, forwarded);
       discovery.push(previewName);
@@ -872,7 +866,7 @@ export function composeComparison(owner, { mode = "standalone" } = {}) {
       ...(revision !== undefined ? { revision } : {}),
       comparison: true,
       basis: plan.basis,
-      framing: mode === "standalone" ? SHARED_FRAMING : "clip",
+      framing: SHARED_FRAMING,
       sides: plan.sides.map((side, index) => ({
         label: side.label,
         clip: side.clip,
@@ -936,7 +930,7 @@ export function composeComparison(owner, { mode = "standalone" } = {}) {
       if (name !== COMPARISON_TOOL) return owner.call(name, args);
       return serialize(async () => {
         try {
-          const parsed = parseComparisonArgs(args ?? {}, { mode });
+          const parsed = parseComparisonArgs(args ?? {});
           if (!parsed.ok) {
             return fail(undefined, "invalid_argument", `parse arguments: ${parsed.message}`);
           }

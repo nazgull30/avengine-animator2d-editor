@@ -55,13 +55,13 @@ a directory copy:
 | Path | Why |
 | --- | --- |
 | `start.mjs` | generated portable entry point; adds `--no-build` |
-| `package.json` | generated: `animator`, `animator:call` and `mcp` scripts only |
+| `package.json` | generated: `animator` and `mcp` scripts only |
 | `README.md` | generated short English instructions for the folder |
 | `THIRD_PARTY_NOTICES.md` | copied verbatim from the checkout |
 | `examples/<pack>/license.txt` | the exact upstream terms of every licensed example pack, byte for byte |
-| `PORTABLE-MANIFEST.json` | generated path, size and SHA-256 of every other file; also the marker that makes the folder a launcher install root |
-| `animator/launcher/*.mjs` | `start`, `server`, `build`, `ipc`, `call`, `export` |
-| `animator/mcp/*` | stdio server, protocol, tools list, standalone store, browser bridge |
+| `PORTABLE-MANIFEST.json` | generated path, size and SHA-256 of every shipped file |
+| `animator/launcher/*.mjs` | `start`, `server`, `build` |
+| `animator/mcp/*` | stdio server, protocol, tools list, standalone store and file-backed tools |
 | `animator/mcp/node_modules/<dep>` | only dependencies `animator/mcp/package.json` declares |
 | `animator/editor/dist/**` | the production editor bundle, including the required lazy `webgpu/` and `webgl2/` renderer packages |
 | `animator/crates/wasm/pkg/**` | tracked prebuilt WebAssembly module, its ESM glue and the `package.json` that marks it as ESM |
@@ -101,26 +101,25 @@ directory and always passes `--no-build`. The equivalent direct command is
 `node animator/launcher/start.mjs --no-build --no-open`. The standalone MCP server
 is `node animator/mcp/server.mjs`.
 
-With the launcher running, the CLI client sends one command to it from any
-working directory; it resolves the launcher this folder owns, so it needs no
-checkout and no socket argument. The launcher banner prints the exact command and
-the socket path.
+The folder's agent entry point is the standalone MCP server, started from any
+working directory:
 
 ```sh
-node animator/launcher/call.mjs animator_inspect '{}'
+node animator/mcp/server.mjs
 ```
 
-The call answers once an editor tab is connected. For browser-free automation
-use the MCP server instead.
+Set `AVENGINE_ANIMATOR_MCP_PROJECT_ROOT` to an absolute project folder to open
+and save project files there, and the native preview variables to render PNGs.
+There is no CLI, IPC socket or live editor session in the folder.
+
 [server.md](../animator/launcher/server.md) documents the launcher contract.
 
-`PORTABLE-MANIFEST.json` is what makes the folder its own launcher identity: the
-launcher and the CLI read it (`animator/launcher/ipc.mjs`), check its format and
-that the shipped launcher files it lists exist, and key the private socket to the
-folder instead of the working directory.
+`PORTABLE-MANIFEST.json` records the path, size and SHA-256 of every shipped
+file. It carries no socket identity: the folder serves the editor and runs the
+stdio server, and neither keys state to the working directory.
 
-A folder extracted under a path containing spaces works: the launcher, the CLI
-and the standalone MCP server address files by URL, not by decoded pathname.
+A folder extracted under a path containing spaces works: the launcher and the
+standalone MCP server address files by URL, not by decoded pathname.
 
 ## Validation
 
@@ -169,7 +168,7 @@ the verified buffer once more, and its SHA-256 is printed.
   release can compress the same input differently.
 - `animator/mcp` is expected to need Node builtins only. A declared dependency is
   shipped from `animator/mcp/node_modules`, and a missing or non-JavaScript one is
-  an error rather than a silently broken bridge.
+  an error rather than a silently broken bundle.
 
 ## Checks
 

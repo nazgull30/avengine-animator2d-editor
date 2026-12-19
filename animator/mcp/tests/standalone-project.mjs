@@ -37,7 +37,6 @@ import { fileURLToPath } from "node:url";
 import { after, before, describe, test } from "node:test";
 
 import { composeProject, PROJECT_ROOT_ENV, PROJECT_TOOL_NAME } from "../project.mjs";
-import { toolsForMode } from "../protocol.mjs";
 import { tools as advertised } from "../server.mjs";
 import { createStandalone } from "../standalone.mjs";
 
@@ -451,14 +450,9 @@ describe("animator_project", () => {
   test("bridge mode composes nothing and never advertises the tool", async () => {
     const store = await createStandalone();
     stores.push(store);
-    const bridged = composeProject(store, { mode: "bridge", env: { [PROJECT_ROOT_ENV]: root } });
-    assert.equal(bridged, store);
-    const standaloneNames = toolsForMode(advertised, false).map((tool) => tool.name);
-    const bridgeNames = toolsForMode(advertised, true).map((tool) => tool.name);
-    assert.ok(standaloneNames.includes(PROJECT_TOOL_NAME));
-    assert.equal(bridgeNames.includes(PROJECT_TOOL_NAME), false);
-    assert.equal(bridgeNames.includes("animator_preview"), true);
-    assert.equal(standaloneNames.includes("animator_preview"), false);
+    const names = advertised.map((tool) => tool.name);
+    assert.ok(names.includes(PROJECT_TOOL_NAME));
+    assert.equal(names.includes("animator_preview"), false);
   });
 
   test("the real stdio server serves a project context without a browser", async () => {

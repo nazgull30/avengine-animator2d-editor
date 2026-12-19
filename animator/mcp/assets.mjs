@@ -499,18 +499,14 @@ function parseArguments(args) {
 /**
  * Compose the standalone asset tool over one document owner.
  *
- * Bridge mode returns the owner unchanged: the connected editor already serves
- * `animator_assets` against its own image registry and transfer channel.
- *
  * @param {{call: Function, close?: Function}} owner Document owner.
- * @param {{mode?: 'standalone'|'bridge', env?: Record<string, string|undefined>}} [options]
+ * @param {{env?: Record<string, string|undefined>}} [options]
  * @returns {{call: Function, close?: Function}} Owner plus standalone assets.
  */
-export function composeAssets(owner, { mode = "standalone", env = process.env } = {}) {
+export function composeAssets(owner, { env = process.env } = {}) {
   if (owner === null || typeof owner !== "object" || typeof owner.call !== "function") {
     throw new TypeError("composeAssets(owner) requires an owner with { call }");
   }
-  if (mode === "bridge") return owner;
   const inner = owner;
   const strict = scopedEditingFromEnv(env);
 

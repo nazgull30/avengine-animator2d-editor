@@ -1220,17 +1220,16 @@ export function assertUnmixedBatch(args) {
 /**
  * Compose the note reader and the edit-scope gate above one document owner.
  *
- * @param {{call: Function, close?: Function}} owner Document owner (standalone or bridge).
- * @param {{mode?: string, env?: Record<string, string|undefined>}} [options]
- *   Transport mode and environment; bridge resolves the scope from the editor.
+ * @param {{call: Function, close?: Function}} owner Document owner.
+ * @param {{env?: Record<string, string|undefined>}} [options]
+ *   Environment; the authorized layer clip comes from `AVENGINE_ANIMATOR_MCP_SCOPE_CLIP`.
  * @returns {{call: (name: string, args: object) => Promise<object>, close?: Function}}
  */
-export function composeScope(owner, { mode = "standalone", env = {} } = {}) {
+export function composeScope(owner, { env = {} } = {}) {
   if (owner === null || typeof owner !== "object" || typeof owner.call !== "function") {
     throw new TypeError("composeScope(owner) requires an owner with { call }");
   }
   const inner = owner;
-  const bridge = mode === "bridge";
   const envClip = scopeClipFromEnv(env);
   const strict = scopedEditingFromEnv(env);
 
@@ -1401,19 +1400,8 @@ export function composeScope(owner, { mode = "standalone", env = {} } = {}) {
   }
 
   /** The authorized clip of the current layer, or `null` when unavailable. */
-  async function authorizedClip() {
-    if (!bridge) return envClip;
-    const result = await inner.call("animator_view", {});
-    const envelope = envelopeOf(result);
-    if (result?.isError === true || envelope === null || envelope.ok !== true) {
-      throw new ScopeError(
-        "scope_unavailable",
-        "the editor selection is unavailable; open a clip before a scoped edit",
-        { path: "scope" },
-      );
-    }
-    const clip = isPlainObject(envelope.view) ? envelope.view.clip : null;
-    return isId(clip) ? clip : null;
+  function authorizedClip() {
+    return envClip;
   }
 
   function parseNotesArgs(args) {
@@ -1463,9 +1451,7 @@ export function composeScope(owner, { mode = "standalone", env = {} } = {}) {
         return failScope(
           new ScopeError(
             "invalid_argument",
-            bridge
-              ? "mode clip_notes needs clip or a selected editor clip"
-              : `mode clip_notes needs clip or ${SCOPE_CLIP_ENV}`,
+            `mode clip_notes needs clip or ${SCOPE_CLIP_ENV}`,
             { path: "clip" },
           ),
           null,
@@ -1541,9 +1527,7 @@ export function composeScope(owner, { mode = "standalone", env = {} } = {}) {
         return failScope(
           new ScopeError(
             "invalid_argument",
-            bridge
-              ? `mode ${INSPECT_KEYS_MODE} needs clip or a selected editor clip`
-              : `mode ${INSPECT_KEYS_MODE} needs clip or ${SCOPE_CLIP_ENV}`,
+            `mode ${INSPECT_KEYS_MODE} needs clip or ${SCOPE_CLIP_ENV}`,
             { path: "clip" },
           ),
           null,
@@ -2363,9 +2347,7 @@ export function composeScope(owner, { mode = "standalone", env = {} } = {}) {
       return failScope(
         new ScopeError(
           "scope_unavailable",
-          bridge
-            ? "no clip is selected in the editor; a scoped edit needs an authorized layer"
-            : `no authorized layer clip is configured; set ${SCOPE_CLIP_ENV}`,
+          `no authorized layer clip is configured; set ${SCOPE_CLIP_ENV}`,
           { path: "scope" },
         ),
         null,

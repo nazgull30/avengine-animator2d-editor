@@ -4,16 +4,10 @@
 //! `node server.mjs` speaks JSON-RPC 2.0 on stdin/stdout and nothing else:
 //! stdout carries response lines only, diagnostics go to stderr. The document
 //! owner is injected, not imported statically — `createStandalone()` from
-//! `standalone.mjs` in standalone mode, or `createBridge()` from `bridge.mjs`
-//! when `AVENGINE_ANIMATOR_MCP_BRIDGE=1`. Both factories resolve to
-//! `{ call(name, args), close() }`, so this entry point stays independent of
-//! the document store, the browser bridge and any Rust binary.
+//! `standalone.mjs` resolves to `{ call(name, args), close() }`, so this entry
+//! point stays independent of the document store and any Rust binary.
 //!
 //! Environment:
-//! - `AVENGINE_ANIMATOR_MCP_BRIDGE` (`1` enables bridge mode; empty or `0`
-//!   keeps standalone; any other value fails startup like the previous server).
-//! - `AVENGINE_ANIMATOR_MCP_BRIDGE_*` configuration is read by the bridge
-//!   factory itself; the secret is only ever used to redact output.
 //! - `AVENGINE_ANIMATOR_MCP_MAX_REQUEST_BYTES` is the only optional setting
 //!   this module adds: it sets the per-request bound, and unset or `0` leaves
 //!   requests unbounded, which is the parity default. There is no override for
@@ -23,13 +17,7 @@
 import { readFileSync, realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
-import {
-  createSession,
-  redactSecrets,
-  REACH_TOOL_NAMES,
-  SERVER_NAME,
-  TARGET_TOOL_NAMES,
-} from './protocol.mjs';
+import { createSession, REACH_TOOL_NAMES, SERVER_NAME, TARGET_TOOL_NAMES } from './protocol.mjs';
 import {
   ReachError,
   REACH_TOOL_NAME,
@@ -50,28 +38,10 @@ import { composeAssets } from './assets.mjs';
 import { composeMotionLibrary } from './motion-library.mjs';
 import { composeProject } from './project.mjs';
 
-/** Advertised tool definitions, with mode-only entries last. */
+/** Advertised tool definitions. */
 export const tools = JSON.parse(readFileSync(new URL('./tools.json', import.meta.url), 'utf8'));
 
-const FACTORY_MODULES = {
-  standalone: './standalone.mjs',
-  bridge: './bridge.mjs',
-};
-
-const BRIDGE_MODE_ERROR = 'AVENGINE_ANIMATOR_MCP_BRIDGE must be 1 to enable WebSocket bridge mode';
-
-/**
- * Decide the transport mode from the environment.
- *
- * @param {Record<string, string|undefined>} env Environment variables.
- * @returns {{mode: 'standalone'|'bridge', error: null|string}} Selected mode or a startup error.
- */
-export function resolveMode(env) {
-  const raw = env.AVENGINE_ANIMATOR_MCP_BRIDGE;
-  if (raw === undefined || raw === '' || raw === '0') return { mode: 'standalone', error: null };
-  if (raw === '1') return { mode: 'bridge', error: null };
-  return { mode: 'standalone', error: BRIDGE_MODE_ERROR };
-}
+const STANDALONE_FACTORY = './standalone.mjs';
 
 function parseRequestBound(env) {
   const raw = env.AVENGINE_ANIMATOR_MCP_MAX_REQUEST_BYTES;
@@ -84,32 +54,28 @@ function parseRequestBound(env) {
 }
 
 /**
- * Resolve the injected document owner for one mode.
+ * Resolve the injected document owner.
  *
- * The module is fixed by the mode; no environment variable can redirect it, so
- * a product process can only ever load `standalone.mjs` or `bridge.mjs`.
+ * The module is fixed; no environment variable can redirect it, so a product
+ * process can only ever load `standalone.mjs`.
  *
- * @param {object} options Resolution options.
- * @param {'standalone'|'bridge'} options.mode Transport mode.
  * @returns {Promise<{call: Function, close?: Function}>} Ready factory object.
  */
-export async function createFactory({ mode }) {
-  const specifier = FACTORY_MODULES[mode];
-  const url = new URL(specifier, import.meta.url).href;
+export async function createFactory() {
+  const url = new URL(STANDALONE_FACTORY, import.meta.url).href;
   let module;
   try {
     module = await import(url);
   } catch (error) {
-    throw new Error(`${mode} factory module ${specifier} could not be loaded: ${error.message}`);
+    throw new Error(`standalone factory module ${STANDALONE_FACTORY} could not be loaded: ${error.message}`);
   }
-  const factory = mode === 'bridge' ? module.createBridge : module.createStandalone;
+  const factory = module.createStandalone;
   if (typeof factory !== 'function') {
-    const expected = mode === 'bridge' ? 'createBridge' : 'createStandalone';
-    throw new Error(`${specifier} does not export ${expected}()`);
+    throw new Error(`${STANDALONE_FACTORY} does not export createStandalone()`);
   }
   const created = await factory();
   if (created === null || typeof created !== 'object' || typeof created.call !== 'function') {
-    throw new Error(`${specifier} ${expected}() must resolve to { call, close }`);
+    throw new Error(`${STANDALONE_FACTORY} createStandalone() must resolve to { call, close }`);
   }
   return created;
 }
@@ -450,25 +416,6 @@ export function composeTargets(owner) {
   };
 }
 
-/**
- * Route every stderr write through the secret filter.
- *
- * The bridge factory reports its own discovery/status lines, so the guard sits
- * on the stream rather than on this module's own messages.
- *
- * @param {object} stderr Writable stderr stream.
- * @param {string[]} secrets Values that must never be printed.
- * @returns {() => void} Restores the original writer.
- */
-function guardStderr(stderr, secrets) {
-  if (secrets.length === 0 || typeof stderr.write !== 'function') return () => {};
-  const original = stderr.write.bind(stderr);
-  stderr.write = (chunk, encoding, callback) =>
-    original(redactSecrets(String(chunk), secrets), encoding, callback);
-  return () => {
-    stderr.write = original;
-  };
-}
 
 /**
  * Run one MCP session until stdin reaches EOF.
@@ -490,18 +437,12 @@ export async function main({
   factory,
   maxRequestBytes,
 } = {}) {
-  const secrets = [env.AVENGINE_ANIMATOR_MCP_BRIDGE_SECRET].filter(
-    (value) => typeof value === 'string' && value.length > 0,
-  );
-  const restore = guardStderr(stderr, secrets);
   const fail = (message) => {
-    stderr.write(`${SERVER_NAME}: ${redactSecrets(message, secrets)}\n`);
+    stderr.write(`${SERVER_NAME}: ${message}\n`);
     return 1;
   };
   let owner = factory;
   try {
-    const { mode, error } = resolveMode(env);
-    if (error !== null) return fail(error);
     let bound = maxRequestBytes;
     if (bound === undefined) {
       try {
@@ -512,7 +453,7 @@ export async function main({
     }
     if (owner === undefined) {
       try {
-        owner = await createFactory({ mode });
+        owner = await createFactory();
       } catch (error) {
         return fail(error.message);
       }
@@ -523,37 +464,30 @@ export async function main({
     // policy sit closest to the owner, so a composed `replace_document` patch is
     // refused there instead of being re-authorized as a scoped edit; the
     // additive target tools are then composed above them.
-    owner = composeScope(owner, { mode, env });
+    owner = composeScope(owner, { env });
     owner = composeTargets(owner);
-    // The standalone native preview is composed above the private store: bridge
-    // mode passes through so the connected editor keeps `animator_preview`.
-    owner = composeNativePreview(owner, { mode, env });
-    // The standalone motion library is composed above the same document tools:
-    // a save exports the RON text at the caller's revision and a transfer
-    // inserts the retargeted clip as one `replace_document` at that same
-    // revision, so the store and its undo history are the only writers. Bridge
-    // mode passes through and keeps the editor's `animator_library`.
-    owner = composeMotionLibrary(owner, { mode, env });
-    // The storyboard planner sits above both preview owners: it reads clip
-    // metadata through the tools underneath, then forwards the resolved times
-    // and layout to whichever preview tool this mode already owns.
-    owner = composeStoryboard(owner, { mode });
-    // The comparison planner sits above both preview owners too: it reads each
-    // side's clip timeline through the tools underneath, then forwards one
-    // synchronized plan per row to whichever preview tool this mode owns.
-    owner = composeComparison(owner, { mode });
+    // The native preview is composed above the private store.
+    owner = composeNativePreview(owner, { env });
+    // The motion library is composed above the same document tools: a save
+    // exports the RON text at the caller's revision and a transfer inserts the
+    // retargeted clip as one `replace_document` at that same revision, so the
+    // store and its undo history are the only writers.
+    owner = composeMotionLibrary(owner, { env });
+    // The storyboard planner reads clip metadata through the tools underneath,
+    // then forwards the resolved times and layout to the native preview.
+    owner = composeStoryboard(owner);
+    // The comparison planner reads each side's clip timeline through the tools
+    // underneath, then forwards one synchronized plan per row to the preview.
+    owner = composeComparison(owner);
     // The opt-in filesystem project tool reads and writes one file below the
     // host-configured allowed root and delegates every document operation to the
-    // owner below. The standalone asset tool sits above it so it can read that
-    // project context through `animator_project`. Both pass through in bridge
-    // mode, where the connected editor owns its project and image registry.
-    owner = composeProject(owner, { mode, env });
-    owner = composeAssets(owner, { mode });
+    // owner below. The asset tool sits above it so it can read that project
+    // context through `animator_project`.
+    owner = composeProject(owner, { env });
+    owner = composeAssets(owner, { env });
     const session = createSession({
       tools,
       call: (name, args) => owner.call(name, args),
-      bridge: mode === 'bridge',
-      secrets,
     });
     try {
       await runStdio({ input: stdin, output: stdout, session, maxRequestBytes: bound });
@@ -562,21 +496,14 @@ export async function main({
     }
     return 0;
   } finally {
-    try {
-      if (owner !== undefined && typeof owner.close === 'function') {
-        try {
-          await owner.close();
-        } catch (error) {
-          stderr.write(
-            `${SERVER_NAME}: close failed: ${redactSecrets(
-              error instanceof Error ? error.message : String(error),
-              secrets,
-            )}\n`,
-          );
-        }
+    if (owner !== undefined && typeof owner.close === 'function') {
+      try {
+        await owner.close();
+      } catch (error) {
+        stderr.write(
+          `${SERVER_NAME}: close failed: ${error instanceof Error ? error.message : String(error)}\n`,
+        );
       }
-    } finally {
-      restore();
     }
   }
 }

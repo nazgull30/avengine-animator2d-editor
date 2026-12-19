@@ -1073,14 +1073,12 @@ function textResult(body, isError) {
 /**
  * Compose the standalone motion library tool over one document owner.
  *
- * Bridge mode passes through unchanged: the connected editor keeps owning
- * `animator_library` and its browser-local store. In standalone mode every call
- * goes through the same owner as the document tools, so a save exports the
- * document text at the caller's revision and an apply commits the retargeted
- * clip as one `replace_document` at that same revision.
+ * Every call goes through the same owner as the document tools, so a save
+ * exports the document text at the caller's revision and an apply commits the
+ * retargeted clip as one `replace_document` at that same revision.
  *
  * @param {{call: Function, close?: Function}} owner Document owner.
- * @param {{mode?: 'standalone'|'bridge', env?: Record<string, string|undefined>, hooks?: {beforeIndexWrite?: Function}}} [options]
+ * @param {{env?: Record<string, string|undefined>, hooks?: {beforeIndexWrite?: Function}}} [options]
  *   `hooks.beforeIndexWrite` is a test seam: it runs inside the index write,
  *   after the conflict check and before the rename, so a throwing hook exercises
  *   the payload restore path deterministically. Production callers omit it.
@@ -1088,12 +1086,11 @@ function textResult(body, isError) {
  */
 export function composeMotionLibrary(
   owner,
-  { mode = "standalone", env = process.env, hooks = {} } = {},
+  { env = process.env, hooks = {} } = {},
 ) {
   if (owner === null || typeof owner !== "object" || typeof owner.call !== "function") {
     throw new TypeError("composeMotionLibrary(owner) requires an owner with { call }");
   }
-  if (mode === "bridge") return owner;
 
   let queue = Promise.resolve();
   function serialize(task) {
