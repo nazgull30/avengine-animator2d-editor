@@ -52,15 +52,23 @@ export const BRIDGE_ONLY_TOOL_NAMES = Object.freeze([
 ]);
 
 /**
- * Additive tool names served only by the standalone native owner.
+ * Additive tool names served only by the standalone owner.
  *
  * `animator_native_preview` renders the private document through the local
- * Rust sidecar, so there is no live editor owner to forward it to. Bridge mode
- * keeps the browser-backed `animator_preview` and never advertises this name;
- * standalone mode advertises the native name and never advertises the browser
- * one, so an agent discovers exactly the preview its session can serve.
+ * Rust sidecar, so there is no live editor owner to forward it to.
+ * `animator_motion_library` saves and transfers editable motion snapshots from
+ * a file-backed store below the configured project root, while a connected
+ * editor keeps browser-local motions behind its own `animator_library`; the two
+ * stores are unrelated, so neither name may be advertised in the other mode.
+ * Bridge mode keeps the browser-backed `animator_preview` and
+ * `animator_library` and never advertises these names; standalone mode
+ * advertises the private pair, so an agent discovers exactly what its session
+ * can serve.
  */
-export const STANDALONE_ONLY_TOOL_NAMES = Object.freeze(['animator_native_preview']);
+export const STANDALONE_ONLY_TOOL_NAMES = Object.freeze([
+  'animator_native_preview',
+  'animator_motion_library',
+]);
 
 /** The bridge-only names the previous server already advertised. */
 export const PREVIOUS_BRIDGE_TOOL_NAMES = Object.freeze(BRIDGE_ONLY_TOOL_NAMES.slice(0, 2));
@@ -192,17 +200,18 @@ export function redactSecrets(text, secrets = []) {
 /**
  * Tool definitions advertised for one mode.
  *
- * `tools.json` lists all twenty-three tools in nine blocks: the nine legacy
+ * `tools.json` lists all twenty-four tools in ten blocks: the nine legacy
  * standalone names, the two additive target tools, the checkpoint tool, the
- * additive reach tool, the additive motion-variant preview tool, the
- * standalone-only native preview, the storyboard planner, the synchronized
- * comparison planner, then the bridge-only entries last. Standalone mode
+ * additive reach tool, the additive motion-variant preview tool, the two
+ * standalone-only names (native preview and motion library), the storyboard
+ * planner, the synchronized comparison planner, then the bridge-only entries
+ * last. Standalone mode
  * filters the bridge-only names; bridge mode filters the standalone-only name,
  * so the two target tools, `animator_checkpoint`, `animator_reach`,
  * `animator_variants`, `animator_storyboard` and `animator_compare` are live in
- * both modes, `animator_native_preview` is live only in standalone and
- * `animator_view`, `animator_assets`, `animator_library` and
- * `animator_screenshot` stay bridge-only. The checkpoint, reach, variant,
+ * both modes, `animator_native_preview` and `animator_motion_library` are live
+ * only in standalone and `animator_view`, `animator_assets`,
+ * `animator_library` and `animator_screenshot` stay bridge-only. The checkpoint, reach, variant,
  * native preview, storyboard and comparison schemas are one definition per
  * owner, so their costs are budgeted on their own rather than folded into
  * either mode's ceiling.

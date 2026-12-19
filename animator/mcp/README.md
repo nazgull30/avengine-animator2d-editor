@@ -55,6 +55,7 @@ host sets these; no tool argument chooses the executable or the root.
 | `reach.mjs` | Closed argument, document and sample helpers for the additive `animator_reach` tool |
 | `preview.mjs` | Bounded document diff for `animator_apply { preview: true }` and the two-proposal sample comparison |
 | `native-preview.mjs` | Standalone-only `animator_native_preview`: strict arguments, allowed-root containment and the prebuilt Rust sidecar |
+| `motion-library.mjs` | Standalone-only `animator_motion_library`: the root-contained snapshot store, joint-map suggestion and the retarget transfer composed over the document tools |
 | `storyboard.mjs` | `animator_storyboard`: pure frame-map planning, image budget and the revision-bound handle over either preview owner |
 | `comparison.mjs` | `animator_compare`: synchronized two-row planning, header/footer labelling and the bounded sheet over either preview owner |
 | `storyboard-detail.mjs` | `animator_storyboard` details: a crop, neighbouring poses or an onion skin copied out of one stored sheet capture without rendering again |
@@ -62,7 +63,7 @@ host sets these; no tool argument chooses the executable or the root.
 | `frame-selection.mjs` | Representative frame selection for `animator_storyboard`: category mapping over summary peaks, motion-report findings and contact windows, an even-context reservation and a bounded cell budget |
 | `bridge.mjs` | Loopback WebSocket client transport; `createBridge()` |
 | `bridge-protocol.mjs`, `bridge-validators.mjs` | Bridge wire types, framing, auth and argument/result validation |
-| `tools.json` | The single copy of the twenty-three `tools/list` definitions, mode-only tools last |
+| `tools.json` | The single copy of the twenty-four `tools/list` definitions, mode-only tools last |
 | `tests/` | Node test suites, including the optional external-oracle parity check |
 
 Both owner factories resolve to `{ call(name, args), close() }`, where
@@ -79,18 +80,20 @@ must be pure JavaScript with no native addon, and is shipped from
 
 ## Tools
 
-`tools/list` advertises all twenty-three definitions. Standalone mode filters
-the six bridge-only names and advertises the seventeen tools it can actually
-serve, including `animator_native_preview`; bridge mode filters that native
-name and advertises the other twenty-two, including `animator_preview`,
-`animator_export_video`, `animator_view`, `animator_assets`, `animator_library`
-and `animator_screenshot`. The nine standalone tools keep their names, arguments,
-results and error codes; the additive names, `animator_checkpoint`,
-`animator_reach`, `animator_variants`, `animator_native_preview`,
-`animator_storyboard` and `animator_compare` are the only additions, with no
-protocol revision change. `animator_native_preview` is a standalone-only name
-because a connected editor already serves `animator_preview` from its live
-stage. The one additive argument is
+`tools/list` advertises all twenty-four definitions. Standalone mode filters
+the six bridge-only names and advertises the eighteen tools it can actually
+serve, including `animator_native_preview` and `animator_motion_library`; bridge
+mode filters those two standalone names and advertises the other twenty-two,
+including `animator_preview`, `animator_export_video`, `animator_view`,
+`animator_assets`, `animator_library` and `animator_screenshot`. The nine
+standalone tools keep their names, arguments, results and error codes; the
+additive names, `animator_checkpoint`, `animator_reach`, `animator_variants`,
+`animator_native_preview`, `animator_motion_library`, `animator_storyboard` and
+`animator_compare` are the only additions, with no protocol revision change.
+`animator_native_preview` is a standalone-only name because a connected editor
+already serves `animator_preview` from its live stage, and
+`animator_motion_library` is standalone-only for the same reason: a connected
+editor keeps browser-local motions behind its own `animator_library`. The one additive argument is
 because a connected editor already serves `animator_preview` from its live
 stage. The one additive argument is
 `animator_apply`'s optional `preview` switch, together with the `variants` and
@@ -3385,6 +3388,67 @@ AVENGINE_ANIMATOR_NATIVE_PREVIEW_ROOT="$PWD/examples" \
 node animator/mcp/server.mjs
 ```
 
+### Standalone motion library
+
+`tools/list` advertises `animator_motion_library` only in standalone mode. It is
+the private-session counterpart of the bridged `animator_library`: a connected
+editor keeps motions in its own browser database, while a private session keeps
+them as files below one host-configured root. There is no bundled catalog, so
+`source` is fixed to `saved` and the tool never reads an example project.
+
+The whole opt-in is one environment variable, the same root the standalone
+project files use:
+
+```sh
+AVENGINE_ANIMATOR_MCP_PROJECT_ROOT="$PWD/my-project" node animator/mcp/server.mjs
+```
+
+Unset, empty or relative leaves every read and write off and answers
+`library_unavailable`; starting the server is unaffected. Inside that root the
+store owns `.animator/motion-library/index.json` plus one
+`.animator/motion-library/payloads/<id>.json` per entry, so listing never reads a
+snapshot body. The library directory is canonicalized once per call and must
+still resolve inside the canonical root, and an entry id must match
+`[a-z0-9][a-z0-9_-]{0,127}`, so no argument can name a file or climb out.
+
+One entry keeps the selected clip id together with the whole source document
+text it was authored in, as opaque RON, plus the label, category, source file
+name, byte count, clip summary and timestamps. The snapshot is never rewritten:
+`read` returns the exact bytes `save` wrote, with every node, clip, key, event,
+mask, contact point and constraint intact. No image or attachment pixel is
+stored.
+
+| Action | Arguments | Result |
+| --- | --- | --- |
+| `context` | none | entry count, stored bytes, limits, actions |
+| `list` | optional `query`, `category`, `offset`, `limit` | newest-first metadata page and `total` |
+| `read` | `id`, optional `updated_at`, `include_document` | metadata and provenance; the RON text on request |
+| `save` | `base_revision`, `label`, `clip`, optional `category`, `file_name`, `id`, `overwrite`, `expected_updated_at` | the stored entry, `created` and `replaced_id` |
+| `apply` | `base_revision`, `id`, `target_clip`, optional `updated_at`, `node_map`, `bake_fps`, `target_stack` | new clip id, duration, mapped and unmatched joints |
+| `remove` | `id`, optional `expected_updated_at` | the removed id |
+
+`save` requires the open document's exact revision and stores the RON text that
+`animator_export` produced at that revision, so a stale caller is refused with
+`stale_revision` instead of naming a newer document. Collisions are refused
+rather than resolved: a second entry for the same label is `duplicate_label`
+with `existing_id`, an existing id is `duplicate_id`, and an
+`expected_updated_at` pin that no longer matches is `conflict`. `overwrite`
+replaces exactly the entry that owns the label and keeps its id, so a handle
+already held by a caller keeps working. Every write replaces one file by an
+atomic rename, and the index keeps `record_version` for a future migration.
+
+`apply` is the editor's own transfer: it reads the stored snapshot, suggests a
+source-to-target joint map by exact id, then normalised name, then limb role and
+side, lets `node_map` override any row, and retargets through the same Rust
+runtime. The returned clip is committed as exactly one `replace_document` at
+the caller's `base_revision`, so it is one undo step and a stale or refused call
+writes nothing. `unmatched` lists the source joints no target accepted; the
+runtime then refuses an unmapped transform track instead of dropping it. An
+active source modifier stack needs `bake_fps`, which bakes a scratch copy at that
+rate, and an enabled target stack needs `target_stack` (`live` or `suppress`),
+exactly as in the bridged tool. Both cases report `retarget_error` with the
+runtime's own `kind` when the caller leaves them out.
+
 ### Bridge-only preview tool
 
 `tools/list` advertises `animator_preview` only when the server runs in bridge
@@ -3559,6 +3623,7 @@ node --test animator/mcp/tests/protocol-tools.mjs     # tools.json shape and bou
 node --test animator/mcp/tests/standalone.mjs         # standalone tool surface
 node --test animator/mcp/tests/standalone-validation.mjs # malformed requests and stale revisions over the JSON-RPC loop
 node --test animator/mcp/tests/standalone-checkpoint.mjs # checkpoint save, restore, compare, isolation over real WASM
+node --test animator/mcp/tests/standalone-motion-library.mjs # saved snapshots, collisions, retarget transfer and process-to-process persistence
 node --test animator/mcp/tests/standalone-variants.mjs # two-proposal sample comparison over real WASM
 node --test animator/mcp/tests/standalone-mesh-weights.mjs  # mesh weight commands over real WASM
 node --test animator/mcp/tests/standalone-mesh-correctives.mjs # corrective shapes over real WASM

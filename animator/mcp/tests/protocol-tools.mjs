@@ -1,9 +1,9 @@
 //! Advertised tool surface for the Node stdio server.
 //!
-//! `tools.json` is the single copy of the twenty-two `tools/list` definitions:
+//! `tools.json` is the single copy of the twenty-four `tools/list` definitions:
 //! the nine legacy standalone tools, the two additive target tools, the
-//! checkpoint, IK reach, motion variant and standalone native preview tools,
-//! the storyboard planner,
+//! checkpoint, IK reach, motion variant, standalone native preview and motion
+//! library tools, the storyboard planner,
 //! then the bridge-only entries last (the previous transport tools and the additive live-view tool). These checks keep
 //! it structurally valid, keep the shared `$defs` reference block resolvable and
 //! bounded, and — when `AVENGINE_ANIMATOR_MCP_BIN` points at a server binary —
@@ -100,9 +100,9 @@ function initializeRequest(id) {
   };
 }
 
-test('declares twenty-three tools: nine legacy, two additive, one checkpoint, one reach, one variant, one standalone-only, one storyboard, one comparison and six bridge-only last', () => {
+test('declares twenty-four tools: nine legacy, two additive, one checkpoint, one reach, one variant, two standalone-only, one storyboard, one comparison and six bridge-only last', () => {
   assert.ok(Array.isArray(tools), 'tools.json must be a JSON array');
-  assert.equal(tools.length, 23);
+  assert.equal(tools.length, 24);
   const names = tools.map((tool) => tool.name);
   assert.deepEqual(names, [
     ...STANDALONE_TOOL_NAMES,
@@ -1343,7 +1343,7 @@ test('the advertised list stays inside its size budget', () => {
   const checkpointCount = CHECKPOINT_TOOL_NAMES.length;
   const reachCount = REACH_TOOL_NAMES.length;
   const variantCount = VARIANT_TOOL_NAMES.length;
-  const nativeCount = STANDALONE_ONLY_TOOL_NAMES.length;
+  // Two standalone-only tools live in this block; each is budgeted on its own.
   const standalone = JSON.stringify(tools.slice(0, legacyCount));
   const additive = JSON.stringify(tools.slice(legacyCount, legacyCount + additiveCount));
   const checkpoint = JSON.stringify(
@@ -1362,10 +1362,10 @@ test('the advertised list stays inside its size budget', () => {
     ),
   );
   const native = JSON.stringify(
-    tools.slice(
-      legacyCount + additiveCount + checkpointCount + reachCount + variantCount,
-      legacyCount + additiveCount + checkpointCount + reachCount + variantCount + nativeCount,
-    ),
+    tools.filter((tool) => tool.name === 'animator_native_preview'),
+  );
+  const library = JSON.stringify(
+    tools.filter((tool) => tool.name === 'animator_motion_library'),
   );
   // The nine legacy tools keep one compact shared `$defs` block with every
   // command variant closed and bounded. It carries the mesh weight, linked
@@ -1461,6 +1461,7 @@ test('the advertised list stays inside its size budget', () => {
   const storyboardKiB = 4; // 4096 B, the storyboard planner is a compact closed schema
   const comparisonKiB = 4; // 4096 B, the comparison planner is a compact closed schema
   const nativeKiB = 2; // 2048 B, the native preview is a compact closed schema
+  const libraryKiB = 6; // 6144 B, the motion library advertises one closed shape per action
   const bridgeKiB = 66; // 67584 B; the generator kinds and the added planners widen it
   const bridgeSurface = tools.filter((tool) => !STANDALONE_ONLY_TOOL_NAMES.includes(tool.name));
   const bridgeTools = bridgeSurface.filter(
@@ -1520,6 +1521,10 @@ test('the advertised list stays inside its size budget', () => {
   assert.ok(
     native.length < nativeKiB * 1024,
     `the standalone native preview tool grew to ${native.length} B`,
+  );
+  assert.ok(
+    library.length < libraryKiB * 1024,
+    `the standalone motion library tool grew to ${library.length} B`,
   );
   assert.ok(bridge.length < bridgeKiB * 1024, `bridge tools/list grew to ${bridge.length} B`);
   // The slice wraps one definition in array brackets; appending it to another
@@ -1743,7 +1748,17 @@ test('protocol responses match the previous server binary for the same script', 
         legacyTools.filter((tool) => !BRIDGE_ONLY_TOOL_NAMES.includes(tool.name)),
         'the legacy projection is not byte-equal',
       );
-      assert.equal(projected.length + TARGET_TOOL_NAMES.length + CHECKPOINT_TOOL_NAMES.length + REACH_TOOL_NAMES.length, mineReply.result.tools.length);
+      assert.equal(
+        projected.length +
+          TARGET_TOOL_NAMES.length +
+          CHECKPOINT_TOOL_NAMES.length +
+          REACH_TOOL_NAMES.length +
+          VARIANT_TOOL_NAMES.length +
+          STANDALONE_ONLY_TOOL_NAMES.length +
+          STORYBOARD_TOOL_NAMES.length +
+          COMPARISON_TOOL_NAMES.length,
+        mineReply.result.tools.length,
+      );
       comparable = { ...mineReply, result: { ...mineReply.result, tools: projected } };
     }
     assert.deepEqual(comparable, theirs[reply], `reply ${reply + 1} differs`);

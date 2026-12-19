@@ -587,6 +587,22 @@ async function loadGlue() {
   return gluePromise;
 }
 
+/// Create one isolated scratch store on the shared WebAssembly instance.
+///
+/// A scratch store owns its own revision counter and history, so a caller can
+/// parse a document, apply a command to it or retarget into it without touching
+/// the store of a tool surface. It is never advertised and never reachable from
+/// a tool call: only a composed tool that needs a private parse step uses one,
+/// and it must free the handle when it is done. The WebAssembly instance is
+/// shared with `createStandalone()`, so the two must never be initialised
+/// twice.
+///
+/// @returns {Promise<object>} Unloaded `Animator` handle.
+export async function createScratchAnimator() {
+  const glue = await loadGlue();
+  return new glue.Animator();
+}
+
 /// Create one isolated standalone tool surface.
 ///
 /// The returned object owns exactly one Rust document store: `call(name, args)`

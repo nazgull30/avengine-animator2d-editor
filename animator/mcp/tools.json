@@ -5511,6 +5511,280 @@
     }
   },
   {
+    "name": "animator_motion_library",
+    "description": "Standalone-only file-backed motion library over saved editable clip snapshots: context, bounded list, read with provenance, save at a revision, retarget an entry into a new clip as one undoable edit, or remove an entry.",
+    "inputSchema": {
+      "type": "object",
+      "description": "Saved motion snapshots below the configured project root. Save and apply need the current base_revision; a transfer keeps the source document text and its clip id, so a later retarget resolves the same rig. Never lists clip bodies and never touches a path from an argument.",
+      "additionalProperties": false,
+      "required": [
+        "action"
+      ],
+      "properties": {
+        "action": {
+          "enum": [
+            "context",
+            "list",
+            "read",
+            "remove",
+            "save",
+            "apply"
+          ]
+        },
+        "source": {
+          "enum": [
+            "saved"
+          ],
+          "description": "Only the saved store exists in a private session; there is no bundled catalog."
+        },
+        "query": {
+          "type": "string",
+          "maxLength": 200,
+          "description": "Case-insensitive substring in label, clip ID, entry ID or category."
+        },
+        "category": {
+          "enum": [
+            "idle",
+            "walk",
+            "run",
+            "attack",
+            "hit",
+            "death",
+            "jump",
+            "other"
+          ]
+        },
+        "offset": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 50,
+          "default": 20
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-z0-9][a-z0-9_-]{0,127}$",
+          "description": "Entry ID; save generates one when it is omitted."
+        },
+        "updated_at": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Pin the stored entry's timestamp from list or save."
+        },
+        "expected_updated_at": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Refuse a save or remove when the stored entry changed since it was listed."
+        },
+        "include_document": {
+          "type": "boolean",
+          "default": false,
+          "description": "Return the stored RON text; a read without it returns metadata and provenance only."
+        },
+        "base_revision": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "clip": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "Existing clip ID to save from the open document."
+        },
+        "file_name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512,
+          "description": "Provenance text recorded with the entry; never a path."
+        },
+        "overwrite": {
+          "type": "boolean",
+          "description": "Replace the entry that already owns this label instead of failing."
+        },
+        "target_clip": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "New clip ID in the open document."
+        },
+        "node_map": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string",
+            "minLength": 1
+          },
+          "description": "Source joint ID to target joint ID overrides for the suggested map. Distinct targets required."
+        },
+        "bake_fps": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 120,
+          "description": "Required when the stored clip has active modifiers. Applies to a scratch copy only."
+        },
+        "target_stack": {
+          "enum": [
+            "live",
+            "suppress"
+          ],
+          "description": "Required for active target modifiers. Keep live or suppress on the new clip only."
+        }
+      },
+      "oneOf": [
+        {
+          "properties": {
+            "action": {
+              "const": "context"
+            },
+            "source": false,
+            "query": false,
+            "category": false,
+            "offset": false,
+            "limit": false,
+            "id": false,
+            "updated_at": false,
+            "expected_updated_at": false,
+            "include_document": false,
+            "base_revision": false,
+            "label": false,
+            "clip": false,
+            "file_name": false,
+            "overwrite": false,
+            "target_clip": false,
+            "node_map": false,
+            "bake_fps": false,
+            "target_stack": false
+          }
+        },
+        {
+          "properties": {
+            "action": {
+              "const": "list"
+            },
+            "id": false,
+            "updated_at": false,
+            "expected_updated_at": false,
+            "include_document": false,
+            "base_revision": false,
+            "label": false,
+            "clip": false,
+            "file_name": false,
+            "overwrite": false,
+            "target_clip": false,
+            "node_map": false,
+            "bake_fps": false,
+            "target_stack": false
+          }
+        },
+        {
+          "properties": {
+            "action": {
+              "const": "read"
+            },
+            "source": false,
+            "query": false,
+            "category": false,
+            "offset": false,
+            "limit": false,
+            "expected_updated_at": false,
+            "base_revision": false,
+            "label": false,
+            "clip": false,
+            "file_name": false,
+            "overwrite": false,
+            "target_clip": false,
+            "node_map": false,
+            "bake_fps": false,
+            "target_stack": false
+          },
+          "required": [
+            "id"
+          ]
+        },
+        {
+          "properties": {
+            "action": {
+              "const": "remove"
+            },
+            "source": false,
+            "query": false,
+            "category": false,
+            "offset": false,
+            "limit": false,
+            "updated_at": false,
+            "include_document": false,
+            "base_revision": false,
+            "label": false,
+            "clip": false,
+            "file_name": false,
+            "overwrite": false,
+            "target_clip": false,
+            "node_map": false,
+            "bake_fps": false,
+            "target_stack": false
+          },
+          "required": [
+            "id"
+          ]
+        },
+        {
+          "properties": {
+            "action": {
+              "const": "save"
+            },
+            "source": false,
+            "query": false,
+            "offset": false,
+            "limit": false,
+            "updated_at": false,
+            "include_document": false,
+            "target_clip": false,
+            "node_map": false,
+            "bake_fps": false,
+            "target_stack": false
+          },
+          "required": [
+            "base_revision",
+            "label",
+            "clip"
+          ]
+        },
+        {
+          "properties": {
+            "action": {
+              "const": "apply"
+            },
+            "source": false,
+            "query": false,
+            "category": false,
+            "offset": false,
+            "limit": false,
+            "expected_updated_at": false,
+            "include_document": false,
+            "label": false,
+            "clip": false,
+            "file_name": false,
+            "overwrite": false
+          },
+          "required": [
+            "base_revision",
+            "id",
+            "target_clip"
+          ]
+        }
+      ]
+    }
+  },
+  {
     "name": "animator_storyboard",
     "description": "Plan one clip's storyboard: a range sampled at equal intervals, explicit times, clip events, motion issue peaks or representative motion frames, returned as one bounded contact sheet whose cells carry painted frame-number and timestamp labels, with a compact revision-bound frame map. Representative sampling keeps evenly timed context and spends the rest of the cell budget on extreme poses, timing breaks, contact transitions, the loop seam and motion-report findings. Reuses the live preview renderer, waits inside a configurable image budget and never writes the document. Pass handle with detail to crop, strip or ghost captured cells without rendering again.",
     "inputSchema": {
