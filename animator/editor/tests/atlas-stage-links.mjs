@@ -110,6 +110,23 @@ const stageLinks = (page) =>
   page.evaluate(() => document.querySelector(".stageOverlays")?.dataset.atlas ?? null);
 const atlasCanvas = (page) => page.locator(".atlasViewerStage canvas");
 
+/** The painted view, the followed-visibility flag and the selected caption. */
+function atlasView(page) {
+  return page.evaluate(() => {
+    const canvas = document.querySelector(".atlasViewerStage canvas");
+    if (!canvas) return null;
+    const [zoom, x, y] = (canvas.dataset.view ?? "0,0,0").split(",").map(Number);
+    return {
+      zoom,
+      x,
+      y,
+      view: canvas.dataset.view ?? "",
+      followedInView: canvas.dataset.followedInView ?? null,
+      caption: canvas.dataset.caption ?? "",
+    };
+  });
+}
+
 /** Every visible atlas row, with its link and follow markers. */
 function atlasRows(page) {
   return page.$$eval(".atlasViewerList [role=option]", (rows) =>
@@ -208,6 +225,10 @@ async function runBackend(backend) {
       /2 same slot · 9 shared rectangle/,
       "the link summary names the reasons behind the twelve attachments",
     );
+    assert.ok(
+      (await atlasView(page)).zoom > 8,
+      "an explicit list pick still zooms to its own cell",
+    );
     await page.screenshot({ path: `${captures}/${backend}-region-links.png` });
 
     // 2. The negative case: with the whole sheet listed, only real usages link.
@@ -260,6 +281,31 @@ async function runBackend(backend) {
     const slot = selectedKey.split("/")[1];
     const picked = await selectedBone(page);
     assert.equal(picked, slot.replace("portal-", ""), "the cell selects its slot's bone");
+    // The row the walk lands on is the row the list, the caption and the page
+    // must name: another alias of the same rectangle is not good enough.
+    const alias = await page.evaluate(() => {
+      const list = document.querySelector(".atlasViewerList");
+      const row = list?.querySelector('[role=option][aria-selected="true"]');
+      const canvas = document.querySelector(".atlasViewerStage canvas");
+      if (!list || !row) return null;
+      const outer = list.getBoundingClientRect();
+      const inner = row.getBoundingClientRect();
+      return {
+        selected: canvas?.dataset.selected ?? "",
+        slotName: row.getAttribute("title")?.split(" · ")[1] ?? "",
+        visible: inner.top >= outer.top - 1 && inner.bottom <= outer.bottom + 1,
+        caption: canvas?.dataset.caption ?? "",
+      };
+    });
+    assert.ok(alias, "the shared cell selects one alias row");
+    assert.equal(alias.selected, selectedKey, "the row and the page agree on the alias");
+    assert.equal(slot, "portal-flare10", "the walk reaches the next alias of the cell");
+    assert.ok(alias.visible, "the selected alias row is scrolled into the list");
+    assert.ok(
+      alias.slotName.length > 0 &&
+        alias.caption.endsWith(` · ${alias.slotName}`),
+      `the painted caption names the selected alias, got ${alias.caption}`,
+    );
     assert.equal(await stageLinks(page), "12", "the cell links the same twelve");
     await page.screenshot({ path: `${captures}/${backend}-shared-cell.png` });
     // The non-modal promise: with the page and the list stepped aside, the
@@ -268,8 +314,13 @@ async function runBackend(backend) {
     await compact.click();
     assert.equal(await dialog.getAttribute("data-compact"), "on");
     assert.equal(await stageLinks(page), "12", "minimizing keeps the highlight");
+    await page.screenshot({ path: `${captures}/${backend}-minimized-viewer.png` });
 
-    // 4. Hierarchy -> region. The head bone owns seven attachments.
+    // 4. Hierarchy -> region. The head bone owns seven attachments. The cell
+    //    pick above left the page at the alias zoom, so the hierarchy pick must
+    //    reveal the head art instead of keeping that far-off cell in frame.
+    const stale = await atlasView(page);
+    assert.ok(stale.zoom > 8, `the alias pick left the view at ${stale.zoom}`);
     const joints = page.getByLabel("Search joints");
     await joints.fill("head");
     await page.locator(".tree .row button").filter({ hasText: /^head$/ }).first().click();
@@ -286,6 +337,23 @@ async function runBackend(backend) {
       /Following head/,
       "the viewer names the joint it followed",
     );
+    // Visibility, not only the count: the seven rows are inside the frame and
+    // the stale alias zoom that hid them is gone.
+    await page.waitForFunction(
+      () =>
+        document.querySelector(".atlasViewerStage canvas")?.dataset
+          .followedInView === "yes",
+      undefined,
+      { timeout: 15_000 },
+    );
+    const revealed = await atlasView(page);
+    assert.equal(
+      revealed.followedInView,
+      "yes",
+      "the followed head art sits inside the canvas",
+    );
+    assert.ok(revealed.zoom <= 8, `the reveal fits the art, got ${revealed.zoom}`);
+    assert.ok(revealed.zoom < stale.zoom, "the stale alias zoom is no longer kept");
     const followed = (await atlasRows(page)).filter((row) => row.followed === "on");
     assert.equal(followed.length, 7, "all seven head-bone attachments follow");
     assert.ok(
@@ -294,7 +362,17 @@ async function runBackend(backend) {
     );
     await page.screenshot({ path: `${captures}/${backend}-hierarchy-follow.png` });
 
-    // The negative for that direction: a joint with no regions follows nothing.
+    // A pick whose art is already inside the frame keeps the user's pan and
+    // zoom: fit the page, leave it through a joint with no regions, and come
+    // back to the head bone without the view moving.
+    await dialog.getByRole("button", { name: "Fit page" }).click();
+    await page.evaluate(
+      () =>
+        new Promise((done) =>
+          requestAnimationFrame(() => requestAnimationFrame(done)),
+        ),
+    );
+    const keptView = (await atlasView(page)).view;
     await compact.click();
     await joints.fill("root");
     await page.locator(".tree .row button").filter({ hasText: /^root$/ }).first().click();
@@ -304,6 +382,29 @@ async function runBackend(backend) {
       undefined,
       { timeout: 15_000 },
     );
+    await joints.fill("head");
+    await page.locator(".tree .row button").filter({ hasText: /^head$/ }).first().click();
+    await page.waitForFunction(
+      () => document.querySelector(".stageOverlays")?.dataset.atlas === "7",
+      undefined,
+      { timeout: 15_000 },
+    );
+    await dialog.getByRole("button", { name: "Restore atlas viewer" }).click();
+    assert.equal(await dialog.getAttribute("data-compact"), "off");
+    await page.waitForFunction(
+      (expected) =>
+        document.querySelector(".atlasViewerStage canvas")?.dataset.view === expected,
+      keptView,
+      { timeout: 15_000 },
+    );
+    assert.equal(
+      (await atlasView(page)).view,
+      keptView,
+      "an already visible pick preserves the user's pan and zoom",
+    );
+    await page.screenshot({ path: `${captures}/${backend}-follow-preserved.png` });
+    await compact.click();
+    assert.equal(await dialog.getAttribute("data-compact"), "on");
     await joints.fill("");
 
     // 5. Stage -> region. Click the drawn head bone in Setup and require the

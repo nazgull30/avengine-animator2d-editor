@@ -352,6 +352,8 @@ window.fixture = {
       alpha: canvas.dataset.alpha,
       selected: canvas.dataset.selected,
       captions: canvas.dataset.captions,
+      caption: canvas.dataset.caption,
+      followedInView: canvas.dataset.followedInView,
       links: canvas.dataset.links,
       followed: canvas.dataset.followed,
       unused: canvas.dataset.unused,

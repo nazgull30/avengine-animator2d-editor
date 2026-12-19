@@ -387,6 +387,12 @@ test("atlas viewer shows pages, regions, alpha and names without editing", async
       () => window.fixture.view().selected === "default/body/body.torso",
     );
     await page.waitForFunction(() => window.fixture.view().captions?.startsWith("torso"));
+    // The painted caption names this alias row, not the packed first alias.
+    assert.equal(
+      (await page.evaluate(() => window.fixture.view())).caption,
+      "torso · Body",
+      "a shared cell captions the selected alias",
+    );
     await page.screenshot({ path: `${captures}/atlas-viewer-alias-cycle.png` });
     assert.notEqual(
       (await page.evaluate(() => window.fixture.view())).selected,

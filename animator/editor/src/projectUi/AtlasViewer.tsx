@@ -206,6 +206,23 @@ function unit(value: number) {
   return Number.isInteger(value) ? String(value) : value.toFixed(2);
 }
 
+/** Union of the source rectangles of some regions, or null when none has one. */
+function regionBounds(regions: readonly AtlasPageRegion[]) {
+  let left = Infinity;
+  let top = Infinity;
+  let right = -Infinity;
+  let bottom = -Infinity;
+  for (const region of regions) {
+    if (!region.source) continue;
+    left = Math.min(left, region.source.x);
+    top = Math.min(top, region.source.y);
+    right = Math.max(right, region.source.x + region.source.width);
+    bottom = Math.max(bottom, region.source.y + region.source.height);
+  }
+  if (left === Infinity) return null;
+  return { x: left, y: top, width: right - left, height: bottom - top };
+}
+
 function documentOf(document: AtlasViewerDocument | null | undefined) {
   return {
     skins: Array.isArray(document?.skins) ? document.skins : [],
@@ -304,6 +321,7 @@ export function AtlasViewer({
   const [viewport, setViewport] = useState({ width: 0, height: 0 });
   const stage = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
+  const list = useRef<HTMLUListElement>(null);
   const drag = useRef<{ id: number; x: number; y: number; vx: number; vy: number } | null>(
     null,
   );
@@ -322,6 +340,8 @@ export function AtlasViewer({
    * external pick from the stage or hierarchy. */
   const sentBone = useRef<string | null>(null),
     appliedBone = useRef<string | undefined>(undefined);
+  /** Regions the next measurable stage must reveal, kept while compacted. */
+  const pendingReveal = useRef<{ asset: string; bone: string } | null>(null);
   /** Matching rows for the focused region, strongest reason first. */
   const linked = useMemo(
     () => (selectedRegion ? linkReasons(regions, selectedRegion) : new Map()),
@@ -381,6 +401,16 @@ export function AtlasViewer({
         ? `${region.source.x},${region.source.y},${region.source.width},${region.source.height}`
         : "unknown",
     ) ?? 0) > 1;
+  /**
+   * A row's caption on the page. Aliases of one packed cell may share a name,
+   * so a shared rectangle names its slot too: the painted label then matches
+   * the row the list and the details show instead of the alias the document
+   * lists first.
+   */
+  const rowCaption = (region: AtlasPageRegion) => {
+    const name = region.name || region.attachment;
+    return isShared(region) ? `${name} · ${region.slotName}` : name;
+  };
 
   /** Fit the page inside the stage, centred, with a small margin. */
   const fit = useCallback(
@@ -403,6 +433,50 @@ export function AtlasViewer({
       });
     },
     [current, viewport],
+  );
+
+  /**
+   * Show one group of regions. A pick on the stage or in the hierarchy asks for
+   * that bone's art: when its union already sits inside the current view the
+   * user's pan and zoom stay exactly as they were, and only a group that left
+   * the frame is fitted. Without this the viewer kept the 1552 % zoom of a
+   * region picked earlier and the followed page looked blank.
+   */
+  const reveal = useCallback(
+    (bounds: { x: number; y: number; width: number; height: number } | null) => {
+      const { width, height } = viewport;
+      if (!bounds || !width || !height) return;
+      setView((previous) => {
+        const pad = 8;
+        const left = previous.x + bounds.x * previous.zoom;
+        const top = previous.y + bounds.y * previous.zoom;
+        const right = left + bounds.width * previous.zoom;
+        const bottom = top + bounds.height * previous.zoom;
+        if (
+          left >= pad &&
+          top >= pad &&
+          right <= width - pad &&
+          bottom <= height - pad
+        )
+          return previous;
+        const zoom = Math.min(
+          FIT_MAX_ZOOM,
+          Math.max(
+            MIN_ZOOM,
+            Math.min(
+              (width - 48) / Math.max(1, bounds.width),
+              (height - 48) / Math.max(1, bounds.height),
+            ),
+          ),
+        );
+        return {
+          zoom,
+          x: width / 2 - (bounds.x + bounds.width / 2) * zoom,
+          y: height / 2 - (bounds.y + bounds.height / 2) * zoom,
+        };
+      });
+    },
+    [viewport],
   );
 
   // Measure the stage so the canvas matches the space the layout gives it.
@@ -438,6 +512,20 @@ export function AtlasViewer({
     fit(current, viewport.width, viewport.height);
   }, [current, viewport.width, viewport.height, fit]);
 
+  // A followed bone's art may be off screen, because the view kept the zoom of
+  // the region picked before it. Reveal the followed rows once the stage has a
+  // measurable size: a compact chip measures zero, so the reveal waits for the
+  // restore instead of being dropped.
+  useEffect(() => {
+    const pending = pendingReveal.current;
+    if (!pending || pending.asset !== current?.asset) return;
+    if (!viewport.width || !viewport.height) return;
+    pendingReveal.current = null;
+    reveal(
+      regionBounds(regions.filter((region) => region.bone === pending.bone)),
+    );
+  }, [current?.asset, regions, reveal, viewport]);
+
   // Alpha texels are decoded once per page; the alpha view and the cursor
   // readout share them. The bound is checked before the decode allocates.
   useEffect(() => {
@@ -470,8 +558,25 @@ export function AtlasViewer({
     const page = pages.find((candidate) =>
       candidate.regions.some((region) => region.bone === selectedBone),
     );
-    if (page) setAsset(page.asset);
-  }, [selectedBone, pages]);
+    if (page) {
+      if (page.asset !== current?.asset) setAsset(page.asset);
+      pendingReveal.current = { asset: page.asset, bone: selectedBone };
+    }
+  }, [selectedBone, pages, current?.asset]);
+
+  // A pick on the page can select an alias row far down the list; keep the row
+  // the details and the caption name inside the list's own scroll box.
+  useEffect(() => {
+    const element = list.current;
+    if (!element || !selected) return;
+    const row = element.querySelector<HTMLElement>('[aria-selected="true"]');
+    if (!row) return;
+    const outer = element.getBoundingClientRect();
+    const inner = row.getBoundingClientRect();
+    if (inner.top < outer.top) element.scrollTop += inner.top - outer.top;
+    else if (inner.bottom > outer.bottom)
+      element.scrollTop += inner.bottom - outer.bottom;
+  }, [selected, shown]);
 
   // Publish the matching attachments to the stage. The bone alone is enough
   // for the skeleton highlight; the attachment ids outline the exact artwork
@@ -590,6 +695,16 @@ export function AtlasViewer({
     element.dataset.links = String(linked.size);
     element.dataset.followed = String(followed.size);
     element.dataset.unused = String(unused.length);
+    const followedBounds = regionBounds(followedRows);
+    element.dataset.followedInView =
+      followedBounds &&
+      view.x + followedBounds.x * view.zoom >= 0 &&
+      view.y + followedBounds.y * view.zoom >= 0 &&
+      view.x + (followedBounds.x + followedBounds.width) * view.zoom <= width &&
+      view.y + (followedBounds.y + followedBounds.height) * view.zoom <= height
+        ? "yes"
+        : "no";
+    element.dataset.caption = selectedRegion ? rowCaption(selectedRegion) : "";
 
     const size = current.size;
     if (size) {
@@ -717,7 +832,7 @@ export function AtlasViewer({
         const w = region.source.width * view.zoom;
         const h = region.source.height * view.zoom;
         if (w < (active ? 16 : 26) || h < 11) continue;
-        const label = fitCaption(context, region.name || region.attachment, w - 6);
+        const label = fitCaption(context, rowCaption(region), w - 6);
         if (!label) continue;
         const textWidth = context.measureText(label).width + 6;
         const box = { x, y, width: textWidth, height: 14 };
@@ -759,6 +874,7 @@ export function AtlasViewer({
     alpha,
     current,
     followed,
+    followedRows,
     images,
     labels,
     linked,
@@ -1099,6 +1215,7 @@ export function AtlasViewer({
                 </p>
               ) : (
                 <ul
+                  ref={list}
                   className="atlasViewerList"
                   aria-label={text.regions}
                   role="listbox"
