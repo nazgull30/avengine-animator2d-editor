@@ -286,6 +286,64 @@ test("a locked attachment is never planned for an update", () => {
   );
 });
 
+test("an assets[] declaration with no region stays unplaced and gets no attachment", () => {
+  const record = {
+    ...legacyRecord,
+    assets: [
+      { asset: "cape", path: "parts/cape.png", note: "a member this reader does not model" },
+      // A page-level echo of a region is not a second declaration.
+      { asset: "body" },
+    ],
+  };
+  const { metadata, issues } = parseAtlasMetadata(JSON.stringify(record));
+  assert.ok(metadata);
+  assert.deepEqual(issues, []);
+  const plan = importPlan(metadata, target);
+  assert.equal(plan.ready, true);
+  assert.equal(plan.unplaced, 1);
+  const cape = plan.rows.find((row) => row.asset === "cape");
+  assert.equal(cape.status, "unplaced");
+  // An unplaced row names no attachment and no rectangle, so no dummy is bound.
+  assert.equal(cape.attachment, "");
+  assert.equal(cape.cell, null);
+  assert.equal(plan.rows.filter((row) => row.asset === "body").length, 1);
+  assert.deepEqual(
+    plan.placements.map((placement) => placement.attachment),
+    ["body_slot.body", "body_slot.arm"],
+  );
+  // The whole record, unknown members and all, is what the command carries.
+  assert.deepEqual(importCommand(metadata, target, plan).atlas, record);
+});
+
+test("a locked texture refuses a region before any attachment is invented", () => {
+  const { metadata } = parseAtlasMetadata(JSON.stringify(legacyRecord));
+  assert.ok(metadata);
+  const plan = importPlan(metadata, { ...target, lockedAssets: ["arm"] });
+  assert.equal(plan.ready, false);
+  const arm = plan.rows.find((row) => row.asset === "arm");
+  assert.equal(arm.status, "invalid");
+  assert.match(arm.reason, /texture arm is locked/);
+  assert.equal(arm.attachment, "body_slot.arm");
+  // The unlocked region of the same sheet still plans, so the lock is narrow.
+  assert.deepEqual(
+    plan.placements.map((placement) => placement.attachment),
+    ["body_slot.body"],
+  );
+  // An existing attachment of a locked texture is refused as well; the lock
+  // covers unused declarations, not only the ids the import would rewrite.
+  const existing = importPlan(metadata, {
+    ...target,
+    attachments: [
+      { id: "arm_image", name: "Arm Image", kind: "image", asset: "arm" },
+    ],
+    lockedAssets: ["arm"],
+  });
+  const update = existing.rows.find((row) => row.asset === "arm");
+  assert.equal(update.status, "invalid");
+  assert.equal(update.attachment, "arm_image");
+  assert.match(update.reason, /texture arm is locked/);
+});
+
 test("invalid entries are listed, refused, and block the import", () => {
   const cases = [
     [

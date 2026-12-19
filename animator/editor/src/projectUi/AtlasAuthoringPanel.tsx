@@ -168,6 +168,10 @@ const COPY = {
     en: "{create} new and {update} updated attachments in one revision.",
     ru: "{create} новых и {update} обновлённых вложений в одной ревизии.",
   },
+  unplacedNote: {
+    en: "{count} asset declaration(s) name no region: they stay in the record and no attachment is created for them.",
+    ru: "{count} объявлений ассетов не имеют области: они остаются в записи, а вложение не создаётся.",
+  },
   tableAsset: { en: "Asset", ru: "Ассет" },
   tableCell: { en: "Cell", ru: "Ячейка" },
   tableTrim: { en: "Trim", ru: "Обрезка" },
@@ -177,6 +181,7 @@ const COPY = {
   create: { en: "create", ru: "создать" },
   update: { en: "update", ru: "обновить" },
   invalid: { en: "invalid", ru: "неверно" },
+  unplaced: { en: "unplaced", ru: "не размещено" },
   problems: { en: "Problems", ru: "Проблемы" },
   clear: { en: "Clear file", ru: "Убрать файл" },
   selected: { en: "Selected region", ru: "Выбранная область" },
@@ -189,12 +194,61 @@ const COPY = {
     en: "{count} of {total} entries would be refused.",
     ru: "{count} из {total} записей будут отклонены.",
   },
+  lockedAttachmentRefused: {
+    en: "Locked attachment {id}: the edit was refused, so nothing changed. Unlock it to change its region, size, pivot or asset.",
+    ru: "Вложение {id} заблокировано: правка отклонена, ничего не изменилось. Снимите блокировку, чтобы изменить его область, размер, пивот или ассет.",
+  },
+  lockedAssetRefused: {
+    en: "Locked texture {id}: the edit was refused, so nothing changed. Unlock the texture to change its regions.",
+    ru: "Текстура {id} заблокирована: правка отклонена, ничего не изменилось. Снимите блокировку с текстуры, чтобы изменить её области.",
+  },
 };
 
 function fill(text: string, values: Readonly<Record<string, string | number>>) {
   return text.replace(/\{(\w+)\}/g, (match, key: string) =>
     key in values ? String(values[key]) : match,
   );
+}
+
+/** A lock refusal the panel can name, or null for a diagnostic it must not hide. */
+export type LockRefusal = {
+  readonly kind: "attachment" | "asset";
+  readonly id: string;
+};
+
+const LOCK_REFUSALS = [
+  { kind: "attachment", command: "set_locked_attachments" },
+  { kind: "asset", command: "set_locked_assets" },
+] as const;
+
+/**
+ * Recognize the store's own sentence for a refused write to a locked record.
+ *
+ * A locked attachment and a locked whole texture each produce one fixed
+ * message naming the id and the command that unlocks it, so the panel can say
+ * the same thing in the interface language instead of dropping raw English
+ * Rust text into it. Every other refusal is left exactly as it arrived: a
+ * diagnostic nobody here understands is still worth reading.
+ */
+export function lockRefusal(error: string): LockRefusal | null {
+  for (const { kind, command } of LOCK_REFUSALS) {
+    const head = `${kind} "`;
+    const tail = `" is locked; unlock it with ${command} before editing`;
+    if (!error.startsWith(head) || !error.endsWith(tail)) continue;
+    const printed = error.slice(head.length, error.length - tail.length);
+    return { kind, id: printedId(printed) };
+  }
+  return null;
+}
+
+/** Rust prints the id through `{:?}`, which escapes a quote or a backslash. */
+function printedId(printed: string): string {
+  if (!printed.includes("\\")) return printed;
+  try {
+    return JSON.parse(`"${printed}"`) as string;
+  } catch {
+    return printed;
+  }
 }
 
 type Copy = { readonly [K in keyof typeof COPY]: string };
@@ -273,6 +327,8 @@ export type AtlasAuthoringPanelProps = {
   readonly newSize: Vec2;
   /** Attachment ids the document locks against authoring. */
   readonly lockedAttachments: readonly string[];
+  /** Texture asset ids the document locks as a whole. */
+  readonly lockedAssets?: readonly string[];
   /** Attachments already in one slot of the target skin, for import matching. */
   slotAttachments(slot: string): readonly ExistingAttachment[];
   onEditing(value: boolean): void;
@@ -351,6 +407,7 @@ export function AtlasAuthoringPanel(props: AtlasAuthoringPanelProps) {
         slot: target.slot,
         attachments: props.slotAttachments(target.slot),
         locked: props.lockedAttachments,
+        lockedAssets: props.lockedAssets,
       },
       parsed.issues,
     );
@@ -385,6 +442,8 @@ export function AtlasAuthoringPanel(props: AtlasAuthoringPanelProps) {
   const invalidRows = plan
     ? plan.rows.filter((row) => row.status === "invalid")
     : [];
+  /** A store refusal the panel can name; anything else keeps its raw text. */
+  const refusedLock = props.error ? lockRefusal(props.error) : null;
 
   return (
     <section className="atlasAuthoring" aria-label={text.edit}>
@@ -442,8 +501,23 @@ export function AtlasAuthoringPanel(props: AtlasAuthoringPanelProps) {
         </p>
       )}
       {props.error && (
-        <p className="atlasAuthoringError" role="alert">
-          <strong>{text.refused}</strong> {props.error}
+        <p
+          className="atlasAuthoringError"
+          role="alert"
+          data-refusal={refusedLock ? refusedLock.kind : "unknown"}
+        >
+          {refusedLock ? (
+            fill(
+              refusedLock.kind === "attachment"
+                ? text.lockedAttachmentRefused
+                : text.lockedAssetRefused,
+              { id: refusedLock.id },
+            )
+          ) : (
+            <>
+              <strong>{text.refused}</strong> {props.error}
+            </>
+          )}
         </p>
       )}
       {editing && drawing && !draft && (
@@ -871,6 +945,11 @@ export function AtlasAuthoringPanel(props: AtlasAuthoringPanelProps) {
                 {invalidRows.some((row) => /locked/.test(row.reason ?? "")) && (
                   <p className="atlasAuthoringNote" role="status">
                     {text.lockedRows}
+                  </p>
+                )}
+                {plan.unplaced > 0 && (
+                  <p className="atlasAuthoringNote" role="status">
+                    {fill(text.unplacedNote, { count: plan.unplaced })}
                   </p>
                 )}
                 <div className="atlasAuthoringButtons">

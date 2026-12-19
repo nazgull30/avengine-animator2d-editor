@@ -67,6 +67,11 @@ function packedRecord(extra = []) {
 
 test("atlas regions are drawn, adjusted, cropped, renamed and imported", async () => {
   await mkdir(captures, { recursive: true });
+  // The shared valid record is written before its first use: the assertion at
+  // the refusal step reads it, and a clean capture directory holds no leftover
+  // copy from an earlier run.
+  const validPath = join(captures, "atlas-valid.atlas.json");
+  await writeFile(validPath, JSON.stringify(packedRecord(), null, 2));
   const server = await createServer({
     server: { host: "127.0.0.1", port: 0, open: false, hmr: false },
   });
@@ -792,7 +797,6 @@ test("atlas regions are drawn, adjusted, cropped, renamed and imported", async (
     await page.screenshot({
       path: join(captures, "atlas-authoring-import-invalid.png"),
     });
-    const validPath = join(captures, "atlas-valid.atlas.json");
     await writeFile(validPath, JSON.stringify(packedRecord(), null, 2));
     await file.setInputFiles(validPath);
     await page.waitForFunction(
@@ -950,6 +954,149 @@ test("atlas regions are drawn, adjusted, cropped, renamed and imported", async (
         ["body_slot.boot_b", [8, 2, 5, 4], 0],
       ],
     );
+
+    // ---- A whole-texture lock refuses an unused placement first --------
+    await page.evaluate(() => window.fixture.mount());
+    await dialog.getByLabel("Atlas page").selectOption("body");
+    // Lock the sheet through the same document command the viewer's own
+    // control writes, then import into a slot that holds no `body` yet: a
+    // naive plan would mint a dummy attachment the store then refuses.
+    await page.evaluate(() =>
+      window.fixture.apply({ type: "set_locked_assets", assets: ["body"] }),
+    );
+    await page.evaluate(() => window.fixture.mount());
+    const lockedPath = join(captures, "atlas-locked-sheet.atlas.json");
+    await writeFile(
+      lockedPath,
+      JSON.stringify({
+        format: "avengine.texture-atlas",
+        version: 2,
+        image: "body.atlas.png",
+        size: { width: 64, height: 48 },
+        padding: 1,
+        regions: [
+          { asset: "body", path: "parts/body.png", x: 2, y: 2, width: 6, height: 6 },
+        ],
+      }),
+    );
+    await page
+      .locator(".atlasAuthoring input[type=file]")
+      .setInputFiles(lockedPath);
+    await panel.getByLabel("Target slot").selectOption("arm_slot");
+    await page.waitForFunction(
+      () =>
+        document.querySelectorAll('.atlasAuthoringTable tbody tr[data-status="invalid"]')
+          .length === 1,
+    );
+    const lockedRow = page.locator(
+      '.atlasAuthoringTable tbody tr[data-status="invalid"]',
+    );
+    assert.match(await lockedRow.innerText(), /body[\s\S]*invalid/);
+    assert.match(await lockedRow.getAttribute("title"), /texture body is locked/);
+    assert.equal(
+      await panel.getByRole("button", { name: /Import \d+ regions/ }).isDisabled(),
+      true,
+      "a locked texture blocks the atomic import before it is attempted",
+    );
+    // No dummy attachment appears in the target slot for the unused region.
+    assert.equal(
+      await page.evaluate(() =>
+        window.fixture
+          .attachments()
+          .some((entry) => entry.id === "arm_slot.body"),
+      ),
+      false,
+    );
+    await page.screenshot({
+      path: join(captures, "atlas-authoring-import-locked-sheet.png"),
+    });
+    // Unlocking the same sheet makes the same record placeable again.
+    await page.evaluate(() =>
+      window.fixture.apply({ type: "set_locked_assets", assets: [] }),
+    );
+    await page.evaluate(() => window.fixture.mount());
+    await page.waitForFunction(
+      () =>
+        [...document.querySelectorAll(".atlasAuthoringTable tbody tr")].every(
+          (row) => row.dataset.status !== "invalid",
+        ),
+    );
+    assert.equal(
+      await panel.getByRole("button", { name: "Import 1 region" }).isDisabled(),
+      false,
+    );
+    await page.screenshot({
+      path: join(captures, "atlas-authoring-import-locked-sheet-unlocked.png"),
+    });
+    await page
+      .locator(".atlasAuthoring")
+      .getByRole("button", { name: "Clear file" })
+      .click();
+
+    // ---- Explicit unplaced declarations stay declarations ---------------
+    await page.evaluate(() => window.fixture.mount());
+    await dialog.getByLabel("Atlas page").selectOption("body");
+    const unplacedPath = join(captures, "atlas-unplaced.atlas.json");
+    await writeFile(
+      unplacedPath,
+      JSON.stringify({
+        format: "avengine.texture-atlas",
+        version: 2,
+        image: "body.atlas.png",
+        size: { width: 64, height: 48 },
+        padding: 1,
+        regions: [
+          { asset: "boot_c", path: "parts/c.png", x: 2, y: 2, width: 5, height: 5 },
+        ],
+        // `scarf` is declared but packs no region, so it is explicitly
+        // unplaced; the echo of `boot_c` matches a real region.
+        assets: [
+          { asset: "scarf", path: "parts/scarf.png", note: "a member this reader does not model" },
+          { asset: "boot_c" },
+        ],
+      }),
+    );
+    await page
+      .locator(".atlasAuthoring input[type=file]")
+      .setInputFiles(unplacedPath);
+    await page.waitForFunction(
+      () =>
+        document.querySelectorAll(".atlasAuthoringTable tbody tr").length === 2,
+    );
+    const unplacedRows = page.locator(
+      '.atlasAuthoringTable tbody tr[data-status="unplaced"]',
+    );
+    assert.equal(await unplacedRows.count(), 1, "one unplaced declaration");
+    assert.match(await unplacedRows.innerText(), /scarf/);
+    // An unplaced declaration names no attachment and invents no rectangle.
+    assert.match(await unplacedRows.innerText(), /—/);
+    // The record's unknown member travels in the one command the import sends.
+    await page.screenshot({
+      path: join(captures, "atlas-authoring-import-unplaced.png"),
+    });
+    await panel.getByRole("button", { name: "Import 1 region" }).click();
+    await page.waitForFunction(() =>
+      window.fixture
+        .attachments()
+        .some((entry) => entry.id === "body_slot.boot_c"),
+    );
+    const unplaced = await page.evaluate(() => ({
+      attachments: window.fixture.attachments(),
+      commands: window.fixture.commands,
+    }));
+    // No dummy attachment appears for the declaration: nothing samples scarf.
+    assert.equal(
+      unplaced.attachments.some((entry) => entry.asset === "scarf"),
+      false,
+      "an unplaced declaration gets no attachment",
+    );
+    const unplacedCommand = unplaced.commands.findLast(
+      (command) => command.type === "import_atlas_metadata",
+    );
+    assert.equal(unplacedCommand.atlas.assets[0].note, "a member this reader does not model");
+    await page.screenshot({
+      path: join(captures, "atlas-authoring-import-unplaced-applied.png"),
+    });
 
     // ---- The controls follow the interface language ---------------------
     await page.evaluate(() => window.fixture.mount());

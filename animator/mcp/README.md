@@ -81,6 +81,8 @@ host sets these; no tool argument chooses the executable or the root.
 | `image-alpha.mjs` | Independent PNG alpha coverage for standalone conversion: header bounds, row-major decoding with `node:zlib`, explicit-region checks and the conversion cap |
 | `assets.mjs` | Standalone `animator_assets`: project-relative listing, binding, byte replacement, region checks, unbinding and alpha-extracted image-to-mesh conversion over the shared project guards |
 | `atlas.mjs` | Standalone `animator_atlas`: bounded summaries, region pages, search, one labelled PNG preview, a read-only bidirectional region-to-attachment join across skins, and version-safe region authoring (`create`, `crop`, `rename`, `adjust`, `import`) over project atlas records and their document attachments, with the shared project guards, trim and quarter-turn reconstruction, measured alpha, an in-memory state-by-state record journal that keeps `animator_undo`, `animator_redo` and a paired `animator_checkpoint` restore in step, and `lock`/`unlock` of attachment authoring locks in the same batch |
+| `atlas-segmentation.mjs` | Shared deterministic alpha segmentation of one atlas page: connected components, sparse and clipped proposals, a confidence per proposal, the area, region and pixel caps, and the merge, split, rectangle, accept and reject corrections the editor and an evaluation reuse |
+| `atlas-region-eval.mjs` | Evaluation-only comparison of blind segmentation with authored rectangles: per-part ink ownership, padding and two quarter-turn anchorings, matched, split, merge, miss and undeclared classification with ambiguity codes, pixel coverage kept apart from exact rectangle matches, page-qualified identity across a page list with repeated coordinates, explicit bound corrections, a confidence aggregate and a minimum-area recovery ladder; it imports nothing outside the two atlas modules, so it never runs in the editor, the server or a build |
 | `psd.mjs` | Standalone `animator_psd`: a bounded Node decoder for 8-bit RGB PSD with explicit PSB, 16-bit and CMYK refusals, the slot, attachment and texture document shape preview or one revisioned replacement applies, and atomic layer PNG writes under the shared project guards; `tests/standalone-psd.mjs` checks it over real stdio. |
 | `frame-selection.mjs` | Representative frame selection for `animator_storyboard`: category mapping over summary peaks, motion-report findings and contact windows, an even-context reservation and a bounded cell budget |
 | `tools.json` | The single copy of the twenty-three `tools/list` definitions |
@@ -3641,8 +3643,9 @@ A packed atlas is a sheet plus one `avengine.texture-atlas` JSON record. The
 editor downloads that pair from the Project menu; standalone `animator_atlas`
 reads the same record from project files, under the same
 `AVENGINE_ANIMATOR_MCP_PROJECT_ROOT` guard and the same relative-path rules as
-`animator_project` and `animator_assets`. `pages`, `regions` and `preview` are
-read-only: no document is opened, no revision moves, and no rig snapshot is
+`animator_project` and `animator_assets`. `pages`, `regions`, `suggest` and
+`preview` are read-only: no document is opened, no revision moves, and no rig
+snapshot is returned.
 returned. `links` reads the already-open document with one read-only
 `animator_inspect` snapshot and never writes a revision either. `apply` authors
 one record and, when `placements` name attachments, writes them through the
@@ -3669,7 +3672,43 @@ same rectangle; only the asset id tells them apart.
    one of the named records. Default `limit` is 16, the maximum 64, and
    `cursor`/`next_cursor` walk the filtered list, so a 512-region sheet is
    never returned at once.
-3. `{"operation":"preview", paths, regions?, ...}` copies up to 12 selected
+3. `{"operation":"suggest", path or paths, page?, cursor?, limit?,
+   corrections?, alpha_cutoff?, solid_alpha?, connectivity?, min_area?,
+   sparse_coverage?, max_regions?, asset_prefix?, include_dropped?}` proposes
+   regions for exactly one record from that sheet's own pixels. The geometry is
+   the shared deterministic alpha segmentation the editor and the evaluation
+   read, so a proposal is a connected component: `id` (`rg` and eight hex
+   characters of a content hash of the rectangle, the pixel count, the part list
+   and a pixel signature), `rect` in page pixels, `pixels`, `coverage`,
+   `confidence` and, when present, `ambiguities` as codes only (`touching`,
+   `adjacent`, `diagonal_contact`, `fragmented`, `faint`, `clipped`, `hairline`),
+   plus `manual: true` once a correction touched it. A repeated run over the same
+   pixels returns the same ids in the same reading order, so an id stays
+   addressable between two calls.
+   `corrections` is an ordered list of at most 32 explicit steps applied before
+   paging: `merge` (`ids` or `parts`, two or more), `split` (`ids`/`parts` plus
+   `axis` `x` or `y` with `at`, or a `rect`), `rect` (one proposal plus explicit
+   `rect` bounds inside the sheet; the proposal keeps only the ink inside and
+   reports that rectangle, so an authored, padded or rotated box replaces a
+   fitted one), `accept` (keeps a component `min_area` would drop) and `reject`
+   (drops one, recorded in `dropped` as `manual_reject`). `ids` names a proposal
+   in the state at that point and `parts` names any component it was built
+   from, so a group stays addressable after its geometry changed. An id that
+   names nothing is `unknown_region`, a split side with no pixel becomes a
+   `split_empty` drop and a rectangle with no ink a `rect_empty` drop. The
+   reply carries `sheet`, the resolved `settings`, `stats` (`pixels`,
+   `foreground`, `partial`, `background`, `components`, `kept`, `dropped`,
+   `corrections`), `rows`, `total`, `returned`, `cursor`, `next_cursor`,
+   `truncated`, a compact `dropped` summary (`count`, `reasons`, `truncated`,
+   plus the bounded `rows` only with `include_dropped: true`), the `limits`
+   block and its own serialized `bytes`. `limit` defaults to 8 and caps at 24,
+   and a page also stops at 8 KiB of serialized rows. When `asset_prefix` is
+   given, each row also carries `asset` — the prefix plus the proposal's
+   content hash — and the `change` object `apply` already validates, so
+   accepting a suggestion is one copy; without a prefix no region name is
+   invented. A suggestion never reads a document, binds a bone, infers a pose or
+   writes a record, a lock or a revision.
+4. `{"operation":"preview", paths, regions?, ...}` copies up to 12 selected
    regions — named by id, or the same filter paged from `cursor` — into one
    labelled RGBA PNG returned as the second content item. `cell_width` and
    `cell_height` are 32..256 pixels and `columns` is 1..4. Each cell carries the
@@ -3678,7 +3717,18 @@ same rectangle; only the asset id tells them apart.
    `r<quarter turns>` and `t<trim w>x<h>` markers. The text envelope repeats
    those labels with each cell's chip rectangle, art size, alpha block and the
    sheet's `width`, `height`, `bytes` and `sha256`; it never carries pixels.
-4. `{"operation":"links", paths, page?, query?, asset?, regions?, slot?,
+   `save_path` writes that same PNG to one project-relative path instead and
+   the reply carries `sheet.saved` (`path`, `bytes`, `sha256`) with no image
+   item at all, so a reviewer opens the file and no image bytes enter a model
+   conversation; a target that already exists is `save_target_exists` instead
+   of being replaced, and a missing parent directory is `file_not_found`. A
+   target that is project art is refused before any byte is written: a page's
+   own sheet, or a texture the open document declares, answers
+   `save_target_source_image` with the records or asset ids that name it, and a
+   path shared with a locked texture answers `save_target_locked` with the
+   `aliases` that hold the lock, so a review copy never replaces a source
+   image or the bytes behind a lock.
+5. `{"operation":"links", paths, page?, query?, asset?, regions?, slot?,
    bone?, attachment?, unused?, cursor?, limit?}` joins the records with the
    open document's skins in both directions. A row carries a compact `region`
    side (`id`, `page`, `asset`, `x`, `y`, `width`, `height` and the
@@ -3709,7 +3759,7 @@ same rectangle; only the asset id tells them apart.
    `not_found`, and `links` without an open document is `not_loaded`.
 
 
-5. `{"operation":"apply", path, base_revision, preview?, changes, sheet?,
+6. `{"operation":"apply", path, base_revision, preview?, changes, sheet?,
    sheet_path?, skin?, placements?, lock?, unlock?}` edits one record in place
    and, when placements are named, the attachments that sample its sheet.
    `changes` is an ordered 1..32 list of `create` (`asset`, `x`, `y`,
@@ -3730,9 +3780,11 @@ same rectangle; only the asset id tells them apart.
 The advertised `limit` property keeps one schema range, 1..64, so a client that
 validates its own arguments against `tools/list` still reaches every operation.
 The schema description and each reply's `limits` block state the operation's
-own default and cap (`default_link_limit` 12, `max_link_limit` 32 and
-`max_link_page_bytes` 16 KiB for `links`), and `links` refuses 33 with
-`invalid_argument` instead of silently clamping it.
+own default and cap: `default_link_limit` 12, `max_link_limit` 32 and
+`max_link_page_bytes` 16 KiB for `links`, and `default_suggest_limit` 8,
+`max_suggest_limit` 24, `max_suggest_page_bytes` 8 KiB and
+`max_suggest_corrections` 32 for `suggest`. Both refuse a value above their cap
+with `invalid_argument` instead of silently clamping it.
 
 Trim and rotation are reconstructed from the record alone: `rotated` quarter
 turns are undone counter-clockwise, then `trim` is cropped from the
@@ -3752,6 +3804,7 @@ printf '%s\n%s\n%s\n' \
   '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"animator_atlas","arguments":{"operation":"regions","path":"atlas/hero.json","query":"arm","limit":5}}}' \
   '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"animator_atlas","arguments":{"operation":"preview","path":"atlas/hero.json","regions":["atlas/hero.json#arm.L"],"cell_width":128,"cell_height":128}}}' \
   '{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"animator_atlas","arguments":{"operation":"apply","path":"atlas/hero.json","base_revision":0,"preview":true,"sheet":"hero","skin":"default","sheet_path":"atlas/hero.png","changes":[{"kind":"crop","asset":"leg.R","rect":{"x":2,"y":2,"width":6,"height":6}}],"placements":[{"attachment":"body_image","slot":"body","asset":"leg.R"}]}}}' \
+  '{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"animator_atlas","arguments":{"operation":"suggest","path":"atlas/hero.json","limit":8,"asset_prefix":"hero_"}}}' \
   | node animator/mcp/server.mjs
 ```
 
@@ -3822,3 +3875,71 @@ while a WebP header is still measured for `pages`. The
 [character assembly audit](../../docs/character-assembly-atlas-audit.md)
 records why a bounded page exists: the same Spineboy rig costs 1 259 214 B as
 one snapshot and 2 287 B as a five-region atlas page.
+
+### Blind suggestions against authored rectangles
+
+`atlas-segmentation.mjs` proposes regions from pixels alone. The `suggest`
+operation of `animator_atlas` serves that pass through the standalone server,
+so a caller pages proposals, corrects them and copies the `create` change it
+emits straight into `apply`; the same module is what the editor and this
+evaluation share. `atlas-region-eval.mjs` is the other side: a check or a
+receipt feeds it the same decoded plane `segmentAlpha` saw, plus an authored
+rectangle list, and reads numbers. It never ships, because no shipped module
+imports it and `MCP_FILES` leaves it out, and nothing it does writes a project.
+On the shipped Spineboy page the blind pass finds
+59 proposals against 40 distinct authored rectangles (78 attachments, so the
+evaluation de-duplicates them): 38 matched, 2 split, 0 missed, 0 merged, with
+a declared-ink coverage of 0.9995 and a proposal confidence from 0.05 to 0.99
+(mean 0.681, 18 proposals below 0.5). Both splits belong to the least
+confident proposals, which is the signal a caller acts on: the 68x38 and
+125x125 authored parts each break into four proposals rather than one.
+At `minArea` 16 the pass drops 42 components totalling 100 px, but the
+baseline lists only 32; the recovery helper enumerates every one, classifies
+all 42 as antialiasing fragments inside an authored part and none as
+undeclared ink, and measures the halving ladder down to one pixel, where
+nothing is dropped and coverage reaches 1.
+
+Pixel coverage is not a rectangle match. `coverage` counts ink pixels a kept
+proposal holds, `rectangleMatches` counts authored boxes whose best proposal
+is the authored box exactly and `inkBoxMatches` counts those whose best
+proposal is the tight ink box; a sheet can reach full coverage with no
+rectangle match at all, and a matched part whose proposal has other bounds
+carries `pixel_coverage_only`. Rotation is reported, never inferred: a
+non-square box scores two quarter-turn anchorings (`top-left`, which keeps the
+authored corner, and `centered`, which keeps the authored centre), a winning
+transposed candidate carries `rotation_not_inferable` because alpha does not
+say which way the sprite was turned, and fits inside `rotationMargin` carry
+`rotation_ambiguous`. Clipped, padded, outside-the-page and low-confidence
+splits carry their own codes. Authored bounds are replaced only by an explicit
+`corrections` entry (`rect`, `add` or `replace`) that keeps the declared box
+beside the corrected one and fails with `unknown_authored` when its target
+matches nothing; thresholds are never touched by a correction.
+
+Two more bundled sheets pin packing the shipped page does not show. `shelf`
+packs three rows of unequal heights with an edge-sharing pair, one box the
+page clips and one padded box: 8 matched, 0 splits, 1 merge, 1 drop of 4 px
+inside a declared part, coverage 0.9878 with 3 exact rectangle matches.
+`grid` packs six identical squares on a wide uniform gutter with one
+undeclared block: 6 matched, 6 exact matches, coverage 1, no drops and one
+false positive. `pages` paints two pages with the same authored coordinates,
+so the same rectangle reports a merge and a false positive on one page and a
+clean match on the other; every identity is page-qualified (`left:a1`,
+`right:a1`, `left:rg…`), the report repeats each shared coordinate with its
+per-page status, and each page keeps its own filtered-fragment recovery.
+
+The diagnostic receipt writes sheets to disk and prints numbers only; no
+image is read back into a model:
+
+```sh
+node animator/mcp/tests/atlas-region-sheets.mjs runs/atlas-suggestions
+```
+
+It writes `spineboy-authored.png`, `spineboy-suggested.png`,
+`spineboy-coverage.png`, one sheet per deterministic fixture
+(`fixture-touching.png`, `fixture-fragmented.png`, `fixture-oriented.png`,
+`fixture-shelf.png`, `fixture-grid.png`), `fixture-pages-left.png` and
+`fixture-pages-right.png`, and `summary.json` plus `summary.md` beside them.
+The fixture, page and correction numbers are asserted by
+`atlas-region-eval.test.mjs`; the sheets already under
+`runs/atlas-suggestions` stay byte-identical, since the new fixtures write new
+file names.

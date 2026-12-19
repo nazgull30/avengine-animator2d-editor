@@ -91,6 +91,58 @@ test("plan carries a project licence beside the document, byte for byte", async 
     bytesOf(V2_DOCUMENT).length);
 });
 
+test("extra files, such as an atlas record, travel unchanged before the document", async () => {
+  const source = await io.openProjectDirectory(openedProject());
+  const record = bytesOf(
+    JSON.stringify({
+      format: "avengine.texture-atlas",
+      version: 2,
+      image: "hero.atlas.png",
+      size: { width: 64, height: 48 },
+      padding: 1,
+      regions: [],
+      generator: { name: "atlas-audit", version: 3 },
+    }),
+  );
+  const plan = await io.planProjectWrite(source, {
+    documentText: V2_DOCUMENT,
+    textures: { head: "parts/head.webp", body: "parts/body.png" },
+    extraFiles: [{ path: "hero.atlas.json", bytes: record }],
+  });
+  // The record sits with the payload it describes and the document stays last.
+  assert.deepEqual(plan.writes.map((write) => write.path), [
+    "parts/body.png",
+    "parts/head.webp",
+    "hero.atlas.json",
+    "animator.ron",
+  ]);
+  // Unknown members are copied byte for byte; nothing is re-encoded.
+  assert.deepEqual(
+    plan.writes.find((write) => write.path === "hero.atlas.json").bytes,
+    record,
+  );
+});
+
+test("an extra file cannot escape the project or replace the document", async () => {
+  const source = await io.openProjectDirectory(openedProject());
+  const text = V2_DOCUMENT;
+  await rejectWith(
+    io.planProjectWrite(source, {
+      documentText: text,
+      extraFiles: [{ path: "../escape.atlas.json", bytes: bytesOf("{}") }],
+    }),
+    "path_invalid",
+    /relative|segment|\.\./i,
+  );
+  // A path claimed twice is one write, never a silent overwrite of the rig.
+  const plan = await io.planProjectWrite(source, {
+    documentText: text,
+    extraFiles: [{ path: "animator.ron", bytes: bytesOf("{}") }],
+  });
+  assert.equal(plan.writes.filter((write) => write.path === "animator.ron").length, 1);
+  assert.equal(textOf(plan.writes[plan.writes.length - 1].bytes), text);
+});
+
 test("a project without a licence writes none", async () => {
   const source = await io.openProjectDirectory(openedProject());
   const plan = await io.planProjectWrite(source, {

@@ -2,8 +2,9 @@
 // node tests/project-ui.mjs <outDir> <evidence> [orbit-folder-with-sibling-zip]
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
+import { spawnSync } from "node:child_process";
 import { readFile, mkdir, writeFile } from "node:fs/promises";
-import { resolve } from "node:path";
+import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { preview } from "vite";
 import { unzipSync } from "fflate";
@@ -11,6 +12,29 @@ import { unzipSync } from "fflate";
 const { chromium } = createRequire(import.meta.url)("playwright");
 const [outDir, evidence, example = "../../examples/orbit"] = process.argv.slice(2);
 const project = resolve(evidence, "textured");
+// A packed record the folder carries beside its document: one packed region
+// and one declaration that names no cell. The unknown member proves the
+// sidecar is copied, not re-serialised.
+const RECORD = {
+  format: "avengine.texture-atlas",
+  version: 2,
+  image: "parts/left.png",
+  size: { width: 16, height: 16 },
+  padding: 1,
+  regions: [
+    { asset: "left", path: "parts/left.png", x: 0, y: 0, width: 8, height: 8 },
+  ],
+  assets: [
+    {
+      asset: "scarf",
+      path: "parts/scarf.png",
+      note: "a member this reader does not model",
+    },
+    { asset: "left" },
+  ],
+};
+const RECORD_BYTES = Buffer.from(JSON.stringify(RECORD));
+const RECORD_PATH = "hero.atlas.json";
 // The committed terms of the licensed example the picker offers.
 const tankLicencePath = fileURLToPath(
   new URL("../../../examples/tank/license.txt", import.meta.url),
@@ -107,7 +131,14 @@ try {
   await mkdir(resolve(project, "parts"), { recursive: true });
   let document = textured;
   for (const [asset, color] of [["left", "#48a2dc"], ["right", "#ef8654"]]) {
-    document = document.replace('kind: "rect",', `kind: "image", asset: "${asset}", region: None,`);
+    // `left` declares the 8×8 cell the saved record packs for it, so the
+    // record's placed echo has a rectangle the viewer can reveal; `right`
+    // keeps covering the whole page.
+    const region = asset === "left" ? "Some((0, 0, 8, 8))" : "None";
+    document = document.replace(
+      'kind: "rect",',
+      `kind: "image", asset: "${asset}", region: ${region},`,
+    );
     const png = await page.evaluate((color) => {
       const canvas = document.createElement("canvas");
       canvas.width = canvas.height = 16;
@@ -119,9 +150,51 @@ try {
     await writeFile(resolve(project, `parts/${asset}.png`), Buffer.from(png, "base64"));
   }
   await writeFile(resolve(project, "animator.ron"), document);
+  await writeFile(resolve(project, RECORD_PATH), RECORD_BYTES);
   await input("Open Project folder", project);
   await expectArt();
   await capture("folder");
+  // ---- A reopened folder surfaces saved declarations, read-only --------
+  const savedViewer = async () => {
+    await menu("Inspect texture atlas…");
+    await page.locator(".atlasViewerSaved").waitFor();
+  };
+  await savedViewer();
+  const savedRecord = page.locator(".atlasViewerSavedRecord");
+  assert.equal(await savedRecord.getAttribute("data-saved-record"), RECORD_PATH);
+  assert.equal(await savedRecord.getAttribute("data-saved-page"), "left");
+  const savedRows = savedRecord.locator("li button");
+  assert.deepEqual(
+    await savedRows.evaluateAll((rows) =>
+      rows.map((row) => [row.dataset.savedAsset, row.dataset.savedStatus]),
+    ),
+    [["scarf", "unplaced"], ["left", "placed"]],
+  );
+  // Selecting the declaration reveals its page and no rectangle, because an
+  // unplaced declaration has none; the document stays exactly as opened.
+  await savedRows.first().click();
+  await page.waitForFunction(
+    () => document.querySelector(".atlasViewer select")?.value === "left",
+  );
+  assert.equal(
+    await page.locator(".atlasViewerDetails").count(),
+    0,
+    "an unplaced declaration has no region to select",
+  );
+  await clean();
+  await page.screenshot({
+    path: resolve(evidence, "saved-record-unplaced.png"),
+  });
+  // The placed echo does reveal the rectangle the record packs for it.
+  await savedRows.nth(1).click();
+  await page.locator(".atlasViewerDetails").waitFor();
+  assert.match(await page.locator(".atlasViewerDetails").innerText(), /left/);
+  await clean();
+  await page
+    .locator(".atlasViewer")
+    .getByRole("button", { name: "Close atlas viewer", exact: true })
+    .click();
+  await page.locator(".atlasViewer").waitFor({ state: "detached" });
   // Substitute only the OS picker: Chromium supplies real origin-private handles,
   // file streams and directory traversal in this isolated browser context.
   await page.evaluate(async () => {
@@ -131,6 +204,14 @@ try {
   });
   await menu("Save Project");
   await ready();
+  // The folder write carries the sidecar byte for byte, beside the document.
+  const folderRecord = await page.evaluate(async (name) => {
+    const root = await navigator.storage.getDirectory();
+    const dir = await root.getDirectoryHandle("my-project");
+    const file = await (await dir.getFileHandle(name)).getFile();
+    return Array.from(new Uint8Array(await file.arrayBuffer()));
+  }, RECORD_PATH);
+  assert.deepEqual(Buffer.from(folderRecord), RECORD_BYTES);
   await menu("Open Project folder");
   await expectArt();
   const archive = async (name) => {
@@ -144,9 +225,14 @@ try {
   };
   const original = await archive("original");
   const paths = Object.keys(original.entries).filter(
-    (path) => path !== "animator.ron",
+    (path) => path !== "animator.ron" && path.endsWith(".png"),
   );
   assert.deepEqual(paths.sort(), ["parts/left.png", "parts/right.png"]);
+  assert.deepEqual(
+    Buffer.from(original.entries[RECORD_PATH]),
+    RECORD_BYTES,
+    "the saved sidecar keeps its bytes",
+  );
   assert.notDeepEqual(original.entries[paths[0]], original.entries[paths[1]]);
   for (const path of paths)
     assert.deepEqual(
@@ -184,8 +270,91 @@ try {
   assert.deepEqual(edited.entries[path], original.entries[other]);
   await input("Open Package", original.path);
   await expectArt();
+  // A package reopen surfaces the same declarations again, still read-only.
+  await savedViewer();
+  assert.equal(
+    await page
+      .locator(".atlasViewerSavedRecord")
+      .getAttribute("data-saved-record"),
+    RECORD_PATH,
+  );
+  assert.equal(
+    await page
+      .locator('.atlasViewerSavedList button[data-saved-asset="scarf"]')
+      .getAttribute("data-saved-status"),
+    "unplaced",
+  );
+  await clean();
+  await page
+    .locator(".atlasViewer")
+    .getByRole("button", { name: "Close atlas viewer", exact: true })
+    .click();
+  await page.locator(".atlasViewer").waitFor({ state: "detached" });
   await capture("package");
   const roundtrip = await archive("reopened");
+  assert.deepEqual(roundtrip.entries, original.entries);
+  assert.deepEqual(
+    Buffer.from(roundtrip.entries[RECORD_PATH]),
+    RECORD_BYTES,
+    "a reopened package keeps the same sidecar bytes",
+  );
+  // Independent proof: the standalone stdio server reads the same record from
+  // the ZIP the editor wrote, without a browser.
+  const stdioRoot = resolve(evidence, "atlas-stdio");
+  for (const [entry, bytes] of Object.entries(roundtrip.entries)) {
+    const target = resolve(stdioRoot, entry);
+    await mkdir(dirname(target), { recursive: true });
+    await writeFile(target, Buffer.from(bytes));
+  }
+  const stdioEnv = {
+    ...process.env,
+    AVENGINE_ANIMATOR_MCP_PROJECT_ROOT: stdioRoot,
+  };
+  delete stdioEnv.AVENGINE_ANIMATOR_MCP_BRIDGE;
+  const stdio = spawnSync(
+    process.execPath,
+    [fileURLToPath(new URL("../../mcp/server.mjs", import.meta.url))],
+    {
+      input:
+        [
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: 0,
+            method: "initialize",
+            params: {
+              protocolVersion: "2025-06-18",
+              capabilities: {},
+              clientInfo: { name: "project-ui", version: "1" },
+            },
+          }),
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: 1,
+            method: "tools/call",
+            params: {
+              name: "animator_atlas",
+              arguments: { operation: "pages", path: RECORD_PATH },
+            },
+          }),
+        ].join("\n") + "\n",
+      encoding: "utf8",
+      env: stdioEnv,
+      timeout: 180_000,
+      maxBuffer: 64 * 1024 * 1024,
+    },
+  );
+  assert.equal(stdio.status, 0, stdio.stderr);
+  const pagesReply = stdio.stdout
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line))
+    .find((message) => message.id === 1);
+  assert.ok(pagesReply, "the stdio server answers the atlas call");
+  const pages = JSON.parse(pagesReply.result.content[0].text);
+  assert.equal(pages.operation, "pages");
+  assert.equal(pages.pages[0].page, RECORD_PATH);
+  assert.equal(pages.pages[0].assets, 2);
+  assert.equal(pages.pages[0].regions, 1);
   assert.deepEqual(roundtrip.entries, original.entries);
   await page.evaluate(() => {
     window.showDirectoryPicker = async () => {

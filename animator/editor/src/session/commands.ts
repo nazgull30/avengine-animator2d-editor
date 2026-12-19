@@ -189,7 +189,8 @@ export type LockCommand =
   | { type: "set_locked_keys"; keys: LockedKey[] }
   | { type: "set_locked_time_ranges"; ranges: LockedTimeRange[] }
   | { type: "set_locked_color_keys"; keys: LockedColorKey[] }
-  | { type: "set_locked_attachments"; attachments: AttachmentId[] };
+  | { type: "set_locked_attachments"; attachments: AttachmentId[] }
+  | { type: "set_locked_assets"; assets: AssetId[] };
 
 
 /**

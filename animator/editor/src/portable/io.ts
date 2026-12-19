@@ -440,6 +440,13 @@ export type ProjectSaveInput = {
    * source project's own `license.txt`, if it has one.
    */
   readonly license?: Uint8Array | null;
+  /**
+   * Extra project files a save must carry unchanged beside the document, such
+   * as an opened `*.atlas.json` record. Third-party and machine-authored
+   * bytes are copied verbatim, so members this editor does not model survive
+   * a directory save and a ZIP export alike.
+   */
+  readonly extraFiles?: readonly ProjectWriteFile[];
 };
 
 export type ProjectWriteFile = {
@@ -594,6 +601,22 @@ export async function planProjectWrite(
     totalBytes += licence.length;
     checkLimit(totalBytes, limits.maxTotalBytes, "project size", LICENSE_PATH);
     writes.push({ path: LICENSE_PATH, bytes: licence });
+  }
+  // Files the caller already holds, such as an opened atlas record, travel
+  // unchanged beside the document. Their bytes are never re-encoded, so
+  // members this editor does not model round-trip exactly.
+  for (const extra of input.extraFiles ?? []) {
+    if (index.has(extra.path)) continue;
+    validateRelativePath(extra.path, {
+      limits,
+      what: "project file",
+    });
+    claimPath(index, extra.path);
+    const bytes = new Uint8Array(extra.bytes);
+    checkLimit(bytes.length, limits.maxDocumentBytes, `"${extra.path}"`, extra.path);
+    totalBytes += bytes.length;
+    checkLimit(totalBytes, limits.maxTotalBytes, "project size", extra.path);
+    writes.push({ path: extra.path, bytes });
   }
   totalBytes += documentBytes.length;
   checkLimit(totalBytes, limits.maxTotalBytes, "project size", DOCUMENT_PATH);

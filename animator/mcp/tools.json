@@ -6674,16 +6674,17 @@
   },
   {
     "name": "animator_atlas",
-    "description": "Atlas pages, links and authoring for the standalone project server: summarises named avengine.texture-atlas records, returns one bounded page of compact region rows with page coordinates, original dimensions, trim, quarter turns and measured alpha coverage, copies selected regions into one bounded labelled PNG whose cells carry the asset name, page coordinates and source dimensions with alpha preserved, joins those regions with the open document's skins in both directions, or applies an ordered list of create, crop, rename, adjust and import changes to one record and to the attachments that sample its sheet. A preview runs the identical record edits and the identical document batch without writing either side; a commit proves the document batch at base_revision, re-reads the record bytes it planned against, writes the record atomically and then commits one revision that one undo step reverts, restoring the record when the store refuses. animator_undo and animator_redo move the record back in step with the placements they restore: the journal mirrors the document history one state at a time, a record-only edit keeps its bytes on the current state, and a paired animator_checkpoint restore is planned like a new edit. A step whose destination the journal cannot pair is refused with atlas_unreconciled before the document moves, and a record written outside the session is refused with atlas_changed instead of reverted. lock and unlock bind attachment authoring locks in the same batch, and an empty changes list is accepted beside them or beside placements, so a record applies as read without a no-op adjustment per region. Paths stay inside the configured project root with no browser and no rig snapshot in the reply, and the links join never writes a revision.",
+    "description": "Atlas pages, links and authoring for the standalone project server: summarises named avengine.texture-atlas records, returns one bounded page of compact region rows with page coordinates, original dimensions, trim, quarter turns and measured alpha coverage, copies selected regions into one bounded labelled PNG whose cells carry the asset name, page coordinates and source dimensions with alpha preserved, or saves that same PNG to a project path and answers with text only, proposes regions for one page from its own pixels through the shared deterministic alpha segmentation behind explicit merge, split, bounds, accept and reject corrections, joins those regions with the open document's skins in both directions, or applies an ordered list of create, crop, rename, adjust and import changes to one record and to the attachments that sample its sheet. A preview runs the identical record edits and the identical document batch without writing either side; a commit proves the document batch at base_revision, re-reads the record bytes it planned against, writes the record atomically and then commits one revision that one undo step reverts, restoring the record when the store refuses. animator_undo and animator_redo move the record back in step with the placements they restore: the journal mirrors the document history one state at a time, a record-only edit keeps its bytes on the current state, and a paired animator_checkpoint restore is planned like a new edit. A step whose destination the journal cannot pair is refused with atlas_unreconciled before the document moves, and a record written outside the session is refused with atlas_changed instead of reverted. lock and unlock bind attachment authoring locks in the same batch, and an empty changes list is accepted beside them or beside placements, so a record applies as read without a no-op adjustment per region. Path is resolved to the record that declares it and every sheet is read relative to that record, so paths stay inside the configured project root with no browser and no rig snapshot in the reply; the links join and every suggestion never write a revision, and a suggestion never infers a pose, binds a bone or names a region unless a caller supplied an asset_prefix.",
     "inputSchema": {
       "type": "object",
-      "description": "Name one or more project-relative atlas metadata JSON files with path or paths. operation: \"pages\" summarises them; \"regions\" returns a bounded, filtered page of region rows; \"preview\" returns one labelled PNG for up to 12 regions named by id, or the same filter paged from cursor; \"links\" joins the regions with the open document's skins, from regions to the skin, slot, bone and attachment that draw them or from slot, bone or attachment to the regions they draw; an attachment that declares a region rectangle draws only the packed region at exactly that rectangle, while one without a rectangle covers the whole page.; \"apply\" writes one record and its document attachments at base_revision. Region ids are \"<page path>#<asset>\", one attachment identity is \"<skin>/<slot>#<attachment>\", and every sheet path is read relative to the record that names it, and placements name the attachments that sample the sheet so a region is created or re-pointed in one revision. limit is per operation: regions defaults to 16 and caps at 64, links defaults to 12 and caps at 32 because a page also stops at 16 KiB of rows, and preview defaults to 4 and caps at 12.",
+      "description": "Name one or more project-relative atlas metadata JSON files with path or paths. operation: \"pages\" summarises them; \"regions\" returns a bounded, filtered page of region rows; \"suggest\" proposes regions for exactly one record from its own sheet pixels, applies the explicit corrections in order and returns one compact page that also stops at 8 KiB of rows; \"preview\" returns one labelled PNG for up to 12 regions named by id, or the same filter paged from cursor, and writes that sheet to save_path instead when the caller wants a file, refusing a target that is project art (save_target_source_image) or a locked texture alias (save_target_locked); \"links\" joins the regions with the open document's skins, from regions to the skin, slot, bone and attachment that draw them or from slot, bone or attachment to the regions they draw; an attachment that declares a region rectangle draws only the packed region at exactly that rectangle, while one without a rectangle covers the whole page.; \"apply\" writes one record and its document attachments at base_revision. Region ids are \"<page path>#<asset>\", one attachment identity is \"<skin>/<slot>#<attachment>\", and every sheet path is read relative to the record that names it, and placements name the attachments that sample the sheet so a region is created or re-pointed in one revision. limit is per operation: regions defaults to 16 and caps at 64, suggest defaults to 8 and caps at 24, links defaults to 12 and caps at 32 because a page also stops at 16 KiB of rows, and preview defaults to 4 and caps at 12.",
       "additionalProperties": false,
       "properties": {
         "operation": {
           "enum": [
             "pages",
             "regions",
+            "suggest",
             "preview",
             "links",
             "apply"
@@ -6734,6 +6735,64 @@
           "maximum": 64
         },
         "include_alpha": {
+          "type": "boolean"
+        },
+        "save_path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024,
+          "description": "A project-relative path the preview sheet is saved to instead of being returned as image content. The reply then carries the path, size and digest as text, so a reviewer opens the file and no image bytes enter a model context. An existing file is refused rather than replaced."
+        },
+        "corrections": {
+          "type": "array",
+          "maxItems": 32,
+          "description": "Ordered, explicit corrections applied to the shared alpha segmentation of one page before it is paged: merge joins proposals, split cuts one along an axis or a rectangle, rect replaces a fitted box with explicit bounds, accept keeps a component below min_area, reject drops one with a stated reason. Each entry carries kind plus ids, parts, axis, at or rect, and an id that names nothing is refused with unknown_region.",
+          "items": {
+            "type": "object",
+            "required": [
+              "kind"
+            ],
+            "additionalProperties": true
+          }
+        },
+        "alpha_cutoff": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "solid_alpha": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "connectivity": {
+          "type": "integer",
+          "enum": [
+            4,
+            8
+          ]
+        },
+        "min_area": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 16777216
+        },
+        "sparse_coverage": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "max_regions": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2048
+        },
+        "asset_prefix": {
+          "type": "string",
+          "pattern": "^[A-Za-z_][A-Za-z0-9_.:-]{0,119}$",
+          "description": "Prefix for the asset id each suggestion would take. When given, every proposal row also carries the create change operation apply already validates, built from the prefix plus the proposal's eight-character content hash, so accepting a suggestion is one copy. Without it no region name is invented."
+        },
+        "include_dropped": {
           "type": "boolean"
         },
         "include_sha256": {
