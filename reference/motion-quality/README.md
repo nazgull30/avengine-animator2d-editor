@@ -104,6 +104,16 @@ A finding is `{ kind, severity, node, interval, value }`; the artistic variant
 adds `rationale`. Interval bounds are inclusive, values are rounded to three
 decimals and compared with a `0.01` bound.
 
+## Aggregated report reuse
+
+The Rust test `animator/crates/runtime/tests/motion_report.rs` loads the same
+`flawed` document and feeds its `diagnose_motion` output into
+`aggregate_motion_report`. It reuses these clips to pin the aggregated check
+categories, affected frames, units, severity, timing uncertainty and
+intentional-exception behavior, so the benchmark and the product aggregation
+cannot drift apart while the fixtures stay the single source of the measured
+defects. No fixture, example or snapshot is edited by that check.
+
 ## Adding a fixture
 
 1. Add a clip (or a document) with hand-authored keys and no external assets.
