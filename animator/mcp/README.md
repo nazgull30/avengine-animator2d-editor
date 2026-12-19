@@ -81,8 +81,9 @@ host sets these; no tool argument chooses the executable or the root.
 | `image-alpha.mjs` | Independent PNG alpha coverage for standalone conversion: header bounds, row-major decoding with `node:zlib`, explicit-region checks and the conversion cap |
 | `assets.mjs` | Standalone `animator_assets`: project-relative listing, binding, byte replacement, region checks, unbinding and alpha-extracted image-to-mesh conversion over the shared project guards |
 | `atlas.mjs` | Standalone `animator_atlas`: bounded summaries, region pages, search, one labelled PNG preview, a read-only bidirectional region-to-attachment join across skins, and version-safe region authoring (`create`, `crop`, `rename`, `adjust`, `import`) over project atlas records and their document attachments, with the shared project guards, trim and quarter-turn reconstruction, measured alpha, an in-memory state-by-state record journal that keeps `animator_undo`, `animator_redo` and a paired `animator_checkpoint` restore in step, and `lock`/`unlock` of attachment authoring locks in the same batch |
+| `psd.mjs` | Standalone `animator_psd`: a bounded Node decoder for 8-bit RGB PSD with explicit PSB, 16-bit and CMYK refusals, the slot, attachment and texture document shape preview or one revisioned replacement applies, and atomic layer PNG writes under the shared project guards; `tests/standalone-psd.mjs` checks it over real stdio. |
 | `frame-selection.mjs` | Representative frame selection for `animator_storyboard`: category mapping over summary peaks, motion-report findings and contact windows, an even-context reservation and a bounded cell budget |
-| `tools.json` | The single copy of the twenty-two `tools/list` definitions |
+| `tools.json` | The single copy of the twenty-three `tools/list` definitions |
 | `tests/` | Node test suites, including the optional external-oracle parity check |
 
 The owner factory resolves to `{ call(name, args), close() }`, where
@@ -97,13 +98,14 @@ lockfile, must be pure JavaScript with no native addon, and is shipped from
 
 ## Tools
 
-`tools/list` advertises all twenty-two definitions, every one
+`tools/list` advertises all twenty-three definitions, every one
 of them served by the standalone store: the nine original document tools,
 `animator_select` and `animator_patch`, `animator_checkpoint`,
 `animator_reach`, `animator_variants`, `animator_native_preview`,
 `animator_motion_library`, `animator_motion`, `animator_storyboard`,
-`animator_compare`, `animator_project`, `animator_assets` and
-`animator_atlas`. The nine
+`animator_compare`, `animator_project`, `animator_assets`,
+`animator_atlas` and `animator_psd`.
+The nine
 original tools keep their names, arguments, results and error codes; the
 additions need no protocol revision change and no mode switch. The one additive
 argument is `animator_apply`'s optional `preview` switch, together with the
