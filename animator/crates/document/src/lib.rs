@@ -30,6 +30,7 @@ pub mod mesh_weights;
 pub mod points;
 pub mod proposal;
 mod slot_binding;
+mod skeleton_edit;
 pub mod symmetry;
 mod time_range_lock;
 
@@ -156,6 +157,10 @@ pub enum KeyValue {
 
 pub use avengine_animator_schema::TransformChannel;
 
+fn default_true() -> bool {
+    true
+}
+
 /// Wire command payload. JSON and RON use the internally tagged `type` field.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -211,9 +216,15 @@ pub enum Command {
     /// as `invalid_argument` (a missing parent id is `unknown_id`) and the
     /// document, revision and history stay untouched. Undo and redo reverse
     /// and replay the parent, `local`, `rest` and key writes in one revision.
+    /// Compensate the moved node's world at every reference frame, exactly as
+    /// before. When `keep_world` is `false` the node keeps its authored
+    /// `local`, `rest` and clip keys, so the editor's unbound parent change is
+    /// one typed command instead of a whole-document write.
     SetNodeParent {
         node: NodeId,
         parent: Option<NodeId>,
+        #[serde(default = "default_true")]
+        keep_world: bool,
     },
     /// Replace the whole list of authoring-locked bones.
     ///
@@ -1227,6 +1238,87 @@ pub enum Command {
     /// `draw_order` values change, so attachment records, skin entries, clip
     /// tracks and slot range masks keep their exact bytes.
     SetSlotDrawOrder { order: Vec<SlotId> },
+    /// Create one joint under an existing parent as one atomic revision.
+    ///
+    /// `id` is the caller's stable identity and must be new. `parent` must
+    /// name an existing node and must not be locked, because the lock protects
+    /// the chain below the bone as well as its record. `rest` defaults to
+    /// `local`, so a joint placed at the parent's tip binds where it is drawn;
+    /// `inherit_rotation` and `inherit_scale` default to `true`.
+    AddNode {
+        id: NodeId,
+        #[serde(default)]
+        name: String,
+        parent: Option<NodeId>,
+        local: Transform2d,
+        #[serde(default)]
+        rest: Option<Transform2d>,
+        #[serde(default)]
+        length: Option<f64>,
+        #[serde(default = "default_true")]
+        inherit_rotation: bool,
+        #[serde(default = "default_true")]
+        inherit_scale: bool,
+    },
+    /// Rewrite one joint's `local`, `rest` and `length`.
+    ///
+    /// A field that is omitted stays as it is. With `keep_world` every direct
+    /// child is re-solved so its sampled world, and therefore its chain, does
+    /// not move: at the base pose, at the bind pose and at every reference
+    /// time of a clip that does not itself animate the edited joint. A frame
+    /// whose compensation would need shear or a singular parent frame is
+    /// refused atomically. Locks still refuse a write to a protected joint or
+    /// track.
+    SetNodePose {
+        node: NodeId,
+        #[serde(default)]
+        local: Option<Transform2d>,
+        #[serde(default)]
+        rest: Option<Transform2d>,
+        #[serde(default)]
+        length: Option<f64>,
+        #[serde(default)]
+        keep_world: bool,
+    },
+    /// Mirror the base-pose `local` of the selected joints.
+    ///
+    /// The transform rule matches the editor's rig mirror: a node that inherits
+    /// both rotation and scale is left alone, a node that drops inheritance
+    /// gets the Y reflection, the scale-handedness flip or the full reflection,
+    /// and a parent with no X basis mirrors its children as root frames. An
+    /// empty `nodes` list selects every joint. `rest` defaults to `keep`, which
+    /// leaves every bind pose byte-identical; `local` re-binds the mirrored
+    /// pose. A locked bone refuses the edit atomically.
+    MirrorNodes {
+        axis: MirrorAxis,
+        #[serde(default)]
+        nodes: Vec<NodeId>,
+        #[serde(default)]
+        rest: MirrorRest,
+    },
+    /// Rewrite one attachment's pivot and nothing else.
+    ///
+    /// The region, displayed size, asset, name and every node stay byte for
+    /// byte unchanged, so only the drawn artwork moves. Refused atomically as
+    /// `unknown_id` for an unknown slot or attachment, as `invalid_argument`
+    /// for a non-finite pivot, and while the attachment or its asset is
+    /// locked.
+    SetAttachmentPivot {
+        slot: SlotId,
+        attachment: AttachmentId,
+        pivot: Pivot,
+    },
+    /// Select the drawn part of one slot inside one skin.
+    ///
+    /// `skin` defaults to the document's default skin, and `attachment` must be
+    /// one the skin places in `slot`. Only `default_attachment` changes, so
+    /// the slot, skin and attachment records keep their exact bytes.
+    SetSlotDefaultAttachment {
+        slot: SlotId,
+        attachment: AttachmentId,
+        #[serde(default)]
+        skin: Option<SkinId>,
+    },
     /// Apply commands in order as one atomic revision.
     Batch { commands: Vec<Command> },
 }
@@ -1242,6 +1334,27 @@ pub enum ImageRegionChange {
     Whole,
     /// Sample one explicit source-pixel rectangle.
     Region { region: [u16; 4] },
+}
+
+/// Which document axis a rig mirror reflects.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MirrorAxis {
+    /// Reflect across the vertical axis: local X and rotation change sign.
+    X,
+    /// Reflect across the horizontal axis: local Y and rotation change sign.
+    Y,
+}
+
+/// Whether a rig mirror also rewrites each joint's `rest` transform.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MirrorRest {
+    /// Keep every `rest` transform byte-identical, matching the editor.
+    #[default]
+    Keep,
+    /// Re-bind the mirrored pose by writing it to `rest` as well.
+    Local,
 }
 
 /// One attachment an atlas record should place, in one slot.
@@ -2002,7 +2115,17 @@ pub(crate) fn apply_command_unlocked(
             entry.inherit_scale = inherit_scale;
             Ok(())
         }
-        Command::SetNodeParent { node, parent } => reparent_node(document, &node, parent),
+        Command::SetNodeParent {
+            node,
+            parent,
+            keep_world,
+        } => {
+            if keep_world {
+                reparent_node(document, &node, parent)
+            } else {
+                crate::skeleton_edit::set_node_parent(document, &node, parent)
+            }
+        }
         Command::AddConstraint {
             id,
             name,
@@ -2843,6 +2966,51 @@ pub(crate) fn apply_command_unlocked(
         Command::SetSlotDrawOrder { order } => {
             crate::slot_binding::set_slot_draw_order(document, &order)
         }
+        Command::AddNode {
+            id,
+            name,
+            parent,
+            local,
+            rest,
+            length,
+            inherit_rotation,
+            inherit_scale,
+        } => crate::skeleton_edit::add_node(
+            document,
+            id,
+            name,
+            parent,
+            local,
+            rest,
+            length,
+            inherit_rotation,
+            inherit_scale,
+        ),
+        Command::SetNodePose {
+            node,
+            local,
+            rest,
+            length,
+            keep_world,
+        } => crate::skeleton_edit::set_node_pose(document, &node, local, rest, length, keep_world),
+        Command::MirrorNodes { axis, nodes, rest } => {
+            crate::skeleton_edit::mirror_nodes(document, axis, &nodes, rest)
+        }
+        Command::SetAttachmentPivot {
+            slot,
+            attachment,
+            pivot,
+        } => crate::skeleton_edit::set_attachment_pivot(document, &slot, &attachment, pivot),
+        Command::SetSlotDefaultAttachment {
+            slot,
+            attachment,
+            skin,
+        } => crate::skeleton_edit::set_slot_default_attachment(
+            document,
+            &slot,
+            &attachment,
+            skin.as_ref(),
+        ),
         Command::RenameAsset { from, to } => {
             crate::image_region_edit::rename_asset(document, &from, &to)
         }
@@ -2939,6 +3107,41 @@ fn reparent_reference_nodes(
     related
 }
 
+/// Key times of every clip that can move `node_id`, grouped by clip index.
+///
+/// A clip whose mask excludes the moved node cannot animate it, so its key
+/// times are not reference frames for an edit of that node.
+pub(crate) fn clip_reference_times(
+    document: &AnimDocument,
+    node_id: &NodeId,
+    reference_nodes: &[NodeId],
+) -> Vec<(usize, Vec<f64>)> {
+    let mut references: Vec<(usize, Vec<f64>)> = Vec::new();
+    for (index, clip) in document.clips.iter().enumerate() {
+        if !clip_mask_allows_node(document, clip, node_id) {
+            continue;
+        }
+        let mut times: Vec<f64> = Vec::new();
+        for track in &clip.transform_tracks {
+            if !reference_nodes.contains(&track.node)
+                || !clip_mask_allows_node(document, clip, &track.node)
+            {
+                continue;
+            }
+            times.extend(track.translation.iter().map(|key| key.time_s));
+            times.extend(track.rotation.iter().map(|key| key.time_s));
+            times.extend(track.scale.iter().map(|key| key.time_s));
+        }
+        if times.is_empty() {
+            continue;
+        }
+        times.sort_by(f64::total_cmp);
+        times.dedup_by(|a, b| a == b);
+        references.push((index, times));
+    }
+    references
+}
+
 /// Move one node under `parent` while keeping its sampled world poses.
 ///
 /// Every reference frame is solved against the unedited document first. Only
@@ -3000,31 +3203,7 @@ fn reparent_node(
     let rest = compensated_local(&rest_nodes, node_id, parent.as_ref(), &node, "bind pose")?;
 
     let reference_nodes = reparent_reference_nodes(document, node_index, parent_index);
-    let mut clip_references: Vec<(usize, Vec<f64>)> = Vec::new();
-    for (index, clip) in document.clips.iter().enumerate() {
-        // A clip whose mask excludes the moved node cannot animate it, so its
-        // key times are not reference frames for this edit.
-        if !clip_mask_allows_node(document, clip, node_id) {
-            continue;
-        }
-        let mut times: Vec<f64> = Vec::new();
-        for track in &clip.transform_tracks {
-            if !reference_nodes.contains(&track.node)
-                || !clip_mask_allows_node(document, clip, &track.node)
-            {
-                continue;
-            }
-            times.extend(track.translation.iter().map(|key| key.time_s));
-            times.extend(track.rotation.iter().map(|key| key.time_s));
-            times.extend(track.scale.iter().map(|key| key.time_s));
-        }
-        if times.is_empty() {
-            continue;
-        }
-        times.sort_by(f64::total_cmp);
-        times.dedup_by(|a, b| a == b);
-        clip_references.push((index, times));
-    }
+    let clip_references = clip_reference_times(document, node_id, &reference_nodes);
 
     let mut clip_locals: Vec<(usize, Vec<(f64, Transform2d)>)> = Vec::new();
     for (index, times) in &clip_references {
@@ -3416,7 +3595,7 @@ fn detach_linked_mesh_attachment(
 }
 
 /// Borrow the attachment with `id` that an owning skin contributes to `slot`.
-fn find_slot_attachment<'a>(
+pub(crate) fn find_slot_attachment<'a>(
     document: &'a AnimDocument,
     slot: &SlotId,
     id: &AttachmentId,

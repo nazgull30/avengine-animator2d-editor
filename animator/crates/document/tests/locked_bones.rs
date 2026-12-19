@@ -328,6 +328,7 @@ fn clip_wide_commands_cannot_rewrite_a_locked_bone() {
             Command::SetNodeParent {
                 node: node("chest"),
                 parent: Some(node("head")),
+                keep_world: true,
             },
         )
         .expect_err("reparenting a locked bone rewrites its record");
