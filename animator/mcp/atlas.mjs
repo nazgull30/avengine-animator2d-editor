@@ -917,11 +917,15 @@ function parseApplyArguments(args) {
     });
   }
   const path = pathField(args.path, "path");
-  // A lock or unlock alone is a complete edit: an empty change list is refused
-  // only when the call names no other work.
+  // A lock, an unlock or a placement is a complete edit: an empty change list
+  // is refused only when the call names no other work, so applying a record as
+  // read needs no no-op adjustment per region.
   const locksRequested =
     (Array.isArray(args.lock) && args.lock.length > 0) ||
     (Array.isArray(args.unlock) && args.unlock.length > 0);
+  const placementsRequested = Array.isArray(args.placements) && args.placements.length > 0;
+  const emptyChanges =
+    args.changes === undefined || (Array.isArray(args.changes) && args.changes.length === 0);
   const request = {
     operation: "apply",
     paths: [path],
@@ -932,7 +936,7 @@ function parseApplyArguments(args) {
     }),
     preview: args.preview === undefined ? false : booleanField(args.preview, "preview"),
     changes:
-      locksRequested && Array.isArray(args.changes) && args.changes.length === 0
+      emptyChanges && (locksRequested || placementsRequested)
         ? []
         : parseAtlasChanges(args.changes),
   };
@@ -3333,7 +3337,9 @@ async function applyCall(inner, root, request, session) {
       },
     );
   }
-  const text = `${JSON.stringify(record, null, 2)}\n`;
+  // A placement-only apply changes no region, so the record keeps the exact
+  // bytes it was read from instead of being rewritten in canonical form.
+  const text = request.changes.length === 0 ? page.text : `${JSON.stringify(record, null, 2)}\n`;
   let written;
   try {
     written = await writeAtomically(target.path, text, target.info);

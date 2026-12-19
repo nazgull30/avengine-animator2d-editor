@@ -210,15 +210,18 @@ PARTS = [
     {"asset": "leg.R", "size": (14, 30), "opaque": (3, 2, 8, 26), "pivot": (6, 16), "rotated": 0, "tint": (120, 110, 190)},
 ]
 
-# The PSD-shaped fixture: one 40x32 canvas, five layers, one of them hidden, and
-# the documented pivot formula checked against each visible layer's bounds.
-PSD_CANVAS = (40, 32)
+# The PSD-shaped fixture shares its canvas, layer bounds, stacking and opacity
+# with `animator/editor/tests/psd-layered-import.mjs`: a 44x36 canvas with
+# Ground, Ramp, Veil, Hidden and Cap, bottom-most first. The editor fixture
+# keeps the authored alpha ramps; this one paints every visible pixel opaque
+# so the standalone placement numbers compare without a PSD decoder.
+PSD_CANVAS = (44, 36)
 PSD_LAYERS = [
-    {"id": "back", "name": "Back", "bounds": (2, 4, 12, 10), "blend": "normal", "alpha": 255, "hidden": False, "tint": (60, 70, 90)},
-    {"id": "middle", "name": "Middle", "bounds": (6, 2, 8, 8), "blend": "multiply", "alpha": 128, "hidden": False, "tint": (150, 90, 60)},
-    {"id": "front", "name": "Front up", "bounds": (20, 12, 6, 4), "blend": "screen", "alpha": 64, "hidden": False, "tint": (90, 180, 200)},
-    {"id": "odd", "name": "Odd", "bounds": (30, 1, 5, 5), "blend": "additive", "alpha": 255, "hidden": False, "tint": (220, 210, 80)},
-    {"id": "hidden", "name": "Hidden", "bounds": (10, 18, 9, 9), "blend": "normal", "alpha": 255, "hidden": True, "tint": (140, 40, 140)},
+    {"id": "back", "name": "Ground", "bounds": (2, 26, 40, 8), "blend": "normal", "alpha": 255, "hidden": False, "tint": (70, 70, 90)},
+    {"id": "middle", "name": "Ramp", "bounds": (8, 8, 16, 12), "blend": "normal", "alpha": 255, "hidden": False, "tint": (40, 120, 220)},
+    {"id": "front", "name": "Veil", "bounds": (20, 2, 12, 10), "blend": "normal", "alpha": 255, "hidden": False, "tint": (30, 180, 90)},
+    {"id": "hidden", "name": "Hidden", "bounds": (0, 0, 4, 4), "blend": "normal", "alpha": 255, "hidden": True, "tint": (9, 9, 9)},
+    {"id": "odd", "name": "Cap", "bounds": (30, 18, 10, 6), "blend": "screen", "alpha": 255, "hidden": False, "tint": (240, 210, 40)},
 ]
 
 SHEET_WIDTH = 64

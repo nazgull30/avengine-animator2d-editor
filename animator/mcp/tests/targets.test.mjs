@@ -1092,6 +1092,7 @@ describe("patchTargets", () => {
       "role",
       "tag",
       "slot",
+      "asset",
       "attachment",
       "vertices",
       "cursor",
@@ -1111,12 +1112,14 @@ describe("patchTargets", () => {
       "create slot",
       "create layer",
       "create clip mask",
+      "create attachment",
       "create clip event",
       "update node",
       "update clip",
       "update slot",
       "update layer",
       "update clip mask",
+      "update attachment",
       "update clip event",
       "delete node",
       "delete clip",
@@ -1127,6 +1130,7 @@ describe("patchTargets", () => {
       "build skeleton",
       "set object annotation",
       "remove object annotation",
+      "set slot order",
       "duplicate clip",
     ]);
     for (const entry of cases) {
@@ -1137,6 +1141,9 @@ describe("patchTargets", () => {
         assert.equal(Object.hasOwn(entry.properties, "kind"), false);
       } else if (entry.properties.op.const === "build_skeleton") {
         assert.deepEqual(entry.required, ["op", "anchors", "links"]);
+        assert.equal(Object.hasOwn(entry.properties, "kind"), false);
+      } else if (entry.properties.op.const === "set_slot_order") {
+        assert.deepEqual(entry.required, ["op", "order"]);
         assert.equal(Object.hasOwn(entry.properties, "kind"), false);
       } else {
         assert.ok(entry.required.includes("kind"));

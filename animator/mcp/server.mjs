@@ -180,6 +180,7 @@ export function composeTargets(owner) {
     const allowed = patch
       ? ['base_revision', 'operations']
       : [
+          'asset',
           'attachment',
           'base_revision',
           'clip',
