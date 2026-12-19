@@ -3667,7 +3667,13 @@ same rectangle; only the asset id tells them apart.
    the reply carries `sheet.saved` (`path`, `bytes`, `sha256`) with no image
    item at all, so a reviewer opens the file and no image bytes enter a model
    conversation; a target that already exists is `save_target_exists` instead
-   of being replaced, and a missing parent directory is `file_not_found`.
+   of being replaced, and a missing parent directory is `file_not_found`. A
+   target that is project art is refused before any byte is written: a page's
+   own sheet, or a texture the open document declares, answers
+   `save_target_source_image` with the records or asset ids that name it, and a
+   path shared with a locked texture answers `save_target_locked` with the
+   `aliases` that hold the lock, so a review copy never replaces a source
+   image or the bytes behind a lock.
 5. `{"operation":"links", paths, page?, query?, asset?, regions?, slot?,
    bone?, attachment?, unused?, cursor?, limit?}` joins the records with the
    open document's skins in both directions. A row carries a compact `region`

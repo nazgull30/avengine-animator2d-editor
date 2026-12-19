@@ -599,4 +599,106 @@ describe("animator_atlas suggest", () => {
     assert.equal(again.ok, false);
     assert.equal(again.error.code, "save_target_exists");
   });
+
+  test("refuses a review sheet aimed at a page's own source image", async () => {
+    const results = runStdio(root, [
+      [
+        1,
+        "animator_atlas",
+        {
+          operation: "preview",
+          path: at("hero.json"),
+          limit: 2,
+          cell_width: 64,
+          cell_height: 64,
+          save_path: at("hero.png"),
+        },
+      ],
+    ]);
+    const body = envelope(results, 1);
+    assert.equal(body.ok, false, JSON.stringify(body));
+    assert.equal(body.error.code, "save_target_source_image");
+    assert.deepEqual(body.error.sources, [at("hero.json")]);
+    // The sheet bytes are untouched, so the refusal wrote nothing.
+    const bytes = await readFile(join(root, at("hero.png")));
+    assert.deepEqual([...bytes.subarray(0, 4)], [0x89, 0x50, 0x4e, 0x47]);
+  });
+
+  test("refuses a source image two records alias, and names both", async () => {
+    await writeFile(
+      join(root, at("hero-alias.json")),
+      JSON.stringify({
+        format: "avengine.texture-atlas",
+        version: 1,
+        image: "hero.png",
+        size: { width: 96, height: 48 },
+        padding: 1,
+        regions: [],
+      }),
+    );
+    const results = runStdio(root, [
+      [
+        1,
+        "animator_atlas",
+        {
+          operation: "preview",
+          paths: [at("hero.json"), at("hero-alias.json")],
+          limit: 2,
+          cell_width: 64,
+          cell_height: 64,
+          save_path: at("hero.png"),
+        },
+      ],
+    ]);
+    const body = envelope(results, 1);
+    assert.equal(body.ok, false, JSON.stringify(body));
+    assert.equal(body.error.code, "save_target_source_image");
+    assert.deepEqual(body.error.sources.sort(), [at("hero-alias.json"), at("hero.json")]);
+  });
+
+  test("refuses a save at a locked texture alias of the open document", async () => {
+    const node = (id, parent) => ({
+      id,
+      name: id,
+      parent,
+      rest: { translation: { x: 0, y: 0 }, rotation_rad: 0, scale: { x: 1, y: 1 } },
+      local: { translation: { x: 0, y: 0 }, rotation_rad: 0, scale: { x: 1, y: 1 } },
+      length: null,
+    });
+    const document = {
+      schema_version: 2,
+      name: "atlas_locks",
+      units: { pixels_per_unit: 1 },
+      skeleton: { nodes: [node("root", null)] },
+      slots: [],
+      layers: [{ id: "base", name: "Base", visible: true, locked: false, mask: null }],
+      // Two ids declare one file; the second id holds the lock.
+      textures: { hero: at("hero.png"), hero_alias: at("hero.png") },
+      skins: [{ id: "default", name: "Default", slots: [] }],
+      default_skin: "default",
+      locked_assets: ["hero_alias"],
+    };
+    const results = runStdio(root, [
+      [1, "animator_open", { content: JSON.stringify(document) }],
+      [
+        2,
+        "animator_atlas",
+        {
+          operation: "preview",
+          path: at("hero.json"),
+          limit: 2,
+          cell_width: 64,
+          cell_height: 64,
+          save_path: at("hero.png"),
+        },
+      ],
+    ]);
+    const opened = envelope(results, 1);
+    assert.equal(opened.ok, true, JSON.stringify(opened));
+    const body = envelope(results, 2);
+    assert.equal(body.ok, false, JSON.stringify(body));
+    assert.equal(body.error.code, "save_target_locked");
+    assert.deepEqual(body.error.aliases, ["hero_alias"]);
+    assert.match(body.error.message, /hero_alias/);
+  });
 });
