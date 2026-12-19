@@ -410,13 +410,17 @@ function AnimatorEditor({
   // live clip draws: another skin is another extent, so it refits on the same
   // terms. Without that, a skin whose frame draws nothing leaves the camera on
   // the extent of the clip before it instead of the one the user returns to.
-  const followedContent = useRef(`${clipId}\u0000${skin}`);
+  // Setup samples the rest pose rather than the live clip, so entering or
+  // leaving it is a content change for the same reason another clip is: the
+  // extent on stage differs and an automatic camera must refit once.
+  const restPose = mode === "Setup";
+  const followedContent = useRef(`${restPose ? "" : clipId}\u0000${skin}`);
   useEffect(() => {
-    const content = `${clipId}\u0000${skin}`;
+    const content = `${restPose ? "" : clipId}\u0000${skin}`;
     if (followedContent.current === content) return;
     followedContent.current = content;
     if (camera.follow) setCamera((current) => ({ ...current, fit: "request" }));
-  }, [clipId, skin, camera.follow]);
+  }, [restPose, clipId, skin, camera.follow]);
   const [layout, setLayout] = useState<LayoutState>(() =>
     loadLayout(browserLayoutStorage(), {
       width: innerWidth,
