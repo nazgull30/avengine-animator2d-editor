@@ -6,12 +6,14 @@
 // One synthetic rig carries a single image part on the hip slot, with a knee
 // joint below it. The PNG is generated in the capture directory, so no binary
 // asset is committed. The run opens the project, binds the artwork, then walks
-// the workflow the Help topic documents: convert the part rigidly and undo it,
-// convert it into a deformable contour mesh with normalized automatic weights,
-// inspect one vertex, lock a bone, change the other share numerically, undo
-// that, paint a real stroke on the stage, and confirm mesh-mode selection
-// isolation. Every assertion is text or a numeric weight; screenshots are
-// written to the capture directory and never compared.
+// the workflow the Help topic documents: convert the part without a chain and
+// undo that, convert it rigidly and undo and redo that, convert it into a
+// deformable contour mesh with normalized automatic weights, undo and redo
+// that, inspect one vertex, lock a bone, refuse a rigid bind against the lock,
+// change the other share numerically, undo that, paint a real stroke on the
+// stage, and confirm mesh-mode selection isolation. Every assertion is text or
+// a numeric weight; screenshots are written to the capture directory and never
+// compared.
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { mkdir, writeFile } from "node:fs/promises";
@@ -144,15 +146,46 @@ try {
   await settle();
   await page.screenshot({ path: join(dir, "01-bound.png") });
 
-  // Select the chain tip before the panel opens: mesh mode then owns the stage.
-  await page.locator(".tree button").filter({ hasText: "Knee" }).first().click();
-  assert.equal(await selectedJoint(), "Knee");
+  // Opening the panel on the slot bone itself leaves no chain to weight, which is
+  // the MCP `contour` without a chain: the image becomes an unweighted contour
+  // mesh that follows its slot bone, in one revision.
+  await page.locator(".tree button").filter({ hasText: "Hip" }).first().click();
+  assert.equal(await selectedJoint(), "Hip");
   await button("Mesh weights").click();
   await panel.waitFor();
   await panel.getByText("image part").waitFor();
   assert.match(await text(panel), /hip · base layer · image part/);
   await panel.getByLabel("Contour grid step", { exact: true }).fill("8");
   await page.screenshot({ path: join(dir, "02-panel.png") });
+  await panel.getByRole("button", { name: "Make deformable mesh", exact: true }).click();
+  await page.waitForFunction(
+    () =>
+      /press Auto weights/.test(
+        document.querySelector('section[aria-label="Mesh weights"]')?.textContent ?? "",
+      ),
+    undefined,
+    { timeout: 30_000 },
+  );
+  assert.match(
+    await text(panel),
+    /Select a joint below hip and press Auto weights/,
+    "a conversion without a chain leaves the contour unweighted",
+  );
+  assert.match(await text(panel), /This mesh has no weights yet/);
+  await page.screenshot({ path: join(dir, "02b-unweighted.png") });
+  await button("Undo").click();
+  await panel.getByRole("button", { name: "Make deformable mesh", exact: true }).waitFor();
+  assert.match(await text(panel), /image part/, "one undo restores the image");
+  await button("Close mesh weights").click();
+
+  // Select the chain tip before the panel opens again: mesh mode then owns the
+  // stage, and a hierarchy pick cannot change the bone under the panel.
+  await page.locator(".tree button").filter({ hasText: "Knee" }).first().click();
+  assert.equal(await selectedJoint(), "Knee");
+  await button("Mesh weights").click();
+  await panel.waitFor();
+  await panel.getByText("image part").waitFor();
+  await panel.getByLabel("Contour grid step", { exact: true }).fill("8");
 
   // A rigid conversion binds every vertex to the slot bone and is one undo.
   await panel.getByRole("button", { name: "Bind rigidly to hip", exact: true }).click();
@@ -297,6 +330,24 @@ try {
     "the free bone holds exactly the locked budget",
   );
   await page.screenshot({ path: join(dir, "06-locked.png") });
+
+  // A rigid bind cannot rewrite that locked cell, so the whole request is
+  // refused and every share stays where it was, like the MCP tool's atomic
+  // refusal of a conflicting manual payload.
+  await panel.getByRole("button", { name: "Bind rigidly to hip", exact: true }).click();
+  await page.waitForFunction(
+    () =>
+      /Unlock it before binding rigidly/.test(
+        document.querySelector('section[aria-label="Mesh weights"]')?.textContent ?? "",
+      ),
+    undefined,
+    { timeout: 30_000 },
+  );
+  assert.ok(Math.abs((await share("hip")) - hip1) < 1e-3, "a refused bind keeps the locked share");
+  assert.ok(
+    Math.abs((await share("knee")) - (1 - hip1)) < 1e-3,
+    "a refused bind keeps the free share",
+  );
 
   // Paint a real stroke over vertex 0, then confirm the lock at vertex 1 held.
   await panel.getByLabel("Mesh weight vertex", { exact: true }).fill("0");
