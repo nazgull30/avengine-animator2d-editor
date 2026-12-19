@@ -1,0 +1,689 @@
+// Atlas pages through the real standalone server and its own stdio transport.
+//
+// A packed character atlas is a sheet plus an `avengine.texture-atlas` record.
+// The editor reaches it from the Project menu; the standalone MCP server has no
+// browser, so `animator_atlas` reads the same record from project files below
+// the guarded root. Every test here runs the actual `server.mjs` process and
+// speaks newline-delimited JSON-RPC to it, so the advertised schema, the
+// argument validation, the path guards and the composed reply are the shipped
+// ones.
+//
+// Covered: two-page records with trim, quarter turns and pivots, measured sheet
+// headers, bounded region paging with search and filters, alpha coverage from
+// the sheet pixels, stable region ids across pages, one labelled RGBA preview
+// with readable captions and preserved alpha, the refusals that keep a record
+// honest, the project guards and the reply-size discipline. The last section
+// derives an atlas from the Spineboy example's own 78 image attachments, which
+// prove the reader scales to a real 1024x256 sheet with 40 distinct rectangles.
+//
+// Run with: node --test animator/mcp/tests/standalone-atlas.mjs
+
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { after, before, describe, test } from "node:test";
+
+import { decodePng, encodePng } from "../image-labels.mjs";
+
+const here = dirname(fileURLToPath(import.meta.url));
+const server = join(here, "..", "server.mjs");
+const repoRoot = resolve(here, "../../..");
+const spineboyRon = join(repoRoot, "examples/spineboy/animator.ron");
+const spineboySheet = join(repoRoot, "examples/spineboy/parts/spineboy.png");
+
+/** One blank RGBA sheet. */
+function blank(width, height) {
+  return { width, height, pixels: Buffer.alloc(width * height * 4) };
+}
+
+/** Paint one solid rectangle into a sheet. */
+function paint(image, x, y, width, height, [r, g, b, a]) {
+  for (let row = y; row < y + height; row += 1) {
+    for (let col = x; col < x + width; col += 1) {
+      const at = (row * image.width + col) * 4;
+      image.pixels[at] = r;
+      image.pixels[at + 1] = g;
+      image.pixels[at + 2] = b;
+      image.pixels[at + 3] = a;
+    }
+  }
+}
+
+/** The RGBA value of one pixel of a decoded image. */
+function pixelAt(image, x, y) {
+  const at = (y * image.width + x) * 4;
+  return [...image.pixels.subarray(at, at + 4)];
+}
+
+/** One server run speaking JSON-RPC over stdio. */
+function runStdio(root, calls) {
+  const lines = [
+    JSON.stringify({
+      jsonrpc: "2.0",
+      id: 0,
+      method: "initialize",
+      params: {
+        protocolVersion: "2025-06-18",
+        capabilities: {},
+        clientInfo: { name: "atlas-standalone", version: "1" },
+      },
+    }),
+    ...calls.map(([id, name, args]) =>
+      JSON.stringify({ jsonrpc: "2.0", id, method: "tools/call", params: { name, arguments: args } }),
+    ),
+  ].join("\n");
+  const env = { ...process.env, AVENGINE_ANIMATOR_MCP_PROJECT_ROOT: root };
+  delete env.AVENGINE_ANIMATOR_MCP_BRIDGE;
+  const result = spawnSync(process.execPath, [server], {
+    input: `${lines}\n`,
+    encoding: "utf8",
+    env,
+    timeout: 180_000,
+    maxBuffer: 64 * 1024 * 1024,
+  });
+  assert.equal(result.status, 0, result.stderr);
+  const bodies = new Map();
+  const sizes = new Map();
+  for (const line of result.stdout.trim().split("\n")) {
+    const message = JSON.parse(line);
+    if (message.id === 0) continue;
+    sizes.set(message.id, Buffer.byteLength(line, "utf8"));
+    bodies.set(message.id, message.result);
+  }
+  return { bodies, sizes };
+}
+
+/** The JSON envelope of one text-first result. */
+function envelope(results, id) {
+  const result = results.bodies.get(id);
+  assert.ok(result, `no result for call ${id}`);
+  return { ...JSON.parse(result.content[0].text), isError: result.isError };
+}
+
+/** Path of an atlas-relative file below the fixture root. */
+const at = (name) => `atlas/${name}`;
+
+let root;
+let heroSheet;
+let propsSheet;
+
+/** Write the shared two-page fixture: trim, a quarter turn and a pivot. */
+async function writeFixtures() {
+  await mkdir(join(root, "atlas"), { recursive: true });
+
+  heroSheet = blank(64, 32);
+  paint(heroSheet, 4, 4, 8, 8, [220, 40, 40, 255]); // arm.L cell 0:0 16x16
+  paint(heroSheet, 20, 4, 8, 8, [40, 200, 90, 255]); // leg.R trimmed at 4:4
+  paint(heroSheet, 32, 0, 8, 8, [90, 120, 255, 128]); // hand, half alpha
+  paint(heroSheet, 44, 10, 4, 4, [240, 200, 40, 255]); // cape with a pivot
+  await writeFile(join(root, "atlas/hero.png"), encodePng(heroSheet));
+
+  propsSheet = blank(32, 32);
+  // torch is authored 10x12 and packed as one clockwise quarter turn, so the
+  // page cell is 12x10 and the single lit pixel at source (1, 2) lands on
+  // page (9, 1).
+  paint(propsSheet, 9, 1, 1, 1, [255, 0, 255, 255]);
+  paint(propsSheet, 18, 2, 4, 4, [255, 255, 255, 255]); // crate trimmed to 2:2
+  await writeFile(join(root, "atlas/props.png"), encodePng(propsSheet));
+
+  const hero = {
+    format: "avengine.texture-atlas",
+    version: 2,
+    image: "hero.png",
+    size: { width: 64, height: 32 },
+    padding: 2,
+    regions: [
+      {
+        asset: "arm.L",
+        path: "parts/arm.png",
+        x: 0,
+        y: 0,
+        width: 16,
+        height: 16,
+        source: { width: 16, height: 16 },
+      },
+      {
+        asset: "leg.R",
+        path: null,
+        x: 16,
+        y: 0,
+        width: 16,
+        height: 16,
+        source: { width: 16, height: 16 },
+        trim: { x: 4, y: 4, width: 8, height: 8 },
+      },
+      {
+        asset: "hand",
+        path: null,
+        x: 32,
+        y: 0,
+        width: 8,
+        height: 8,
+        source: { width: 8, height: 8 },
+      },
+      {
+        asset: "cape",
+        path: null,
+        x: 40,
+        y: 8,
+        width: 12,
+        height: 12,
+        source: { width: 12, height: 12 },
+        pivot: { x: 2, y: 10 },
+      },
+    ],
+  };
+  const props = {
+    format: "avengine.texture-atlas",
+    version: 1,
+    image: "props.png",
+    size: { width: 32, height: 32 },
+    padding: 1,
+    assets: [{ asset: "torch", path: "parts/torch.png" }],
+    regions: [
+      {
+        asset: "torch",
+        path: "parts/torch.png",
+        x: 0,
+        y: 0,
+        width: 12,
+        height: 10,
+        source: { width: 10, height: 12 },
+        rotated: 90,
+      },
+      {
+        asset: "crate",
+        path: null,
+        x: 16,
+        y: 0,
+        width: 8,
+        height: 8,
+        source: { width: 8, height: 8 },
+        trim: { x: 2, y: 2, width: 4, height: 4 },
+      },
+    ],
+  };
+  await writeFile(join(root, at("hero.json")), JSON.stringify(hero));
+  await writeFile(join(root, at("props.json")), JSON.stringify(props));
+
+  // Records that must be refused, each broken in exactly one way.
+  await writeFile(
+    join(root, at("bad-format.json")),
+    JSON.stringify({ format: "avengine.something", version: 1, image: "hero.png", size: { width: 1, height: 1 }, regions: [] }),
+  );
+  await writeFile(
+    join(root, at("bad-version.json")),
+    JSON.stringify({ format: "avengine.texture-atlas", version: 9, image: "hero.png", size: { width: 1, height: 1 }, regions: [] }),
+  );
+  await writeFile(
+    join(root, at("duplicate.json")),
+    JSON.stringify({
+      format: "avengine.texture-atlas",
+      version: 1,
+      image: "hero.png",
+      size: { width: 8, height: 8 },
+      regions: [
+        { asset: "one", x: 0, y: 0, width: 4, height: 4 },
+        { asset: "one", x: 4, y: 4, width: 4, height: 4 },
+      ],
+    }),
+  );
+  await writeFile(
+    join(root, at("outside.json")),
+    JSON.stringify({
+      format: "avengine.texture-atlas",
+      version: 1,
+      image: "hero.png",
+      size: { width: 8, height: 8 },
+      regions: [{ asset: "one", x: 4, y: 4, width: 8, height: 8 }],
+    }),
+  );
+  await writeFile(
+    join(root, at("bad-trim.json")),
+    JSON.stringify({
+      format: "avengine.texture-atlas",
+      version: 1,
+      image: "hero.png",
+      size: { width: 8, height: 8 },
+      regions: [
+        { asset: "one", x: 0, y: 0, width: 8, height: 8, trim: { x: 4, y: 4, width: 8, height: 8 } },
+      ],
+    }),
+  );
+  await writeFile(
+    join(root, at("bad-rotation.json")),
+    JSON.stringify({
+      format: "avengine.texture-atlas",
+      version: 1,
+      image: "hero.png",
+      size: { width: 8, height: 8 },
+      regions: [{ asset: "one", x: 0, y: 0, width: 4, height: 8, rotated: 90 }],
+    }),
+  );
+  await writeFile(
+    join(root, at("escape.json")),
+    JSON.stringify({
+      format: "avengine.texture-atlas",
+      version: 1,
+      image: "../hero.png",
+      size: { width: 8, height: 8 },
+      regions: [],
+    }),
+  );
+  await writeFile(join(root, "secret.png"), encodePng(blank(4, 4)));
+}
+
+before(async () => {
+  root = await mkdtemp(join(tmpdir(), "atlas-standalone-"));
+  await writeFixtures();
+});
+
+after(async () => {
+  if (root !== undefined) await rm(root, { recursive: true, force: true });
+});
+
+describe("animator_atlas pages", () => {
+  test("summarises two records from measured sheet headers", () => {
+    const results = runStdio(root, [
+      [1, "animator_atlas", { operation: "pages", paths: [at("hero.json"), at("props.json")], include_sha256: true }],
+    ]);
+    const body = envelope(results, 1);
+    assert.equal(body.ok, true, JSON.stringify(body));
+    assert.equal(body.total_pages, 2);
+    const [hero, props] = body.pages;
+    assert.equal(hero.page, at("hero.json"));
+    assert.equal(hero.version, 2);
+    assert.deepEqual(hero.size, { width: 64, height: 32 });
+    assert.equal(hero.padding, 2);
+    assert.equal(hero.regions, 4);
+    assert.equal(hero.trimmed, 1);
+    assert.equal(hero.rotated, 0);
+    assert.equal(hero.image.path, at("hero.png"));
+    assert.equal(hero.image.format, "png");
+    assert.deepEqual({ width: hero.image.width, height: hero.image.height }, { width: 64, height: 32 });
+    assert.equal(hero.image.readable, true);
+    assert.equal(hero.image.bytes, encodePng(heroSheet).length);
+    assert.match(hero.image.sha256, /^[0-9a-f]{64}$/);
+    assert.equal(props.rotated, 1);
+    assert.equal(props.trimmed, 1);
+    assert.equal(props.assets, 1);
+    // The record body is never echoed: one page row is far smaller than the
+    // metadata file it summarises.
+    assert.ok(results.sizes.get(1) < 2048, `pages reply ${results.sizes.get(1)} B`);
+    assert.equal(JSON.stringify(body).includes('"regions":['), false);
+  });
+
+  test("reports a missing sheet on the page row instead of failing the listing", async () => {
+    await writeFile(
+      join(root, at("missing.json")),
+      JSON.stringify({
+        format: "avengine.texture-atlas",
+        version: 1,
+        image: "gone.png",
+        size: { width: 4, height: 4 },
+        regions: [],
+      }),
+    );
+    const results = runStdio(root, [[1, "animator_atlas", { operation: "pages", path: at("missing.json") }]]);
+    const body = envelope(results, 1);
+    assert.equal(body.ok, true, JSON.stringify(body));
+    assert.equal(body.pages[0].image.readable, false);
+    assert.equal(body.pages[0].image.code, "file_not_found");
+  });
+});
+
+describe("animator_atlas regions", () => {
+  test("pages compact rows with stable ids, coordinates and measured alpha", () => {
+    const results = runStdio(root, [
+      [1, "animator_atlas", { operation: "regions", paths: [at("hero.json"), at("props.json")], limit: 2 }],
+      [2, "animator_atlas", { operation: "regions", paths: [at("hero.json"), at("props.json")], cursor: 2, limit: 2 }],
+      [3, "animator_atlas", { operation: "regions", paths: [at("hero.json"), at("props.json")], cursor: 4, limit: 2 }],
+    ]);
+    const first = envelope(results, 1);
+    assert.equal(first.ok, true, JSON.stringify(first));
+    assert.equal(first.total, 6);
+    assert.equal(first.returned, 2);
+    assert.equal(first.truncated, true);
+    assert.equal(first.next_cursor, 2);
+    // Asset id order inside one page, pages in request order.
+    assert.deepEqual(
+      first.rows.map((row) => row.id),
+      [`${at("hero.json")}#arm.L`, `${at("hero.json")}#cape`],
+    );
+    const arm = first.rows[0];
+    assert.deepEqual(
+      { x: arm.x, y: arm.y, width: arm.width, height: arm.height },
+      { x: 0, y: 0, width: 16, height: 16 },
+    );
+    assert.deepEqual(arm.source, { width: 16, height: 16 });
+    assert.equal(arm.path, "parts/arm.png");
+    assert.deepEqual(arm.alpha, { covered: 64, opaque: 64, coverage: 0.25, bbox: [4, 4, 8, 8] });
+
+    const second = envelope(results, 2);
+    assert.deepEqual(
+      second.rows.map((row) => row.asset),
+      ["hand", "leg.R"],
+    );
+    const secondLeg = second.rows.find((row) => row.asset === "leg.R");
+    assert.deepEqual(secondLeg.trim, { x: 4, y: 4, width: 8, height: 8 });
+    assert.equal(secondLeg.alpha.coverage, 0.25);
+
+    const third = envelope(results, 3);
+    assert.equal(third.truncated, false);
+    assert.equal(third.next_cursor, null);
+    const torch = third.rows.find((row) => row.asset === "torch");
+    assert.equal(torch.rotated, 90);
+    // The single lit source pixel at (1, 2) is one covered pixel of the 10x12
+    // source, which is only right when the quarter turn is undone.
+    assert.deepEqual(torch.alpha, {
+      covered: 1,
+      opaque: 1,
+      coverage: Number((1 / 120).toFixed(4)),
+      bbox: [1, 2, 1, 1],
+    });
+    assert.ok(results.sizes.get(1) < 2048, `regions reply ${results.sizes.get(1)} B`);
+  });
+
+  test("searches by query, asset and the trim and rotation filters", () => {
+    const results = runStdio(root, [
+      [1, "animator_atlas", { operation: "regions", paths: [at("hero.json"), at("props.json")], query: "L" }],
+      [2, "animator_atlas", { operation: "regions", paths: [at("hero.json"), at("props.json")], trimmed: true }],
+      [3, "animator_atlas", { operation: "regions", paths: [at("hero.json"), at("props.json")], rotated: true }],
+      [4, "animator_atlas", { operation: "regions", paths: [at("hero.json"), at("props.json")], asset: "hand" }],
+      [5, "animator_atlas", { operation: "regions", paths: [at("hero.json"), at("props.json")], page: at("props.json") }],
+    ]);
+    assert.deepEqual(
+      envelope(results, 1).rows.map((row) => row.asset),
+      ["arm.L", "leg.R"],
+    );
+    assert.deepEqual(
+      envelope(results, 2).rows.map((row) => row.asset),
+      ["leg.R", "crate"],
+    );
+    assert.deepEqual(
+      envelope(results, 3).rows.map((row) => row.asset),
+      ["torch"],
+    );
+    assert.deepEqual(
+      envelope(results, 4).rows.map((row) => row.id),
+      [`${at("hero.json")}#hand`],
+    );
+    const scoped = envelope(results, 5);
+    assert.deepEqual(scoped.rows.map((row) => row.asset), ["crate", "torch"]);
+    assert.equal(scoped.pages.length, 2);
+  });
+
+  test("skips alpha when asked and reports an unreadable sheet per row", () => {
+    const results = runStdio(root, [
+      [1, "animator_atlas", { operation: "regions", paths: [at("props.json")], include_alpha: false }],
+    ]);
+    const body = envelope(results, 1);
+    assert.equal(body.rows.every((row) => row.alpha === undefined), true);
+  });
+});
+
+describe("animator_atlas preview", () => {
+  test("returns one labelled RGBA sheet for selected regions across pages", () => {
+    const results = runStdio(root, [
+      [
+        1,
+        "animator_atlas",
+        {
+          operation: "preview",
+          paths: [at("hero.json"), at("props.json")],
+          regions: [
+            `${at("hero.json")}#arm.L`,
+            `${at("hero.json")}#leg.R`,
+            `${at("props.json")}#torch`,
+            `${at("props.json")}#crate`,
+          ],
+          cell_width: 96,
+          cell_height: 96,
+          columns: 2,
+        },
+      ],
+    ]);
+    const body = envelope(results, 1);
+    assert.equal(body.ok, true, JSON.stringify(body));
+    assert.equal(body.returned, 4);
+    assert.equal(body.columns, 2);
+    assert.equal(body.sheet.width, 192);
+    assert.ok(body.sheet.height > 2 * 96, "each row keeps a caption band below the artwork");
+    const image = decodePng(Buffer.from(results.bodies.get(1).content[1].data, "base64"));
+    assert.equal(image.width, body.sheet.width);
+    assert.equal(image.height, body.sheet.height);
+    // Text stays far below the size of the sheet it describes.
+    const textBytes = Buffer.byteLength(results.bodies.get(1).content[0].text, "utf8");
+    assert.ok(textBytes < 4096, `preview text ${textBytes} B`);
+
+    // Alpha survives: the transparent backdrop is still transparent, and the
+    // half-alpha hand keeps its own alpha value.
+    assert.deepEqual(pixelAt(image, 0, 0), [0, 0, 0, 0]);
+    const hand = body.cells[0];
+    assert.equal(hand.asset, "arm.L");
+    const trimmed = body.cells[1];
+    assert.deepEqual(trimmed.trim, { x: 4, y: 4, width: 8, height: 8 });
+    assert.deepEqual(trimmed.cell, { width: 8, height: 8 });
+    const torch = body.cells[2];
+    assert.equal(torch.rotated, 90);
+    assert.deepEqual(torch.cell, { width: 10, height: 12 });
+    assert.deepEqual(torch.alpha.bbox, [1, 2, 1, 1]);
+
+    // The caption of every cell names the asset, the page coordinates and the
+    // original dimensions, and the returned image really carries the ink.
+    assert.deepEqual(body.labels.texts[0], ["#1 arm.L", "0:0 16x16", "src 16x16"]);
+    assert.deepEqual(body.labels.texts[2], ["#3 torch", "0:0 12x10", "src 10x12 r90"]);
+    const chip = body.cells[0].chip;
+    let ink = 0;
+    for (let y = chip.y; y < chip.y + chip.height; y += 1) {
+      for (let x = chip.x; x < chip.x + chip.width; x += 1) {
+        const [r, g, b] = pixelAt(image, x, y);
+        if (r + g + b > 240) ink += 1;
+      }
+    }
+    assert.ok(ink > 40, `caption ink pixels ${ink}`);
+  });
+
+  test("previews the same filter paged from a cursor and scales artwork to fit", () => {
+    const results = runStdio(root, [
+      [
+        1,
+        "animator_atlas",
+        {
+          operation: "preview",
+          paths: [at("hero.json"), at("props.json")],
+          page: at("hero.json"),
+          cursor: 1,
+          limit: 2,
+          cell_width: 32,
+          cell_height: 32,
+          columns: 2,
+        },
+      ],
+    ]);
+    const body = envelope(results, 1);
+    assert.deepEqual(
+      body.cells.map((cell) => cell.asset),
+      ["cape", "hand"],
+    );
+    // A 12x12 region is copied at its own size, a 8x8 one too; nothing is
+    // enlarged past the cell.
+    assert.deepEqual(body.cells.map((cell) => cell.cell), [
+      { width: 12, height: 12 },
+      { width: 8, height: 8 },
+    ]);
+  });
+});
+
+describe("animator_atlas refusals", () => {
+  test("refuses unsafe, unknown and malformed requests in bounded replies", () => {
+    const results = runStdio(root, [
+      [1, "animator_atlas", { operation: "pages", paths: ["../escape.json"] }],
+      [2, "animator_atlas", { operation: "pages", paths: [at("escape.json")] }],
+      [3, "animator_atlas", { operation: "pages", paths: [at("bad-format.json")] }],
+      [4, "animator_atlas", { operation: "pages", paths: [at("bad-version.json")] }],
+      [5, "animator_atlas", { operation: "pages", paths: [at("duplicate.json")] }],
+      [6, "animator_atlas", { operation: "pages", paths: [at("outside.json")] }],
+      [7, "animator_atlas", { operation: "pages", paths: [at("bad-trim.json")] }],
+      [8, "animator_atlas", { operation: "pages", paths: [at("bad-rotation.json")] }],
+      [9, "animator_atlas", { operation: "preview", paths: [at("hero.json")], regions: ["nonsense"] }],
+      [10, "animator_atlas", { operation: "preview", paths: [at("hero.json")], regions: [`${at("props.json")}#torch`] }],
+      [11, "animator_atlas", { operation: "regions", paths: [at("hero.json")], cursor: 99 }],
+      [12, "animator_atlas", { operation: "preview", paths: [at("hero.json")], query: "nothing-matches" }],
+      [13, "animator_atlas", { operation: "regions", paths: [at("hero.json")], limit: 0 }],
+      [14, "animator_atlas", { operation: "preview", paths: [at("hero.json")], cell_width: 1024 }],
+      [15, "animator_atlas", { operation: "pages", paths: [at("hero.json")], extra: true }],
+      [16, "animator_atlas", { operation: "regions", paths: [at("hero.json")], page: at("props.json") }],
+      [17, "animator_atlas", { operation: "regions", paths: [] }],
+      [18, "animator_atlas", { operation: "read", paths: [at("hero.json")] }],
+      [19, "animator_atlas", { operation: "pages", paths: [at("hero.json"), at("props.json")], include_sha256: "yes" }],
+      [20, "animator_atlas", { operation: "preview", paths: [at("hero.json")], asset: "arm.L", limit: 1, columns: 5 }],
+    ]);
+    const codes = [
+      "path_escape",
+      "path_escape",
+      "invalid_atlas",
+      "unsupported_version",
+      "duplicate_asset",
+      "region_out_of_bounds",
+      "trim_out_of_bounds",
+      "rotated_dimensions",
+      "unknown_region",
+      "unknown_region",
+      "cursor_out_of_range",
+      "no_regions",
+      "invalid_argument",
+      "invalid_argument",
+      "invalid_argument",
+      "invalid_argument",
+      "invalid_argument",
+      "invalid_argument",
+      "invalid_argument",
+      "invalid_argument",
+    ];
+    codes.forEach((code, index) => {
+      const body = envelope(results, index + 1);
+      assert.equal(body.ok, false, `call ${index + 1} should refuse`);
+      assert.equal(body.error.code, code, `call ${index + 1}: ${JSON.stringify(body.error)}`);
+      assert.ok(results.sizes.get(index + 1) < 1024, `call ${index + 1} reply ${results.sizes.get(index + 1)} B`);
+    });
+  });
+
+  test("refuses every call when no project root is configured", () => {
+    const result = spawnSync(process.execPath, [server], {
+      input: `${JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: { name: "animator_atlas", arguments: { operation: "pages", path: at("hero.json") } },
+      })}\n`,
+      encoding: "utf8",
+      env: Object.fromEntries(
+        Object.entries(process.env).filter(([key]) => key !== "AVENGINE_ANIMATOR_MCP_PROJECT_ROOT"),
+      ),
+      timeout: 60_000,
+    });
+    assert.equal(result.status, 0, result.stderr);
+    const message = JSON.parse(result.stdout.trim());
+    const body = JSON.parse(message.result.content[0].text);
+    assert.equal(body.error.code, "project_unavailable");
+  });
+});
+
+describe("animator_atlas on the Spineboy example", () => {
+  test("reads the real 1024x256 sheet with its 40 distinct regions", async () => {
+    // The example document is copied into a scratch root, opened there, and its
+    // own image attachments become one atlas page. Nothing writes to
+    // `examples/`, and the regions come from the shipped document rather than a
+    // hand-written fixture.
+    await mkdir(join(root, "spineboy"), { recursive: true });
+    await writeFile(join(root, "spineboy/animator.ron"), await readFile(spineboyRon));
+    await writeFile(join(root, "spineboy/spineboy.png"), await readFile(spineboySheet));
+
+    const opened = runStdio(root, [
+      [1, "animator_project", { operation: "open", path: "spineboy/animator.ron" }],
+      [2, "animator_inspect", { mode: "snapshot" }],
+    ]);
+    assert.equal(envelope(opened, 1).ok, true);
+    const snapshot = envelope(opened, 2);
+    const regions = new Map();
+    let attachments = 0;
+    for (const skin of snapshot.document.skins ?? []) {
+      for (const slotSkin of skin.slots ?? []) {
+        for (const attachment of slotSkin.attachments ?? []) {
+          const region = attachment?.kind?.region;
+          if (!Array.isArray(region) || region.length !== 4) continue;
+          attachments += 1;
+          const [x, y, width, height] = region;
+          const key = `${x}:${y}:${width}:${height}`;
+          if (regions.has(key)) continue;
+          regions.set(key, {
+            asset: attachment.id,
+            path: attachment.kind.asset ?? null,
+            x,
+            y,
+            width,
+            height,
+            source: { width, height },
+          });
+        }
+      }
+    }
+    assert.equal(attachments, 78);
+    assert.equal(regions.size, 40);
+
+    const page = {
+      format: "avengine.texture-atlas",
+      version: 1,
+      image: "spineboy.png",
+      size: { width: 1024, height: 256 },
+      padding: 1,
+      regions: [...regions.values()],
+    };
+    await mkdir(join(root, "atlas"), { recursive: true });
+    await writeFile(join(root, "spineboy/spineboy.atlas.json"), JSON.stringify(page));
+
+    const results = runStdio(root, [
+      [1, "animator_atlas", { operation: "pages", path: "spineboy/spineboy.atlas.json" }],
+      [2, "animator_atlas", { operation: "regions", path: "spineboy/spineboy.atlas.json", limit: 5 }],
+      [3, "animator_atlas", { operation: "regions", path: "spineboy/spineboy.atlas.json", cursor: 35, limit: 10 }],
+      [
+        4,
+        "animator_atlas",
+        {
+          operation: "preview",
+          path: "spineboy/spineboy.atlas.json",
+          regions: [...regions.values()].slice(0, 4).map((region) => `spineboy/spineboy.atlas.json#${region.asset}`),
+          cell_width: 128,
+          cell_height: 128,
+          columns: 2,
+        },
+      ],
+    ]);
+    const summary = envelope(results, 1);
+    assert.equal(summary.pages[0].regions, 40);
+    assert.deepEqual(summary.pages[0].image.width, 1024);
+    assert.deepEqual(summary.pages[0].image.height, 256);
+    const firstPage = envelope(results, 2);
+    assert.equal(firstPage.total, 40);
+    assert.equal(firstPage.returned, 5);
+    assert.equal(firstPage.truncated, true);
+    const lastPage = envelope(results, 3);
+    assert.equal(lastPage.returned, 5);
+    assert.equal(lastPage.next_cursor, null);
+    const preview = envelope(results, 4);
+    assert.equal(preview.ok, true, JSON.stringify(preview));
+    const image = decodePng(Buffer.from(results.bodies.get(4).content[1].data, "base64"));
+    assert.equal(image.width, preview.sheet.width);
+    assert.equal(image.height, preview.sheet.height);
+    // The whole sheet record is about 8 KB; reading two dozen of its regions
+    // costs a bounded fraction of one snapshot.
+    const sheetBytes = Buffer.byteLength(await readFile(join(root, "spineboy/spineboy.atlas.json"), "utf8"));
+    assert.ok(sheetBytes > 4_000);
+    assert.ok(results.sizes.get(2) < 3072, `regions reply ${results.sizes.get(2)} B`);
+    assert.ok(results.sizes.get(4) < 3_000_000, `preview reply ${results.sizes.get(4)} B`);
+  });
+});

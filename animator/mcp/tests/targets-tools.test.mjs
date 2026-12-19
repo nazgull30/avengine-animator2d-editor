@@ -379,6 +379,7 @@ test('tools.json carries the additive definitions after the legacy nine', () => 
     ...COMPARISON_TOOL_NAMES,
     ...PROJECT_TOOL_NAMES,
     'animator_assets',
+    'animator_atlas',
   ]);
   assert.deepEqual([...LEGACY_TOOL_NAMES], [...STANDALONE_TOOL_NAMES]);
   // The checkpoint tool sits between the additive targets and the asset
@@ -485,6 +486,7 @@ test('the real stdio process advertises and runs the additive tools', async () =
       ...COMPARISON_TOOL_NAMES,
       ...PROJECT_TOOL_NAMES,
       'animator_assets',
+      'animator_atlas',
     ],
   );
 

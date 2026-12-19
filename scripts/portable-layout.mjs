@@ -93,6 +93,7 @@ export const MCP_FILES = [
   "motion-library.mjs",
   "project.mjs",
   "assets.mjs",
+  "atlas.mjs",
   "image-alpha.mjs",
   "parametric-motion.mjs",
   "storyboard.mjs",

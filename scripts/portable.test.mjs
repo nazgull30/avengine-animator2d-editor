@@ -304,6 +304,7 @@ test("ships every MCP module the shipped entry points import", async () => {
   assert.ok(seen.has("project.mjs"), "the project owner must stay reachable from server.mjs");
   assert.ok(seen.has("assets.mjs"), "the standalone asset owner must stay reachable from server.mjs");
   assert.ok(seen.has("image-alpha.mjs"), "the asset owner needs its PNG alpha reader");
+  assert.ok(seen.has("atlas.mjs"), "the atlas reader must stay reachable from server.mjs");
 });
 
 test("generated package.json carries launch entry points only", () => {
