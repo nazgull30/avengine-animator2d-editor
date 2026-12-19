@@ -190,7 +190,6 @@ pub(crate) fn correct_contact_drift_clip(
     }
     // The original local translation at the interval start is the authored
     // base for a clip that had no translation track before this edit.
-    let mut keys_written = 0usize;
     for time_s in &sample_times {
         let sampled = correction
             .sample_at(document, *time_s)
@@ -211,7 +210,6 @@ pub(crate) fn correct_contact_drift_clip(
             value,
             interpolation: Interpolation::Linear,
         });
-        keys_written += 1;
     }
 
     // A key immediately after the interval restores the original authored
@@ -233,8 +231,15 @@ pub(crate) fn correct_contact_drift_clip(
         let gap = boundary - end_s;
         if gap > 0.0 {
             let delta = if gap > 1e-9 { 1e-9 } else { gap * 0.5 };
-            let bridge_time = end_s + delta;
-            if bridge_time > end_s && bridge_time <= boundary {
+            let mut bridge_time = end_s + delta;
+            // Floating-point addition can round the bridge onto the interval end
+            // or onto the next authored key, which collides with a key already
+            // stored at that time. The midpoint of the gap stays strictly
+            // between both when the tiny step does not.
+            if !(bridge_time > end_s && bridge_time < boundary) {
+                bridge_time = end_s + gap * 0.5;
+            }
+            if bridge_time > end_s && bridge_time < boundary {
                 let original_sample = sample_runtime(
                     document,
                     &SampleRequest {
@@ -271,6 +276,14 @@ pub(crate) fn correct_contact_drift_clip(
         }
     }
     baked_keys.sort_by(|a, b| a.time_s.total_cmp(&b.time_s));
+    // The merged list has to stay strictly increasing even when a sampled time
+    // repeats an authored one: a duplicate is written into the document and then
+    // rejected by the next command's validation, which would poison the clip.
+    baked_keys.dedup_by(|later, earlier| later.time_s <= earlier.time_s);
+    let keys_written = baked_keys
+        .iter()
+        .filter(|key| key.time_s >= start_s && key.time_s <= end_s)
+        .count();
 
     let clip = &mut document.clips[clip_index];
     let track = if let Some(index) = clip
