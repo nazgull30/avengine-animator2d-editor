@@ -675,6 +675,7 @@ authored, and a leg that is not a two-link chain refuses it with
 `unsupported_limb_chain`, so an unsupported rig is reported instead of guessed.
 A rig with no authored role answers an empty annotation page. Mapping a role
 label to a binding automatically is still caller work.
+
 ## Filesystem projects
 
 `animator_project` is the only tool that reads or writes a file, it is
@@ -3787,6 +3788,12 @@ therefore serialize instead of one silently dropping the other's entry, and a
 concurrent save and remove leave exactly one coherent outcome. If the index
 write fails after its payload was written, the previous payload is restored or
 the new one removed, so a retried save and a reopened store see one state.
+
+See [`tests/standalone-project-library.mjs`](tests/standalone-project-library.mjs)
+for the shared-root check: one process opens a real project, saves one clip and
+the project file, a second process reopens both and transfers the stored clip
+into the reopened project, and a third process reopens the saved file and finds
+the transferred clip.
 
 `included_nodes` mirrors the editor's partial transfer: the listed source
 joints and their ancestors take part in the joint map, only the listed joints

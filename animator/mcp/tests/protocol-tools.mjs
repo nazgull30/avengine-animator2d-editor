@@ -1465,7 +1465,14 @@ test('the advertised list stays inside its size budget', () => {
   // description and a shared `sample_count` shape (274 B measured on the apply
   // definition) to both projections, so both stay under the same 42 KiB and
   // 66 KiB ceilings without another step instead of hiding the repair switch.
-  const legacyKiB = 43; // 44032 B; the merged motion and library surfaces widen it
+  //
+  // The planted gait controls on `walk_cycle` add their closed request members
+  // to the `animator_generate` definition in both projections, and the merged
+  // motion, cross-rig and filesystem library surfaces widen both lists too, so
+  // each ceiling takes one measured 1 KiB step, to 43 KiB (44032 B) and
+  // 67 KiB (68608 B), instead of dropping the gait, a library action or a
+  // definition.
+  const legacyKiB = 43; // 44032 B; the gait and library surfaces widened the lists
   const checkpointKiB = 2; // 2048 B, 191 B of headroom over 1857 B
   const reachKiB = 2; // 2048 B, 953 B of headroom over 1095 B
   const variantKiB = 2; // 2048 B, 381 B of headroom over 1667 B
@@ -1473,7 +1480,7 @@ test('the advertised list stays inside its size budget', () => {
   const comparisonKiB = 4; // 4096 B, the comparison planner is a compact closed schema
   const nativeKiB = 2; // 2048 B, the native preview is a compact closed schema
   const libraryKiB = 6; // 6144 B, the motion library advertises one closed shape per action
-  const bridgeKiB = 67; // 68608 B; the merged generator and library surfaces widen it
+  const bridgeKiB = 67; // 68608 B; the generator kinds, planners, gait and libraries widen it
   const motionKiB = 2; // 2048 B, the parametric motion tool is a compact closed schema
   const bridgeSurface = tools.filter(
     (tool) =>
