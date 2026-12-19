@@ -41,7 +41,10 @@ test("atlas viewer shows pages, regions, alpha and names without editing", async
     const origin = server.resolvedUrls.local[0];
     browser = await chromium.launch({
       executablePath: process.env.CHROMIUM_PATH,
-      args: ["--enable-unsafe-swiftshader"],
+      // Real GPU path on the Metal host: no forced SwiftShader. The viewer
+      // itself paints on a 2D canvas, so the adapter is probed and logged
+      // rather than required by every machine that runs this check.
+      args: ["--enable-unsafe-webgpu", "--use-angle=metal"],
     });
     const page = await browser.newPage({
       viewport: { width: 1280, height: 820 },
@@ -58,6 +61,21 @@ test("atlas viewer shows pages, regions, alpha and names without editing", async
     );
     await page.goto(origin + "atlas-viewer-test.html");
     await page.waitForFunction(() => window.fixture);
+    // Probe the real adapter before the viewer paints anything.
+    const gpu = await page.evaluate(async () => {
+      if (!navigator.gpu) return { webgpu: false, adapter: null };
+      const adapter = await navigator.gpu.requestAdapter();
+      return {
+        webgpu: true,
+        adapter: adapter ? (adapter.info?.vendor ?? "present") : null,
+        architecture: adapter?.info?.architecture ?? null,
+      };
+    });
+    console.log(`GPU ${JSON.stringify(gpu)}`);
+    if (process.env.ATLAS_REQUIRE_WEBGPU) {
+      assert.equal(gpu.webgpu, true, "navigator.gpu is available");
+      assert.ok(gpu.adapter, `a real WebGPU adapter, got ${JSON.stringify(gpu)}`);
+    }
     await page.evaluate(() => window.fixture.load());
 
     // The Project menu is the discovery path a person uses.
@@ -202,6 +220,85 @@ test("atlas viewer shows pages, regions, alpha and names without editing", async
     await page.screenshot({ path: `${captures}/atlas-viewer-alpha.png` });
     await page.getByRole("button", { name: "Alpha only" }).click();
     await page.waitForFunction(() => window.fixture.view().alpha === "off");
+
+    // Regression: one packed rectangle, two alias rows. `hand.left` (hand
+    // slot, image) and `body.torso` (body slot, mesh) share 8, 8, 24 × 16, so
+    // the caption, outline and details must follow the row a person selected
+    // instead of the first alias in document order. Neither selection may
+    // mutate the project the viewer was handed.
+    const documentBefore = await page.evaluate(() => window.fixture.documentState());
+    await page.getByRole("button", { name: "Fit page" }).click();
+    await page.getByRole("option", { name: /left hand/ }).click();
+    await page.waitForFunction(() =>
+      window.fixture.view().captions?.startsWith("left hand"),
+    );
+    let alias = await page.evaluate(() => window.fixture.view());
+    assert.equal(alias.selected, "default/hand/hand.left");
+    assert.match(await page.getByLabel("Region details").textContent(), /hand\.left/);
+    assert.doesNotMatch(
+      await page.getByLabel("Region details").textContent(),
+      /body\.torso/,
+    );
+    await page.screenshot({ path: `${captures}/atlas-viewer-alias-left.png` });
+
+    await page.getByRole("option", { name: /torso/ }).click();
+    await page.waitForFunction(() => window.fixture.view().captions?.startsWith("torso"));
+    alias = await page.evaluate(() => window.fixture.view());
+    assert.equal(alias.selected, "default/body/body.torso");
+    assert.match(await page.getByLabel("Region details").textContent(), /body\.torso/);
+    assert.doesNotMatch(
+      await page.getByLabel("Region details").textContent(),
+      /hand\.left/,
+    );
+    await page.screenshot({ path: `${captures}/atlas-viewer-alias-torso.png` });
+
+    // The alpha view keeps the same caption priority for the selected row.
+    await page.getByRole("button", { name: "Alpha only" }).click();
+    await page.waitForFunction(() => window.fixture.view().alpha === "on");
+    await page.waitForFunction(() => window.fixture.view().captions?.startsWith("torso"));
+    await page.screenshot({ path: `${captures}/atlas-viewer-alias-alpha.png` });
+    await page.getByRole("button", { name: "Alpha only" }).click();
+    await page.waitForFunction(() => window.fixture.view().alpha === "off");
+
+    // Rows on a shared rectangle carry slot and skin, so duplicates differ in
+    // the list without relying on a potentially identical name.
+    const leftRow = page.getByRole("option", { name: /left hand/ });
+    assert.match(await leftRow.textContent(), /Hand/);
+    assert.match(await leftRow.getAttribute("title"), /hand\.left · Hand · Default/);
+    assert.match(
+      await page.getByRole("option", { name: /torso/ }).textContent(),
+      /Body/,
+    );
+
+    assert.equal(
+      await page.evaluate(() => window.fixture.documentState()),
+      documentBefore,
+      "selecting both aliases left the project untouched",
+    );
+
+    // Clicking the shared cell walks its aliases, so the page reaches both.
+    await page.getByRole("button", { name: "Fit page" }).click();
+    const sharedPoint = await page.evaluate(() => {
+      const view = window.fixture.view();
+      return { x: view.x + 20 * view.zoom, y: view.y + 16 * view.zoom };
+    });
+    const sharedBox = await page.locator(".atlasViewerStage canvas").boundingBox();
+    await page.mouse.click(sharedBox.x + sharedPoint.x, sharedBox.y + sharedPoint.y);
+    await page.waitForFunction(
+      () => window.fixture.view().selected === "default/hand/hand.left",
+    );
+    const afterFirstClick = await page.evaluate(() => window.fixture.view());
+    await page.getByRole("button", { name: "Fit page" }).click();
+    await page.mouse.click(sharedBox.x + sharedPoint.x, sharedBox.y + sharedPoint.y);
+    await page.waitForFunction(
+      () => window.fixture.view().selected === "default/body/body.torso",
+    );
+    await page.waitForFunction(() => window.fixture.view().captions?.startsWith("torso"));
+    await page.screenshot({ path: `${captures}/atlas-viewer-alias-cycle.png` });
+    assert.notEqual(
+      (await page.evaluate(() => window.fixture.view())).selected,
+      afterFirstClick.selected,
+    );
 
     // Wheel zoom keeps the pointer anchored, and dragging pans the page.
     await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);

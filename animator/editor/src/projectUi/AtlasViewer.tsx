@@ -27,9 +27,10 @@ import type { ImageAssets } from "../imageAssets";
 import type { DecodedRgba } from "../decodedImage";
 import { browserLanguage, subscribeLanguage } from "../renderer/choice";
 import {
+  atlasRegionKey,
   buildAtlasPages,
   filterRegions,
-  regionAtPixel,
+  regionsAtPixel,
   type AtlasPage,
   type AtlasPageRegion,
   type AtlasSkin,
@@ -261,7 +262,26 @@ export function AtlasViewer({
 
   const regions = current?.regions ?? [];
   const shown = useMemo(() => filterRegions(regions, query), [regions, query]);
-  const selectedRegion = regions.find((region) => region.attachment === selected) ?? null;
+  const selectedRegion =
+    regions.find((region) => atlasRegionKey(region) === selected) ?? null;
+  // Rectangles shared by several attachments: their rows need the slot and
+  // skin in the subtitle, because the name alone is ambiguous.
+  const shared = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const region of regions) {
+      const key = region.source
+        ? `${region.source.x},${region.source.y},${region.source.width},${region.source.height}`
+        : "unknown";
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+    }
+    return counts;
+  }, [regions]);
+  const isShared = (region: AtlasPageRegion) =>
+    (shared.get(
+      region.source
+        ? `${region.source.x},${region.source.y},${region.source.width},${region.source.height}`
+        : "unknown",
+    ) ?? 0) > 1;
 
   /** Fit the page inside the stage, centred, with a small margin. */
   const fit = useCallback(
@@ -368,8 +388,22 @@ export function AtlasViewer({
   );
 
   function choose(region: AtlasPageRegion) {
-    setSelected(region.attachment);
+    setSelected(atlasRegionKey(region));
     zoomTo(region);
+  }
+  /**
+   * A click walks the aliases of one packed cell: the smallest match first,
+   * then the next row under the same pixel, so a rectangle shared by two
+   * attachments can reach both from the page and not only from the list.
+   */
+  function chooseAtPixel(x: number, y: number) {
+    const hits = regionsAtPixel(regions, x, y);
+    if (!hits.length) {
+      setSelected(null);
+      return;
+    }
+    const at = hits.findIndex((region) => atlasRegionKey(region) === selected);
+    choose(hits[(at + 1) % hits.length]);
   }
 
   // Paint: checkerboard, page bitmap, outlines, labels and the selection.
@@ -391,6 +425,7 @@ export function AtlasViewer({
     element.dataset.regions = String(regions.length);
     element.dataset.alpha = alpha ? "on" : "off";
     element.dataset.pixels = pixels ? "yes" : "no";
+    element.dataset.selected = selected ?? "";
 
     const size = current.size;
     if (size) {
@@ -440,17 +475,27 @@ export function AtlasViewer({
       }
     }
 
-    // Outlines stay one and a half screen pixels wide at every zoom.
+    // Outlines stay one and a half screen pixels wide at every zoom. The
+    // selected region is stroked last, so it is never hidden under an alias
+    // that shares its packed rectangle.
     if (outlines && size) {
       context.setTransform(ratio, 0, 0, ratio, 0, 0);
       context.lineWidth = 1.5;
-      for (const region of regions) {
+      const order = selectedRegion
+        ? [
+            ...regions.filter(
+              (region) => atlasRegionKey(region) !== atlasRegionKey(selectedRegion),
+            ),
+            selectedRegion,
+          ]
+        : regions;
+      for (const region of order) {
         if (!region.source) continue;
         const x = view.x + region.source.x * view.zoom;
         const y = view.y + region.source.y * view.zoom;
         const w = region.source.width * view.zoom;
         const h = region.source.height * view.zoom;
-        const active = region.attachment === selected;
+        const active = atlasRegionKey(region) === selected;
         context.strokeStyle = active ? SELECTED : OUTLINE;
         if (active) {
           context.fillStyle = "#ffd16622";
@@ -460,20 +505,34 @@ export function AtlasViewer({
       }
     }
 
+    // Captions follow the same priority: the selected region's name is boxed
+    // first, so a rectangle shared by two attachments is named for the row
+    // the list and details show instead of the first alias in document order.
     if (labels && size) {
       context.setTransform(ratio, 0, 0, ratio, 0, 0);
       context.font = "11px system-ui, sans-serif";
       context.textBaseline = "top";
       const drawn: { x: number; y: number; width: number; height: number }[] = [];
-      for (const region of regions) {
+      const painted: string[] = [];
+      const order = selectedRegion
+        ? [
+            selectedRegion,
+            ...regions.filter(
+              (region) => atlasRegionKey(region) !== atlasRegionKey(selectedRegion),
+            ),
+          ]
+        : regions;
+      for (const region of order) {
         if (!region.source) continue;
+        const active = atlasRegionKey(region) === selected;
         const x = view.x + region.source.x * view.zoom;
         const y = view.y + region.source.y * view.zoom;
         const w = region.source.width * view.zoom;
         const h = region.source.height * view.zoom;
-        if (w < 26 || h < 11) continue;
-        const label = region.name || region.attachment;
-        const textWidth = Math.min(w - 4, context.measureText(label).width + 6);
+        if (w < (active ? 16 : 26) || h < 11) continue;
+        const label = fitCaption(context, region.name || region.attachment, w - 6);
+        if (!label) continue;
+        const textWidth = context.measureText(label).width + 6;
         const box = { x, y, width: textWidth, height: 14 };
         if (
           box.x > width ||
@@ -493,11 +552,15 @@ export function AtlasViewer({
         )
           continue;
         drawn.push(box);
+        painted.push(label);
         context.fillStyle = "#101218cc";
         context.fillRect(box.x, box.y, box.width, box.height);
-        context.fillStyle = region.attachment === selected ? SELECTED : "#d9dce4";
-        context.fillText(label, box.x + 3, box.y + 2, box.width - 6);
+        context.fillStyle = active ? SELECTED : "#d9dce4";
+        context.fillText(label, box.x + 3, box.y + 2);
       }
+      element.dataset.captions = painted.join("|");
+    } else {
+      element.dataset.captions = "";
     }
   }, [
     alpha,
@@ -508,9 +571,30 @@ export function AtlasViewer({
     pixels,
     regions,
     selected,
+    selectedRegion,
     view,
     viewport,
   ]);
+
+  /**
+   * A caption that fits its rectangle instead of being squeezed into it: a
+   * canvas `maxWidth` condenses glyphs, which is unreadable when zoomed out.
+   * The name is shortened with an ellipsis, or dropped when nothing fits.
+   */
+  function fitCaption(
+    context: CanvasRenderingContext2D,
+    label: string,
+    maxWidth: number,
+  ) {
+    if (maxWidth < 8) return "";
+    if (context.measureText(label).width <= maxWidth) return label;
+    const ellipsis = "…";
+    for (let end = label.length - 1; end > 0; end -= 1) {
+      const candidate = label.slice(0, end) + ellipsis;
+      if (context.measureText(candidate).width <= maxWidth) return candidate;
+    }
+    return "";
+  }
 
   function pointerPosition(event: {
     currentTarget: HTMLCanvasElement;
@@ -716,9 +800,7 @@ export function AtlasViewer({
                   const point = pointerPosition(event);
                   const pixel = pagePixel(point.x, point.y);
                   if (!pixel) return;
-                  const hit = regionAtPixel(regions, pixel.x, pixel.y);
-                  if (hit) choose(hit);
-                  else setSelected(null);
+                  chooseAtPixel(pixel.x, pixel.y);
                 }}
                 onPointerCancel={() => {
                   drag.current = null;
@@ -775,24 +857,30 @@ export function AtlasViewer({
                   aria-label={text.regions}
                   role="listbox"
                 >
-                  {shown.map((region) => (
-                    <li key={`${region.skin}/${region.slot}/${region.attachment}`}>
-                      <button
-                        type="button"
-                        role="option"
-                        aria-selected={region.attachment === selected}
-                        title={`${region.attachment} · ${region.slotName}`}
-                        onClick={() => choose(region)}
-                      >
-                        <span className="atlasViewerName">
-                          {region.name || region.attachment}
-                        </span>
-                        <span className="atlasViewerMeta">
-                          {region.kind} · {sizeText(region.source)}
-                        </span>
-                      </button>
-                    </li>
-                  ))}
+                  {shown.map((region) => {
+                    const key = atlasRegionKey(region);
+                    return (
+                      <li key={key}>
+                        <button
+                          type="button"
+                          role="option"
+                          aria-selected={key === selected}
+                          title={`${region.attachment} · ${region.slotName} · ${region.skinName}`}
+                          onClick={() => choose(region)}
+                        >
+                          <span className="atlasViewerName">
+                            {region.name || region.attachment}
+                          </span>
+                          <span className="atlasViewerMeta">
+                            {region.kind} · {sizeText(region.source)}
+                            {isShared(region)
+                              ? ` · ${region.slotName} · ${region.skinName}`
+                              : ""}
+                          </span>
+                        </button>
+                      </li>
+                    );
+                  })}
                 </ul>
               )}
               {selectedRegion ? (

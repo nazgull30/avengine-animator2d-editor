@@ -243,29 +243,50 @@ export function filterRegions(
   );
 }
 
+/** Stable identity of one region row: its skin, slot and attachment id. */
+export function atlasRegionKey(region: AtlasPageRegion) {
+  return `${region.skin}/${region.slot}/${region.attachment}`;
+}
+
+/**
+ * Every region under one page pixel, smallest first and then by stable row
+ * key. A rectangle shared by several attachments keeps a fixed order, so a
+ * caller can walk the aliases of one packed cell instead of only the first.
+ */
+export function regionsAtPixel(
+  regions: readonly AtlasPageRegion[],
+  x: number,
+  y: number,
+): AtlasPageRegion[] {
+  const area = (region: AtlasPageRegion) =>
+    region.source ? region.source.width * region.source.height : Infinity;
+  return regions
+    .filter((region) => {
+      if (!region.source) return false;
+      const { source } = region;
+      return (
+        x >= source.x &&
+        y >= source.y &&
+        x < source.x + source.width &&
+        y < source.y + source.height
+      );
+    })
+    .sort(
+      (a, b) =>
+        area(a) - area(b) ||
+        (atlasRegionKey(a) < atlasRegionKey(b)
+          ? -1
+          : atlasRegionKey(a) > atlasRegionKey(b)
+            ? 1
+            : 0),
+    );
+}
+
 /** Region under one page pixel, choosing the smallest match for shared cells. */
 export function regionAtPixel(
   regions: readonly AtlasPageRegion[],
   x: number,
   y: number,
 ): AtlasPageRegion | null {
-  let found: AtlasPageRegion | null = null;
-  for (const region of regions) {
-    if (!region.source) continue;
-    const { source } = region;
-    if (
-      x < source.x ||
-      y < source.y ||
-      x >= source.x + source.width ||
-      y >= source.y + source.height
-    )
-      continue;
-    if (
-      !found ||
-      !found.source ||
-      source.width * source.height < found.source.width * found.source.height
-    )
-      found = region;
-  }
-  return found;
+  return regionsAtPixel(regions, x, y)[0] ?? null;
 }

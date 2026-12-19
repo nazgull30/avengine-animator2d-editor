@@ -34,8 +34,14 @@ async function loadPages() {
   return import(pathToFileURL(file).href);
 }
 
-const { buildAtlasPages, filterRegions, regionAtPixel, atlasPageAssets } =
-  await loadPages();
+const {
+  buildAtlasPages,
+  filterRegions,
+  regionAtPixel,
+  regionsAtPixel,
+  atlasRegionKey,
+  atlasPageAssets,
+} = await loadPages();
 
 const pivot = (x = 0, y = 0, rotation_rad = 0) => ({
   offset: { x, y },
@@ -221,6 +227,29 @@ test("a pixel hit picks the smallest containing region", () => {
   assert.equal(regionAtPixel(sheet.regions, 4, 4).attachment, "body.torso");
   assert.equal(regionAtPixel(sheet.regions, 63, 47), null);
   assert.equal(regionAtPixel(sheet.regions, -1, 0), null);
+});
+
+test("two aliases on one rectangle keep separate rows and a stable hit order", () => {
+  const sheet = buildAtlasPages(fixture()).find((page) => page.asset === "sheet");
+  const left = sheet.regions.find((region) => region.attachment === "hand.left");
+  const right = sheet.regions.find((region) => region.attachment === "hand.right");
+  // Same packed rectangle, different slots rows: identity is not the id alone.
+  assert.deepEqual(left.source, right.source);
+  assert.equal(atlasRegionKey(left), "default/hand/hand.left");
+  assert.equal(atlasRegionKey(right), "default/hand/hand.right");
+  assert.notEqual(atlasRegionKey(left), atlasRegionKey(right));
+  const hits = regionsAtPixel(sheet.regions, 40, 4);
+  // Both aliases sit on the same cell, and the smaller rectangle still first.
+  assert.deepEqual(
+    hits.map(atlasRegionKey),
+    ["default/hand/hand.left", "default/hand/hand.right"],
+  );
+  assert.equal(hits.length, 2);
+  // A different cell reaches only its own rectangle.
+  assert.deepEqual(
+    regionsAtPixel(sheet.regions, 4, 4).map(atlasRegionKey),
+    ["alt/body/body.torso"],
+  );
 });
 
 test("an empty project has no pages and no regions", () => {

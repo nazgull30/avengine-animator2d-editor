@@ -36,7 +36,8 @@ test("atlas viewer reads the shipped Spineboy page without editing it", async ()
     const origin = server.resolvedUrls.local[0];
     browser = await chromium.launch({
       executablePath: process.env.CHROMIUM_PATH,
-      args: ["--enable-unsafe-swiftshader"],
+      // Real GPU path on the Metal host, as in the fixture check.
+      args: ["--enable-unsafe-webgpu", "--use-angle=metal"],
     });
     const page = await browser.newPage({
       viewport: { width: 1440, height: 900 },

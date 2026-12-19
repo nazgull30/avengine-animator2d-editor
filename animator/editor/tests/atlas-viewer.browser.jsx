@@ -248,7 +248,19 @@ window.fixture = {
   view() {
     const canvas = document.querySelector(".atlasViewerStage canvas");
     const [zoom, x, y] = canvas.dataset.view.split(",").map(Number);
-    return { zoom, x, y, regions: Number(canvas.dataset.regions), alpha: canvas.dataset.alpha };
+    return {
+      zoom,
+      x,
+      y,
+      regions: Number(canvas.dataset.regions),
+      alpha: canvas.dataset.alpha,
+      selected: canvas.dataset.selected,
+      captions: canvas.dataset.captions,
+    };
+  },
+  /** The fixture project exactly as the viewer received it. */
+  documentState() {
+    return JSON.stringify({ document: projectDocument, textures });
   },
   /** True when any pixel in a small box around a CSS point is close to `rgb`. */
   hasColourNear(cssX, cssY, rgb, radius = 2) {
