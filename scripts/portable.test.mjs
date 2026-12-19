@@ -700,6 +700,240 @@ test("the extracted package saves a project asset that a fresh process reopens",
   }
 });
 
+test("extracted portable package decodes WebP textures for asset and atlas pixel tools", async () => {
+  const root = await makeFixture();
+  const workspace = await tempDir("portable-webp-");
+  const folder = path.join(workspace, "extracted build with spaces");
+  const projectDir = path.join(workspace, "webp project");
+  try {
+    const { buffer } = await buildPortableArchive({ root });
+    const entries = readZip(buffer);
+    const prefix = `${PORTABLE_FOLDER}/`;
+    for (const entry of entries) {
+      assert.ok(entry.name.startsWith(prefix), `${entry.name} escapes the portable folder`);
+      assert.ok(!entry.name.includes("/node_modules/"), `${entry.name} requires an installed dependency`);
+      assert.ok(!entry.name.endsWith(".node"), `${entry.name} is a native add-on`);
+      assert.ok(!entry.name.includes("/target/"), `${entry.name} is build output`);
+    }
+    const notices = entries
+      .find((entry) => entry.name === `${prefix}THIRD_PARTY_NOTICES.md`)
+      .data.toString("utf8");
+    assert.match(notices, /image-webp/);
+    assert.match(notices, /byteorder-lite/);
+
+    for (const entry of entries) {
+      const target = path.join(folder, ...entry.name.split("/"));
+      await mkdir(path.dirname(target), { recursive: true });
+      await writeFile(target, entry.data);
+    }
+    const fixtureDir = path.join(REPO_ROOT, "animator/crates/image/tests/fixtures");
+    const heroWebp = await readFile(path.join(fixtureDir, "lossless_alpha.webp"));
+    const sheetWebp = await readFile(path.join(fixtureDir, "lossy_alpha.webp"));
+    await mkdir(path.join(projectDir, "textures"), { recursive: true });
+    await writeFile(path.join(projectDir, "textures/hero.webp"), heroWebp);
+    await writeFile(path.join(projectDir, "sheet.webp"), sheetWebp);
+    await writeFile(
+      path.join(projectDir, "animator.json"),
+      JSON.stringify({
+        schema_version: 1,
+        name: "WebP asset project",
+        units: { pixels_per_unit: 1 },
+        skeleton: {
+          nodes: [
+            {
+              id: "root",
+              name: "Root",
+              parent: null,
+              rest: {
+                translation: { x: 0, y: 0 },
+                rotation_rad: 0,
+                scale: { x: 1, y: 1 },
+              },
+              local: {
+                translation: { x: 0, y: 0 },
+                rotation_rad: 0,
+                scale: { x: 1, y: 1 },
+              },
+              length: null,
+            },
+          ],
+        },
+        slots: [
+          {
+            id: "body",
+            name: "Body",
+            bone: "root",
+            layer: "base",
+            default_attachment: "body_image",
+            draw_order: 0,
+          },
+        ],
+        skins: [
+          {
+            id: "default",
+            name: "Default",
+            slots: [
+              {
+                slot: "body",
+                attachments: [
+                  {
+                    id: "body_image",
+                    name: "Body",
+                    pivot: { offset: { x: 0, y: 0 }, rotation_rad: 0 },
+                    kind: {
+                      kind: "image",
+                      asset: "hero",
+                      region: null,
+                      size: { x: 4, y: 3 },
+                    },
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+        default_skin: "default",
+        constraints: [],
+        layers: [{ id: "base", name: "Base", visible: true, locked: false, mask: null }],
+        masks: [],
+        clips: [
+          {
+            id: "hold",
+            name: "Hold",
+            duration_s: 1,
+            looping: false,
+            mask: null,
+            transform_tracks: [],
+            attachment_tracks: [],
+            draw_order_tracks: [],
+            events: [],
+          },
+        ],
+        poses: [],
+        segment_masses: [],
+        contact_points: [],
+        textures: { hero: "textures/hero.webp" },
+      }),
+    );
+    await writeFile(
+      path.join(projectDir, "atlas.json"),
+      JSON.stringify({
+        format: "avengine.texture-atlas",
+        version: 1,
+        image: "sheet.webp",
+        size: { width: 8, height: 8 },
+        padding: 0,
+        regions: [{ asset: "quad", x: 0, y: 0, width: 4, height: 4, source: { width: 4, height: 4 } }],
+      }),
+    );
+
+    const serverPath = path.join(folder, PORTABLE_FOLDER, "animator/mcp/server.mjs");
+    // Clean-machine environment: no installed dependencies, no host PATH
+    // lookup, no bridge and no native preview sidecar. WebP pixels must come
+    // from the WebAssembly package inside the extracted folder.
+    const env = {
+      ...process.env,
+      AVENGINE_ANIMATOR_MCP_PROJECT_ROOT: projectDir,
+      PATH: "",
+    };
+    delete env.AVENGINE_ANIMATOR_MCP_BRIDGE;
+    delete env.AVENGINE_ANIMATOR_NATIVE_PREVIEW;
+    delete env.AVENGINE_ANIMATOR_NATIVE_PREVIEW_ROOT;
+    delete env.NODE_PATH;
+
+    const initialize = {
+      jsonrpc: "2.0",
+      id: 0,
+      method: "initialize",
+      params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "portable-webp", version: "1" } },
+    };
+    const call = (id, name, args) => ({
+      jsonrpc: "2.0",
+      id,
+      method: "tools/call",
+      params: { name, arguments: args },
+    });
+    const answer = await callStdio(
+      serverPath,
+      [
+        initialize,
+        call(1, "animator_project", { operation: "open", path: "animator.json" }),
+        call(2, "animator_assets", { action: "list", include_sha256: true }),
+        call(3, "animator_assets", {
+          action: "convert",
+          base_revision: 0,
+          slot: "body",
+          attachment: "body_image",
+          threshold: 0.4,
+          grid_step: 1,
+        }),
+        call(4, "animator_inspect", { mode: "snapshot" }),
+        call(5, "animator_atlas", { operation: "regions", paths: ["atlas.json"] }),
+        call(6, "animator_atlas", { operation: "suggest", path: "atlas.json", min_area: 1 }),
+        call(7, "animator_atlas", {
+          operation: "preview",
+          paths: ["atlas.json"],
+          regions: ["atlas.json#quad"],
+          cell_width: 64,
+          cell_height: 64,
+          columns: 1,
+        }),
+      ],
+      env,
+    );
+    const body = (index) => JSON.parse(answer[index].result.content[0].text);
+
+    const opened = body(1);
+    assert.equal(opened.ok, true, JSON.stringify(opened));
+    assert.equal(opened.revision, 0);
+    const listed = body(2);
+    assert.equal(listed.ok, true, JSON.stringify(listed));
+    const hero = listed.assets.find((asset) => asset.asset === "hero");
+    assert.ok(hero, "the WebP texture is listed");
+    assert.equal(hero.mime, "image/webp");
+    assert.equal(hero.bound, true);
+    assert.deepEqual([hero.width, hero.height], [4, 3]);
+    assert.equal(hero.sha256, sha256Bytes(heroWebp));
+
+    const converted = body(3);
+    assert.equal(converted.ok, true, JSON.stringify(converted));
+    assert.equal(converted.revision, 1);
+    assert.deepEqual(converted.mask, { width: 4, height: 3 });
+    assert.ok(converted.vertices > 0);
+    const snapshot = body(4);
+    assert.equal(snapshot.ok, true, JSON.stringify(snapshot));
+    assert.equal(snapshot.document.skins[0].slots[0].attachments[0].kind.kind, "mesh");
+
+    const regions = body(5);
+    assert.equal(regions.ok, true, JSON.stringify(regions));
+    assert.deepEqual(regions.rows[0].alpha, { covered: 16, opaque: 16, coverage: 1, bbox: [0, 0, 4, 4] });
+    const suggestions = body(6);
+    assert.equal(suggestions.ok, true, JSON.stringify(suggestions));
+    assert.deepEqual(suggestions.sheet, { path: "sheet.webp", width: 8, height: 8 });
+    assert.ok(suggestions.total >= 1);
+    for (const row of suggestions.rows) {
+      assert.ok(row.rect.x + row.rect.width <= 8);
+      assert.ok(row.rect.y + row.rect.height <= 8);
+    }
+    const preview = body(7);
+    assert.equal(preview.ok, true, JSON.stringify(preview));
+    assert.equal(preview.returned, 1);
+    assert.deepEqual(preview.cells[0].alpha.bbox, [0, 0, 4, 4]);
+    const image = answer[7].result.content.find((part) => part.type === "image");
+    assert.ok(image, "the WebP atlas preview returns a PNG image");
+    const png = Buffer.from(image.data, "base64");
+    assert.deepEqual(
+      [...png.subarray(0, 8)],
+      [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a],
+    );
+    assert.equal(png.readUInt32BE(16), preview.sheet.width);
+    assert.equal(png.readUInt32BE(20), preview.sheet.height);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
 test("extracted portable package generates a pose preset, previews it natively and undoes without a browser", async (t) => {
   // `process.env` lets a host that built the sidecar run this check; without an
   // override, discovery still searches only this checkout's build outputs.
