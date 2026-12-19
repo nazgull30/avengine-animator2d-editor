@@ -1,0 +1,395 @@
+(
+    schema_version: 2,
+    name: "Motion Quality Stylized",
+    units: (
+        pixels_per_unit: 1.0,
+    ),
+    skeleton: (
+        nodes: [
+            (
+                id: "root",
+                name: "Root",
+                parent: None,
+                rest: (
+                    translation: (
+                        x: 0.0,
+                        y: 0.0,
+                    ),
+                    rotation_rad: 0.0,
+                    scale: (
+                        x: 1.0,
+                        y: 1.0,
+                    ),
+                ),
+                local: (
+                    translation: (
+                        x: 0.0,
+                        y: 0.0,
+                    ),
+                    rotation_rad: 0.0,
+                    scale: (
+                        x: 1.0,
+                        y: 1.0,
+                    ),
+                ),
+                length: None,
+            ),
+            (
+                id: "hips",
+                name: "Hips",
+                parent: Some("root"),
+                rest: (
+                    translation: (
+                        x: 0.0,
+                        y: 60.0,
+                    ),
+                    rotation_rad: 0.0,
+                    scale: (
+                        x: 1.0,
+                        y: 1.0,
+                    ),
+                ),
+                local: (
+                    translation: (
+                        x: 0.0,
+                        y: 60.0,
+                    ),
+                    rotation_rad: 0.0,
+                    scale: (
+                        x: 1.0,
+                        y: 1.0,
+                    ),
+                ),
+                length: None,
+            ),
+            (
+                id: "arm",
+                name: "Arm",
+                parent: Some("hips"),
+                rest: (
+                    translation: (
+                        x: 40.0,
+                        y: 0.0,
+                    ),
+                    rotation_rad: 0.0,
+                    scale: (
+                        x: 1.0,
+                        y: 1.0,
+                    ),
+                ),
+                local: (
+                    translation: (
+                        x: 40.0,
+                        y: 0.0,
+                    ),
+                    rotation_rad: 0.0,
+                    scale: (
+                        x: 1.0,
+                        y: 1.0,
+                    ),
+                ),
+                length: Some(40.0),
+            ),
+            (
+                id: "tip",
+                name: "Tip",
+                parent: Some("arm"),
+                rest: (
+                    translation: (
+                        x: 40.0,
+                        y: 0.0,
+                    ),
+                    rotation_rad: 0.0,
+                    scale: (
+                        x: 1.0,
+                        y: 1.0,
+                    ),
+                ),
+                local: (
+                    translation: (
+                        x: 40.0,
+                        y: 0.0,
+                    ),
+                    rotation_rad: 0.0,
+                    scale: (
+                        x: 1.0,
+                        y: 1.0,
+                    ),
+                ),
+                length: Some(40.0),
+            ),
+        ],
+    ),
+    slots: [
+        (
+            id: "hips_slot",
+            name: "Hips Slot",
+            bone: "hips",
+            layer: "base",
+            default_attachment: Some("hips"),
+            draw_order: 0,
+        ),
+        (
+            id: "arm_slot",
+            name: "Arm Slot",
+            bone: "arm",
+            layer: "base",
+            default_attachment: Some("arm"),
+            draw_order: 1,
+        ),
+        (
+            id: "tip_slot",
+            name: "Tip Slot",
+            bone: "tip",
+            layer: "base",
+            default_attachment: Some("tip"),
+            draw_order: 2,
+        ),
+    ],
+    skins: [
+        (
+            id: "bench",
+            name: "Bench",
+            slots: [
+                (
+                    slot: "hips_slot",
+                    attachments: [
+                        (
+                            id: "hips",
+                            name: "Hips",
+                            pivot: (
+                                offset: (
+                                    x: 0.0,
+                                    y: 0.0,
+                                ),
+                                rotation_rad: 0.0,
+                            ),
+                            kind: (
+                                kind: "rect",
+                                size: (
+                                    x: 48.0,
+                                    y: 32.0,
+                                ),
+                            ),
+                        ),
+                    ],
+                ),
+                (
+                    slot: "arm_slot",
+                    attachments: [
+                        (
+                            id: "arm",
+                            name: "Arm",
+                            pivot: (
+                                offset: (
+                                    x: 0.0,
+                                    y: 0.0,
+                                ),
+                                rotation_rad: 0.0,
+                            ),
+                            kind: (
+                                kind: "rect",
+                                size: (
+                                    x: 40.0,
+                                    y: 10.0,
+                                ),
+                            ),
+                        ),
+                    ],
+                ),
+                (
+                    slot: "tip_slot",
+                    attachments: [
+                        (
+                            id: "tip",
+                            name: "Tip",
+                            pivot: (
+                                offset: (
+                                    x: 0.0,
+                                    y: 0.0,
+                                ),
+                                rotation_rad: 0.0,
+                            ),
+                            kind: (
+                                kind: "circle",
+                                radius: 10.0,
+                            ),
+                        ),
+                    ],
+                ),
+            ],
+        ),
+    ],
+    default_skin: "bench",
+    constraints: [],
+    layers: [
+        (
+            id: "base",
+            name: "Base",
+            visible: true,
+            locked: false,
+            mask: None,
+        ),
+    ],
+    masks: [],
+    clips: [
+        (
+            id: "idle_breath",
+            name: "Idle Breath",
+            duration_s: 2.0,
+            looping: true,
+            mask: None,
+            transform_tracks: [
+                (
+                    node: "hips",
+                    translation: [],
+                    rotation: [
+                        (
+                            time_s: 0.0,
+                            value: 0.0,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 0.05,
+                            value: 0.0,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 0.3,
+                            value: 0.12,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 0.8,
+                            value: 0.12,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 1.4,
+                            value: 0.0,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 2.0,
+                            value: 0.0,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                    ],
+                    scale: [],
+                ),
+                (
+                    node: "arm",
+                    translation: [],
+                    rotation: [
+                        (
+                            time_s: 0.0,
+                            value: 0.0,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 0.17,
+                            value: 0.0,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 0.47,
+                            value: 0.18,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 0.97,
+                            value: 0.18,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 1.57,
+                            value: 0.0,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 2.0,
+                            value: 0.0,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                    ],
+                    scale: [],
+                ),
+            ],
+            attachment_tracks: [],
+            draw_order_tracks: [],
+            events: [],
+        ),
+        (
+            id: "stylized_snap",
+            name: "Stylized Snap",
+            duration_s: 0.8,
+            looping: true,
+            mask: None,
+            transform_tracks: [
+                (
+                    node: "hips",
+                    translation: [],
+                    rotation: [
+                        (
+                            time_s: 0.0,
+                            value: 0.0,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 0.08,
+                            value: 0.5,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 0.5,
+                            value: 0.5,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                        (
+                            time_s: 0.8,
+                            value: 0.0,
+                            interpolation: (
+                                mode: "linear",
+                            ),
+                        ),
+                    ],
+                    scale: [],
+                ),
+            ],
+            attachment_tracks: [],
+            draw_order_tracks: [],
+            events: [],
+        ),
+    ],
+    poses: [],
+)

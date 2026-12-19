@@ -9,8 +9,9 @@
 // loads `tests/bridge.browser.ts` in Chromium, so `animator_apply` writes the
 // correction into the browser WASM session. It verifies a named contact point
 // with a local offset, the measured before/after drift, preserved motion outside
-// the corrected interval, and one undo that restores the pre-correction
-// document.
+// the corrected interval, a repeated correction that keeps the committed keys
+// strictly increasing, a later valid keyframe edit, and one undo per edit that
+// restores the pre-correction document.
 
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
@@ -336,18 +337,88 @@ try {
   close(outsideEndAfter.y, outsideAfter.y, 1e-9, "outside after y");
   pass("the named point stayed planted while motion outside the interval was preserved");
 
-  const undone = await bridge.call("animator_undo", { base_revision: 1 });
-  assert.deepEqual(undone, { ok: true, revision: 2 });
+  const repeated = await bridge.call("animator_apply", {
+    base_revision: 1,
+    command: {
+      type: "correct_contact_drift",
+      clip: CLIP,
+      skin: "default",
+      point: POINT,
+      start_s: 0.2,
+      end_s: 0.8,
+    },
+  });
+  assert.equal(repeated.ok, true);
+  assert.equal(repeated.revision, 2);
+  assert.equal(repeated.metrics.length, 1);
+  assert.ok(repeated.metrics[0].keys_written > 0);
+  const repeatedSnapshot = await bridge.call("animator_inspect", { mode: "snapshot" });
+  assert.equal(repeatedSnapshot.revision, 2);
+  const footTimes = repeatedSnapshot.document.clips[0].transform_tracks
+    .find((track) => track.node === "foot")
+    .translation.map((key) => key.time_s);
+  for (let index = 1; index < footTimes.length; index += 1) {
+    assert.ok(
+      footTimes[index] > footTimes[index - 1],
+      `key times must stay strictly increasing: ${footTimes[index]} after ${footTimes[index - 1]}`,
+    );
+  }
+  pass("a repeated correction kept the committed foot track strictly increasing");
+
+  const edited = await bridge.call("animator_apply", {
+    base_revision: 2,
+    command: {
+      type: "set_keyframe",
+      clip: CLIP,
+      node: "foot",
+      channel: "translation",
+      time_s: 0.95,
+      value: { x: 0.1, y: 0.2 },
+      interpolation: { mode: "linear" },
+    },
+  });
+  assert.deepEqual(edited, { ok: true, revision: 3 });
+  const editedSnapshot = await bridge.call("animator_inspect", { mode: "snapshot" });
+  assert.equal(editedSnapshot.revision, 3);
+  const editedFootTrack = editedSnapshot.document.clips[0].transform_tracks.find(
+    (track) => track.node === "foot",
+  );
+  assert.ok(
+    editedFootTrack.translation.some(
+      (key) => key.time_s === 0.95 && key.value.x === 0.1 && key.value.y === 0.2,
+    ),
+    "the later valid edit must persist",
+  );
+  const editedTimes = editedFootTrack.translation.map((key) => key.time_s);
+  for (let index = 1; index < editedTimes.length; index += 1) {
+    assert.ok(
+      editedTimes[index] > editedTimes[index - 1],
+      `edited key times must stay strictly increasing: ${editedTimes[index]} after ${editedTimes[index - 1]}`,
+    );
+  }
+  for (const time_s of [0.2, 0.5, 0.8]) {
+    const world = await pointAt(time_s);
+    close(world.x, beforeStart.x, 1e-6, `repeated held x at ${time_s}`);
+    close(world.y, beforeStart.y, 1e-6, `repeated held y at ${time_s}`);
+  }
+  pass("a valid keyframe edit committed after the repeated correction");
+
+  const undoEdit = await bridge.call("animator_undo", { base_revision: 3 });
+  assert.deepEqual(undoEdit, { ok: true, revision: 4 });
+  const undoSecond = await bridge.call("animator_undo", { base_revision: 4 });
+  assert.deepEqual(undoSecond, { ok: true, revision: 5 });
+  const undoFirst = await bridge.call("animator_undo", { base_revision: 5 });
+  assert.deepEqual(undoFirst, { ok: true, revision: 6 });
   const restored = await bridge.call("animator_inspect", { mode: "snapshot" });
-  assert.equal(restored.revision, 2);
+  assert.equal(restored.revision, 6);
   assert.deepEqual(restored.document, before.document);
   const state = await page.evaluate(async () => {
     const mod = await import("/tests/bridge.browser.ts");
     return mod.getState();
   });
-  assert.equal(state.revision, 2);
+  assert.equal(state.revision, 6);
   assert.deepEqual(pageErrors, []);
-  pass("one undo restored the browser session document at revision 2");
+  pass("three undos restored the browser session document at revision 6");
 } finally {
   if (browser) await browser.close().catch(() => {});
   if (bridge) await bridge.stop().catch(() => {});
