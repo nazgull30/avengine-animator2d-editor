@@ -11,6 +11,7 @@ import {
   type DirectoryHandleLike,
   type ProjectSource,
   type TextureMap,
+  type ProjectWriteFile,
 } from "../portable/io";
 
 export type Folder = DirectoryHandleLike;
@@ -54,6 +55,7 @@ export async function prepareWrite(
   session: AnimatorSession,
   images: ImageAssets,
   license?: Uint8Array,
+  records?: readonly ProjectWriteFile[],
 ) {
   const { document } = session.snapshot();
   const declared = { ...document.textures };
@@ -78,10 +80,35 @@ export async function prepareWrite(
       textures,
       readTexture: plan.readTexture,
       license,
+      extraFiles: records,
     });
   } finally {
     scratch.dispose();
   }
+}
+
+/**
+ * Atlas record sidecars a portable project carries beside its document.
+ *
+ * A packed record is authored outside the document, so a project that holds
+ * one keeps it byte for byte: a save rewrites the same bytes, and members (or
+ * whole declarations) this editor does not model survive the handoff. Only
+ * the `*.atlas.json` suffix is claimed; other files are not copied.
+ */
+export async function projectRecords(
+  source: ProjectSource,
+): Promise<ProjectWriteFile[]> {
+  const found = source.files
+    .filter((file) => /\.atlas\.json$/i.test(file.path))
+    .sort((left, right) => left.path.localeCompare(right.path));
+  const records: ProjectWriteFile[] = [];
+  for (const file of found) {
+    records.push({
+      path: file.path,
+      bytes: new Uint8Array(await source.readFile(file.path)),
+    });
+  }
+  return records;
 }
 
 /**
