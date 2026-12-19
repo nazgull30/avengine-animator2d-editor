@@ -150,6 +150,19 @@ export const STORYBOARD_TOOL_NAMES = Object.freeze(['animator_storyboard']);
  */
 export const COMPARISON_TOOL_NAMES = Object.freeze(['animator_compare']);
 
+/**
+ * Additive standalone-only filesystem project tool.
+ *
+ * `animator_project` opens, saves or reports one RON or JSON project file by
+ * relative path below the host-configured absolute root in
+ * `AVENGINE_ANIMATOR_MCP_PROJECT_ROOT`. The variable is the only opt-in: with
+ * it unset the tool answers `project_unavailable` and no file is read or
+ * written. Bridge mode never advertises the name, because a connected editor
+ * owns its own project and there is no document store below the bridge to
+ * open a file into.
+ */
+export const PROJECT_TOOL_NAMES = Object.freeze(['animator_project']);
+
 /** The tool names inherited from the previous server, in advertised order. */
 export const LEGACY_TOOL_NAMES = Object.freeze([
   ...STANDALONE_TOOL_NAMES,
@@ -192,20 +205,21 @@ export function redactSecrets(text, secrets = []) {
 /**
  * Tool definitions advertised for one mode.
  *
- * `tools.json` lists all twenty-three tools in nine blocks: the nine legacy
+ * `tools.json` lists all twenty-four tools in ten blocks: the nine legacy
  * standalone names, the two additive target tools, the checkpoint tool, the
  * additive reach tool, the additive motion-variant preview tool, the
  * standalone-only native preview, the storyboard planner, the synchronized
- * comparison planner, then the bridge-only entries last. Standalone mode
- * filters the bridge-only names; bridge mode filters the standalone-only name,
- * so the two target tools, `animator_checkpoint`, `animator_reach`,
- * `animator_variants`, `animator_storyboard` and `animator_compare` are live in
- * both modes, `animator_native_preview` is live only in standalone and
- * `animator_view`, `animator_assets`, `animator_library` and
+ * comparison planner, the standalone-only project file tool, then the
+ * bridge-only entries last. Standalone mode filters the bridge-only names;
+ * bridge mode filters the standalone-only names, so the two target tools,
+ * `animator_checkpoint`, `animator_reach`, `animator_variants`,
+ * `animator_storyboard` and `animator_compare` are live in both modes,
+ * `animator_native_preview` and `animator_project` are live only in standalone
+ * and `animator_view`, `animator_assets`, `animator_library` and
  * `animator_screenshot` stay bridge-only. The checkpoint, reach, variant,
- * native preview, storyboard and comparison schemas are one definition per
- * owner, so their costs are budgeted on their own rather than folded into
- * either mode's ceiling.
+ * native preview, storyboard, comparison and project schemas are one
+ * definition per owner, so their costs are budgeted on their own rather than
+ * folded into either mode's ceiling.
  *
  * @param {ReadonlyArray<{name: string}>} tools Complete advertised tool list.
  * @param {boolean} bridge Whether this process is backed by the browser bridge.
@@ -213,7 +227,10 @@ export function redactSecrets(text, secrets = []) {
  */
 export function toolsForMode(tools, bridge) {
   if (bridge) {
-    return tools.filter((tool) => !STANDALONE_ONLY_TOOL_NAMES.includes(tool.name));
+    return tools.filter(
+      (tool) =>
+        !STANDALONE_ONLY_TOOL_NAMES.includes(tool.name) && !PROJECT_TOOL_NAMES.includes(tool.name),
+    );
   }
   return tools.filter((tool) => !BRIDGE_ONLY_TOOL_NAMES.includes(tool.name));
 }

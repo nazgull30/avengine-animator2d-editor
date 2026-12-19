@@ -46,6 +46,7 @@ import { composeScope } from './scope.mjs';
 import { composeNativePreview } from './native-preview.mjs';
 import { composeStoryboard } from './storyboard.mjs';
 import { composeComparison } from './comparison.mjs';
+import { composeProject } from './project.mjs';
 
 /** Advertised tool definitions, with mode-only entries last. */
 export const tools = JSON.parse(readFileSync(new URL('./tools.json', import.meta.url), 'utf8'));
@@ -533,6 +534,11 @@ export async function main({
     // side's clip timeline through the tools underneath, then forwards one
     // synchronized plan per row to whichever preview tool this mode owns.
     owner = composeComparison(owner, { mode });
+    // The opt-in filesystem project tool sits outermost: it reads and writes one
+    // file below the host-configured allowed root and delegates every document
+    // operation to the owner below. Bridge mode passes through, so the tool stays
+    // out of a connected editor's surface and no document state moves on a save.
+    owner = composeProject(owner, { mode, env });
     const session = createSession({
       tools,
       call: (name, args) => owner.call(name, args),

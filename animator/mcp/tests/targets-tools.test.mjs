@@ -34,6 +34,7 @@ import {
   SERVER_NAME,
   CHECKPOINT_TOOL_NAMES,
   COMPARISON_TOOL_NAMES,
+  PROJECT_TOOL_NAMES,
   REACH_TOOL_NAMES,
   STORYBOARD_TOOL_NAMES,
   VARIANT_TOOL_NAMES,
@@ -378,6 +379,7 @@ test('tools.json carries the additive definitions after the legacy nine', () => 
     ...STANDALONE_ONLY_TOOL_NAMES,
     ...STORYBOARD_TOOL_NAMES,
     ...COMPARISON_TOOL_NAMES,
+    ...PROJECT_TOOL_NAMES,
     ...BRIDGE_ONLY_TOOL_NAMES,
   ]);
   assert.deepEqual(
@@ -493,6 +495,7 @@ test('the real stdio process advertises and runs the additive tools', async () =
       ...STANDALONE_ONLY_TOOL_NAMES,
       ...STORYBOARD_TOOL_NAMES,
       ...COMPARISON_TOOL_NAMES,
+      ...PROJECT_TOOL_NAMES,
     ],
   );
 
