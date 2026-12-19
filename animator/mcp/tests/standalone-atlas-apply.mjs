@@ -1480,6 +1480,149 @@ describe("animator_atlas apply", () => {
     assert.deepEqual(await readFile(join(root, "atlas/legacy.json")), legacy);
   });
 
+  test("an edit keeps page extras and unused declarations across reopen", async () => {
+    const tools = await atlasTools();
+    await openProject(tools);
+    const custom = {
+      ...heroRecord(),
+      generator: { name: "atlas-audit", version: 3 },
+    };
+    await writeFile(join(root, RECORD), `${JSON.stringify(custom, null, 2)}\n`);
+    const applied = bodyOf(
+      await tools.call("animator_atlas", {
+        operation: "apply",
+        path: RECORD,
+        base_revision: 0,
+        sheet: "hero",
+        skin: "default",
+        sheet_path: SHEET,
+        changes: [{ kind: "crop", asset: "leg.R", rect: { x: 2, y: 2, width: 6, height: 6 } }],
+        placements: [{ attachment: "body_image", slot: "body", asset: "leg.R" }],
+      }),
+    );
+    assert.equal(applied.ok, true, JSON.stringify(applied));
+    const first = await readRecord();
+    // A page member this reader does not model survives the edit.
+    assert.deepEqual(first.generator, { name: "atlas-audit", version: 3 });
+    // A declared region no attachment names keeps every member it held.
+    assert.deepEqual(first.regions.find((region) => region.asset === "cape").pivot, {
+      x: 2,
+      y: 10,
+    });
+    const saved = bodyOf(
+      await tools.call("animator_project", {
+        operation: "save",
+        base_revision: applied.document.revision,
+      }),
+    );
+    assert.equal(saved.ok, true, JSON.stringify(saved));
+    const reopened = bodyOf(
+      await tools.call("animator_project", { operation: "open", path: "animator.json" }),
+    );
+    assert.equal(reopened.ok, true, JSON.stringify(reopened));
+    // The reopened session reads the same record file: no second store and no
+    // dummy attachment for the declaration no placement names.
+    const second = bodyOf(
+      await tools.call("animator_atlas", {
+        operation: "apply",
+        path: RECORD,
+        base_revision: 0,
+        sheet: "hero",
+        skin: "default",
+        sheet_path: SHEET,
+        changes: [{ kind: "crop", asset: "arm.L", rect: { x: 0, y: 0, width: 8, height: 8 } }],
+        placements: [{ attachment: "arm_image", slot: "extra", asset: "arm.L" }],
+      }),
+    );
+    assert.equal(second.ok, true, JSON.stringify(second));
+    const edited = await readRecord();
+    assert.deepEqual(edited.generator, { name: "atlas-audit", version: 3 });
+    assert.equal(
+      edited.regions.find((region) => region.asset === "arm.L").note,
+      "a member this reader does not model",
+    );
+    const undone = bodyOf(
+      await tools.call("animator_undo", { base_revision: second.document.revision }),
+    );
+    assert.equal(undone.ok, true, JSON.stringify(undone));
+    const restored = await readRecord();
+    assert.deepEqual(restored.generator, { name: "atlas-audit", version: 3 });
+    assert.deepEqual(restored.regions.find((region) => region.asset === "cape").pivot, {
+      x: 2,
+      y: 10,
+    });
+    assert.deepEqual(
+      restored.regions.find((region) => region.asset === "leg.R").trim,
+      { x: 2, y: 2, width: 6, height: 6 },
+    );
+  });
+
+  test("a locked sheet refuses its sheet-level remapping", async (t) => {
+    const store = await createStandalone();
+    const tools = composeAtlas(composeProject(store, { mode: "standalone", env }), {
+      mode: "standalone",
+      env,
+    });
+    await openProject(tools);
+    // Sheet asset locks live in the document store, so this check reports its own
+    // gap until the committed browser package carries that command. The probe is
+    // a preview, so it proves the command without committing a revision.
+    const probe = await store.call("animator_apply", {
+      base_revision: 0,
+      command: { type: "set_locked_assets", assets: [] },
+      preview: true,
+    });
+    if (probe.isError === true) {
+      t.skip("the committed browser package predates set_locked_assets");
+      return;
+    }
+    const locked = bodyOf(
+      await store.call("animator_apply", {
+        base_revision: 0,
+        command: { type: "set_locked_assets", assets: ["hero"] },
+      }),
+    );
+    assert.equal(locked.ok, true, JSON.stringify(locked));
+    const before = await readFile(join(root, RECORD));
+    const refused = bodyOf(
+      await tools.call("animator_atlas", {
+        operation: "apply",
+        path: RECORD,
+        base_revision: locked.revision,
+        sheet: "hero",
+        skin: "default",
+        sheet_path: SHEET,
+        changes: [{ kind: "create", asset: "new.prop", x: 30, y: 20, width: 8, height: 6 }],
+        placements: [{ attachment: "new_prop", slot: "extra", asset: "new.prop" }],
+      }),
+    );
+    assert.equal(refused.ok, false, JSON.stringify(refused));
+    assert.equal(refused.error.code, "invalid_argument");
+    assert.match(refused.error.message, /is locked/);
+    // The record edit and the placement batch are refused together.
+    assert.deepEqual(await readFile(join(root, RECORD)), before);
+    const unlocked = bodyOf(
+      await store.call("animator_apply", {
+        base_revision: locked.revision,
+        command: { type: "set_locked_assets", assets: [] },
+      }),
+    );
+    assert.equal(unlocked.ok, true, JSON.stringify(unlocked));
+    const applied = bodyOf(
+      await tools.call("animator_atlas", {
+        operation: "apply",
+        path: RECORD,
+        base_revision: unlocked.revision,
+        sheet: "hero",
+        skin: "default",
+        sheet_path: SHEET,
+        changes: [{ kind: "create", asset: "new.prop", x: 30, y: 20, width: 8, height: 6 }],
+        placements: [{ attachment: "new_prop", slot: "extra", asset: "new.prop" }],
+      }),
+    );
+    assert.equal(applied.ok, true, JSON.stringify(applied));
+  });
+
   test("lock and unlock bind the attachment lock in the same batch", async (t) => {
     const store = await createStandalone();
     const tools = composeAtlas(composeProject(store, { mode: "standalone", env }), {
@@ -1965,6 +2108,10 @@ describe("animator_atlas apply over stdio", () => {
     assert.equal(
       restoredRecord.regions.find((region) => region.asset === "torch").rotated,
       90,
+    );
+    assert.equal(
+      restoredRecord.regions.find((region) => region.asset === "arm.L").note,
+      "a member this reader does not model",
     );
     const restoredDocument = JSON.parse(await readFile(join(stdioRoot, "animator.json"), "utf8"));
     assert.deepEqual(
