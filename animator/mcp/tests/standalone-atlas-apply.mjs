@@ -701,7 +701,12 @@ describe("animator_atlas apply", () => {
     await openProject(tools);
     const cases = [
       {
-        args: { operation: "apply", path: RECORD, changes: [{ kind: "crop", asset: "leg.R", rect: null }] },
+        args: {
+          operation: "apply",
+          path: RECORD,
+          base_revision: null,
+          changes: [{ kind: "crop", asset: "leg.R", rect: null }],
+        },
         code: "invalid_argument",
         message: /base_revision must be an integer/,
       },
@@ -1138,6 +1143,108 @@ describe("animator_atlas apply", () => {
     const undone = bodyOf(await tools.call("animator_undo", { base_revision: 0 }));
     assert.equal(undone.ok, false, JSON.stringify(undone));
     assert.equal(undone.error.code, "invalid_argument");
+  });
+
+  test("a record-only edit refuses a stale revision before it writes", async () => {
+    const tools = await atlasTools();
+    await openProject(tools);
+    const before = await readFile(join(root, RECORD));
+    const crop = {
+      kind: "crop",
+      asset: "leg.R",
+      rect: { x: 2, y: 2, width: 6, height: 6 },
+    };
+
+    // The refusal covers the preview and the commit, so a caller learns the
+    // revision is stale before it ever asks for the write.
+    for (const preview of [true, false]) {
+      const stale = bodyOf(
+        await tools.call("animator_atlas", {
+          operation: "apply",
+          path: RECORD,
+          base_revision: 7,
+          preview,
+          changes: [crop],
+        }),
+      );
+      assert.equal(stale.ok, false, JSON.stringify(stale));
+      assert.equal(stale.error.code, "stale_revision");
+      assert.match(stale.error.message, /base_revision 7 does not match current revision 0/);
+      assert.equal(stale.error.document.base_revision, 7);
+      assert.equal(stale.error.document.expected, 7);
+      assert.equal(stale.error.document.actual, 0);
+      assert.deepEqual(await readFile(join(root, RECORD)), before);
+    }
+
+    const applied = bodyOf(
+      await tools.call("animator_atlas", {
+        operation: "apply",
+        path: RECORD,
+        base_revision: 0,
+        changes: [crop],
+      }),
+    );
+    assert.equal(applied.ok, true, JSON.stringify(applied));
+    assert.equal(applied.applied, true);
+    assert.equal(applied.record.written, true);
+    assert.equal(applied.record.undo, false);
+    assert.equal(applied.document.applied, false);
+    const after = await readFile(join(root, RECORD));
+    assert.notDeepEqual(after, before);
+    assert.deepEqual(
+      JSON.parse(after.toString("utf8")).regions.find((region) => region.asset === "leg.R").trim,
+      { x: 2, y: 2, width: 6, height: 6 },
+    );
+    // The valid commit moves no revision, so the document still sits at the
+    // base the caller proved and no history step pairs the new bytes.
+    const snapshot = bodyOf(await tools.call("animator_inspect", { mode: "snapshot" }));
+    assert.equal(snapshot.revision, 0);
+    const undone = bodyOf(await tools.call("animator_undo", { base_revision: 0 }));
+    assert.equal(undone.ok, false, JSON.stringify(undone));
+  });
+
+  test("a record-only edit refuses an explicit revision with no open document", async () => {
+    const tools = await atlasTools();
+    const crop = {
+      kind: "crop",
+      asset: "leg.R",
+      rect: { x: 2, y: 2, width: 6, height: 6 },
+    };
+    const before = await readFile(join(root, RECORD));
+
+    // A supplied revision is a write precondition even when no document stands
+    // to compare it with, so the refusal lands before any byte is written.
+    const refused = bodyOf(
+      await tools.call("animator_atlas", {
+        operation: "apply",
+        path: RECORD,
+        base_revision: 3,
+        changes: [crop],
+      }),
+    );
+    assert.equal(refused.ok, false, JSON.stringify(refused));
+    assert.equal(refused.error.code, "document_unavailable");
+    assert.equal(refused.error.document.base_revision, 3);
+    assert.deepEqual(await readFile(join(root, RECORD)), before);
+
+    // The file-only workflow names no revision, so it keeps writing the record
+    // on the strength of the digest it read.
+    const reply = bodyOf(
+      await tools.call("animator_atlas", {
+        operation: "apply",
+        path: RECORD,
+        changes: [crop],
+      }),
+    );
+    assert.equal(reply.ok, true, JSON.stringify(reply));
+    assert.equal(reply.record.written, true);
+    assert.equal(reply.document.applied, false);
+    const after = await readFile(join(root, RECORD));
+    assert.notDeepEqual(after, before);
+    assert.deepEqual(
+      JSON.parse(after.toString("utf8")).regions.find((region) => region.asset === "leg.R").trim,
+      { x: 2, y: 2, width: 6, height: 6 },
+    );
   });
 
   test("undo and redo follow the journal state by state", async () => {
@@ -2354,6 +2461,93 @@ describe("animator_atlas apply over stdio", () => {
       assert.equal(restored.ok, true, JSON.stringify(restored));
       assert.equal(restored.atlas_record[0].restored, true);
       assert.equal(restored.atlas_record[0].sha256, digestOf(authored));
+    } finally {
+      await client.close();
+    }
+  });
+
+  test("a stale record-only revision is refused over the real transport", async () => {
+    await writeFixtures(stdioRoot);
+    const client = stdioClient();
+    try {
+      await client.initialize();
+      const opened = await client.call("animator_project", {
+        operation: "open",
+        path: "animator.json",
+      });
+      assert.equal(opened.ok, true, JSON.stringify(opened));
+      const before = await readFile(join(stdioRoot, RECORD));
+      const changes = [
+        { kind: "crop", asset: "leg.R", rect: { x: 2, y: 2, width: 6, height: 6 } },
+      ];
+      const stale = await client.call("animator_atlas", {
+        operation: "apply",
+        path: RECORD,
+        base_revision: 7,
+        changes,
+      });
+      assert.equal(stale.ok, false, JSON.stringify(stale));
+      assert.equal(stale.error.code, "stale_revision");
+      assert.equal(stale.error.document.base_revision, 7);
+      assert.equal(stale.error.document.actual, 0);
+      // The refusal landed before either side changed.
+      assert.deepEqual(await readFile(join(stdioRoot, RECORD)), before);
+      const snapshot = await client.call("animator_inspect", { mode: "snapshot" });
+      assert.equal(snapshot.revision, 0);
+
+      const applied = await client.call("animator_atlas", {
+        operation: "apply",
+        path: RECORD,
+        base_revision: 0,
+        changes,
+      });
+      assert.equal(applied.ok, true, JSON.stringify(applied));
+      assert.equal(applied.record.written, true);
+      assert.equal(applied.record.undo, false);
+      assert.equal(applied.document.applied, false);
+      const after = await readFile(join(stdioRoot, RECORD));
+      assert.notDeepEqual(after, before);
+      assert.deepEqual(
+        JSON.parse(after.toString("utf8")).regions.find((region) => region.asset === "leg.R").trim,
+        { x: 2, y: 2, width: 6, height: 6 },
+      );
+    } finally {
+      await client.close();
+    }
+  });
+
+  test("an explicit revision without a document is refused over the real transport", async () => {
+    await writeFixtures(stdioRoot);
+    const client = stdioClient();
+    try {
+      await client.initialize();
+      const before = await readFile(join(stdioRoot, RECORD));
+      const changes = [
+        { kind: "crop", asset: "leg.R", rect: { x: 2, y: 2, width: 6, height: 6 } },
+      ];
+      // No project was opened, so a supplied revision cannot be checked against
+      // a live document and the edit is refused with the bytes untouched.
+      const refused = await client.call("animator_atlas", {
+        operation: "apply",
+        path: RECORD,
+        base_revision: 0,
+        changes,
+      });
+      assert.equal(refused.ok, false, JSON.stringify(refused));
+      assert.equal(refused.error.code, "document_unavailable");
+      assert.equal(refused.error.document.base_revision, 0);
+      assert.deepEqual(await readFile(join(stdioRoot, RECORD)), before);
+
+      // Omitting the revision is the file-only workflow, which still writes.
+      const applied = await client.call("animator_atlas", {
+        operation: "apply",
+        path: RECORD,
+        changes,
+      });
+      assert.equal(applied.ok, true, JSON.stringify(applied));
+      assert.equal(applied.record.written, true);
+      assert.equal(applied.document.applied, false);
+      assert.notDeepEqual(await readFile(join(stdioRoot, RECORD)), before);
     } finally {
       await client.close();
     }
