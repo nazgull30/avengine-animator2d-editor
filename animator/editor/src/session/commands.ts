@@ -20,6 +20,7 @@ import type {
   LockedTrack,
   MaskId,
   MeshBoneInfluence,
+  MeshBoneWeightLock,
   MeshCorrectiveShape,
   CorrectiveShapeId,
   MeshTriangleDiagnosticsReport,
@@ -144,6 +145,77 @@ export type SetMeshVertexWeights = {
   vertices: number[];
   bone_influences: MeshBoneInfluence[];
 };
+
+/**
+ * Weight authoring commands shared by the weights panel and the brush.
+ *
+ * `assign_automatic_mesh_weights` spreads one bone chain over the selected
+ * vertices, `normalize_mesh_weights` renormalizes them around the locks, and
+ * `set_mesh_weight_locks` replaces the persistent lock set. Every one of them
+ * keeps the document's per-vertex total at 1.
+ */
+export type MeshWeightCommand =
+  | {
+      type: "assign_automatic_mesh_weights";
+      slot: SlotId;
+      attachment: AttachmentId;
+      chain: NodeId[];
+      vertices: number[];
+      locks: (number | null)[][];
+    }
+  | {
+      type: "normalize_mesh_weights";
+      slot: SlotId;
+      attachment: AttachmentId;
+      vertices: number[];
+      locks: boolean[][];
+    }
+  | {
+      type: "set_mesh_weight_locks";
+      slot: SlotId;
+      attachment: AttachmentId;
+      locks: MeshBoneWeightLock[];
+    };
+
+/** Bounded alpha coverage for one image attachment. */
+export type ImageAlphaInput = {
+  width: number;
+  height: number;
+  /** `alpha / 255` per pixel in row-major order, `width * height` values. */
+  coverage: number[];
+  /** Coverage at or above this value counts as solid; the schema default is 0.5. */
+  threshold?: number;
+  /** Triangulation density in pixels; omit for the boundary-only contour. */
+  grid_step?: number | null;
+};
+
+/**
+ * Replace one image attachment with a textured contour mesh.
+ *
+ * `alpha` is bounded coverage for exactly the attachment's source region; a
+ * mesh needs schema v2, so the command upgrades the document in the same
+ * revision and one undo restores the image part.
+ */
+export type ConvertImageAttachmentToMesh =
+  | {
+      type: "convert_image_attachment_to_mesh";
+      slot: SlotId;
+      attachment: AttachmentId;
+      alpha: ImageAlphaInput;
+    };
+
+export type AssignAutomaticMeshWeights = Extract<
+  MeshWeightCommand,
+  { type: "assign_automatic_mesh_weights" }
+>;
+export type NormalizeMeshWeights = Extract<
+  MeshWeightCommand,
+  { type: "normalize_mesh_weights" }
+>;
+export type SetMeshWeightLocks = Extract<
+  MeshWeightCommand,
+  { type: "set_mesh_weight_locks" }
+>;
 
 export type MeshCorrectiveCommand =
   | { type: "set_mesh_corrective_shape"; attachment: AttachmentId; shape: MeshCorrectiveShape }
@@ -419,6 +491,8 @@ export type Command =
   | MeshKeyCommand
   | MeshVertexCommand
   | SetMeshVertexWeights
+  | MeshWeightCommand
+  | ConvertImageAttachmentToMesh
   | StackCommand
   | ReplaceDocumentCommand
   | AnnotationCommand

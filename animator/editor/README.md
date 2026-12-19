@@ -427,6 +427,15 @@ Locked weights never change. The brush divides the remaining weight among the ot
 Run `node --experimental-strip-types --test tests/weight-stroke.mjs` for stroke and normalization checks and `node --experimental-strip-types --test tests/fit-sample.mjs` for the bounded whole-clip fit sampling. After building, run `node tests/influence.mjs ../../runs/influence` and `node tests/images.mjs ../../runs/influence` with the Chromium setup below for the two-pennant workflow, Orbit, sampled colors, painting under pan and zoom, locks, cancellation, history and export coverage.
 
 Run `node tests/mesh-keys.mjs ../../runs/weighted --weighted` to check deformation previews, interpolation, key history and saved weights on a posed two-bone mesh. Omit `--weighted` for the rigid fixture.
+### Mesh weights panel
+
+In **Setup**, select a joint and press **Mesh weights** in the inspector. The panel lists every image, mesh and linked mesh part of the active skin. On an image part, **Bind rigidly to <bone>** replaces the image with a textured contour mesh traced from its bound artwork's alpha and gives every vertex full weight on the slot bone, while **Make deformable mesh** does the same with a contour grid and an automatic normalized weighting across the ancestor chain from the slot bone to the selected joint. **Contour grid** sets the triangulation density in pixels and `0` keeps the boundary-only contour. The conversion and its weighting are two commands, so **Undo** steps back through both.
+
+On a mesh, **Auto weights** reweights the whole mesh over the current chain, **Bind rigidly to <bone>** gives every vertex full weight on one bone, and **Normalize** renormalizes around the locks alone. **‹**, **›** and the **Vertex** field step the inspected vertex, and a click on a stage hotspot selects it directly. The influence list shows every bone's share with a numeric field that commits on Enter or blur, and a **Free**/**Locked** button for that cell. A locked cell is disabled and never rewritten; an edit that asks for more than the free budget is clamped and reported rather than flattening the other rows. **Paint weights** turns on the brush for the same mesh and bone.
+
+While the panel is open the editor keeps the stage in mesh mode: a click selects a mesh vertex rather than a joint or artwork, joint clicks and hierarchy picks do not change the selected bone, and leaving **Setup** or closing the panel restores normal selection. The checks in [`tests/mesh-weights.mjs`](tests/mesh-weights.mjs) cover the command payloads and [`tests/mesh-weight-authoring.mjs`](tests/mesh-weight-authoring.mjs) walks the workflow on the built stage.
+
+Run `node --experimental-strip-types --test tests/mesh-weights.mjs` for the pure command checks, and `NODE_PATH=<playwright-modules> node tests/mesh-weight-authoring.mjs <capture-dir>` after a build for the Chromium walkthrough.
 
 ### Mesh package round trip
 

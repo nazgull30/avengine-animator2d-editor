@@ -57,6 +57,8 @@ import { StageOverlays } from "./renderer/overlays/StageOverlays";
 import { MeshOverlays } from "./renderer/overlays/MeshOverlays";
 import { blendedCorrectiveOffsets, deformVertices } from "./renderer/overlays/meshPreview";
 import { MeshSetup } from "./MeshSetup";
+import { MeshWeights, MeshWeightPick } from "./MeshWeightPanel";
+import { weightParts } from "./meshWeights";
 import { WeightBrush } from "./WeightBrush";
 import {
   browserRendererStorage,
@@ -149,6 +151,7 @@ import {
 } from "./Events";
 import { NoteEditor, NoteLabel, NoteMarkers } from "./Notes";
 import type {
+  Command,
   MeshCorrectiveCommand,
   MeshVertexCommand,
   SetMeshVertexWeights,
@@ -356,15 +359,21 @@ function AnimatorEditor({
   // closes. A joint, artwork, hierarchy or keyboard pick would otherwise swap
   // the selected bone and the edited mesh under a live vertex drag.
   const [geometryEditing, setGeometryEditing] = useState(false);
+  // Weight authoring is a mesh mode with the same isolation: while the weights
+  // panel is open, stage and hierarchy picks must not swap the selected bone
+  // under the inspected vertex or a paint stroke.
+  const [weightOpen, setWeightOpen] = useState(false),
+    [weightPart, setWeightPart] = useState(""),
+    [weightVertex, setWeightVertex] = useState<number>();
   // The skeleton panel arms stage placement, so a click adds one joint under
   // the selected parent instead of selecting artwork.
   const [placing, setPlacing] = useState(false);
   const select = React.useCallback(
     (id: string) => {
-      if (geometryEditing) return;
+      if (geometryEditing || (weightOpen && mode === "Setup")) return;
       setSelection(id);
     },
-    [geometryEditing],
+    [geometryEditing, weightOpen],
   );
   const [frame, setFrame] = useState(0),
     [loop, setLoop] = useState(clip?.looping ?? false);
@@ -472,6 +481,11 @@ function AnimatorEditor({
     setup = mode === "Setup",
     graph = mode === "Graph",
     j = rig.get(selected);
+  // The weights panel is a Setup mesh mode; leaving Setup releases stage
+  // selection and the paint brush.
+  React.useEffect(() => {
+    if (!setup) setWeightOpen(false);
+  }, [setup]);
   const [active, activate] = useState<TransformChannel>("rotation");
   // The transport steps in frames; a selected source key may be between them.
   const [exact, setExact] = useState<number | null>(null);
@@ -915,6 +929,32 @@ function AnimatorEditor({
     delta: (reduce ? -strength : strength) / 100,
     commit: (command: SetMeshVertexWeights) => mutate(() => session.apply(revision, command)),
   } : undefined;
+  // The weights panel resolves its part once per document, then hands the same
+  // mesh, vertex and command path to the panel and the stage picker.
+  const weightPanelPart = React.useMemo(() => {
+    const parts = weightParts(doc, skin);
+    return parts.find((entry) => entry.key === weightPart) ?? parts[0];
+  }, [doc, skin, weightPart]);
+  const weightDraw = weightPanelPart && sample
+    ? sample.meshes?.find((mesh) =>
+        mesh.slot === weightPanelPart.slot &&
+        mesh.attachment === weightPanelPart.attachment)
+    : undefined;
+  const weightEditing = setup && weightOpen && !!weightPanelPart && !pathId;
+  /** Apply one weight command against the live revision and return its snapshot. */
+  function applyWeight(command: Command) {
+    play(false);
+    try {
+      session.apply(session.snapshot().revision, command);
+      const next = session.snapshot();
+      refresh(next);
+      report("");
+      return next;
+    } catch (failure) {
+      refresh(session.snapshot());
+      throw failure;
+    }
+  }
   // Mesh and weight overlay data for the Rust stage: one sampled mesh, its
   // document weights and the preview accents the current pose drives.
   const stageMesh = React.useMemo(() => {
@@ -1663,7 +1703,7 @@ function AnimatorEditor({
               draftRon={stageDraft?.ron}
               revision={revision}
               skeleton={doc.skeleton.nodes}
-              boneTargets={setup && bones && !pan && !preview && !painting}
+              boneTargets={setup && bones && !pan && !preview && !painting && !weightEditing}
               place={setup && placing && !pan && !preview ? placeJoint : undefined}
               select={select}
               onStatus={setRendererStatus}
@@ -1728,12 +1768,22 @@ function AnimatorEditor({
                 corrective={stageMesh?.corrective}
                 bone={influenceMesh ? selected : undefined}
                 painting={!!influenceMesh && painting && !!editableMesh}
+                selected={weightEditing ? weightVertex : undefined}
               >
                 {(view) => (
                   <>
                     {meshEditing && (
                       <MeshSetup {...meshEditing} view={view} pan={pan || !!camera.fit}
                         onEditingChange={setGeometryEditing} />
+                    )}
+                    {weightEditing && weightDraw && !geometryEditing && !painting && (
+                      <MeshWeightPick
+                        mesh={weightDraw}
+                        view={view}
+                        pan={pan || !!camera.fit}
+                        vertex={weightVertex}
+                        select={(index: number) => setWeightVertex(index)}
+                      />
                     )}
                     {meshBrush && (
                       <WeightBrush
@@ -2015,6 +2065,39 @@ function AnimatorEditor({
                       propose={(request) => session.landmarkProposals(request)}
                       apply={(command) => mutate(() => session.apply(revision, command))}
                     />
+                    <div className="meshWeightPanel">
+                      <button
+                        aria-pressed={weightOpen}
+                        title="Author mesh weights for one part"
+                        onClick={() => {
+                          setWeightOpen(!weightOpen);
+                          if (weightOpen) setPainting(false);
+                        }}
+                      >
+                        {weightOpen ? "Close mesh weights" : "Mesh weights"}
+                      </button>
+                      {weightOpen && (
+                        <MeshWeights
+                          doc={doc}
+                          skin={skin}
+                          revision={revision}
+                          bone={selected}
+                          part={weightPanelPart?.key ?? ""}
+                          selectPart={setWeightPart}
+                          vertex={weightVertex}
+                          selectVertex={setWeightVertex}
+                          apply={applyWeight}
+                          images={images}
+                          painting={painting}
+                          paint={(value: boolean) => {
+                            if (value) showInfluence(true);
+                            setPan(false);
+                            setPainting(value);
+                          }}
+                          focusMesh={(attachment: string) => setMeshId(attachment)}
+                        />
+                      )}
+                    </div>
                   </SlotSetup>}
                 </ConstraintSetup>
               )}

@@ -508,6 +508,48 @@ h2 small {
 .meshTools button { padding: 5px; }
 .meshTools button[aria-pressed=true] { color: var(--mint); }
 .meshTools span { flex-basis: 100%; overflow-wrap: anywhere; }
+.meshWeightPanel { display: grid; gap: 6px; }
+.meshWeightPanel > button { justify-self: start; }
+.meshWeights {
+  display: grid;
+  gap: 6px;
+  padding: 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  font-size: 12px;
+}
+.meshWeights h3 { margin: 0; font-size: 12px; }
+.meshWeights label { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
+.meshWeights small { color: var(--muted); overflow-wrap: anywhere; }
+.meshWeights select { max-width: 170px; }
+.meshWeights input[type=number] {
+  width: 68px;
+  padding: 3px 4px;
+  background: #191c23;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  color: inherit;
+}
+.meshWeights input[type=number]:focus { border-color: var(--mint); }
+.weightActions { display: flex; flex-wrap: wrap; gap: 6px; }
+.vertexPick { display: flex; align-items: center; gap: 6px; }
+.vertexPick button { padding: 2px 7px; }
+.influenceList {
+  display: grid;
+  gap: 3px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.influenceList li { display: grid; grid-template-columns: 1fr auto auto auto; gap: 4px; align-items: center; }
+.influenceBone { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.influenceShare { color: var(--muted); font-variant-numeric: tabular-nums; }
+.meshWeights button[aria-pressed=true] { color: var(--mint); }
+.influenceList .lock { padding: 2px 6px; font-size: 11px; }
+.influenceList .lock.locked { color: #ffad86; }
+.meshWeights [role=status] { overflow-wrap: anywhere; }
+.meshWeightPick { position: absolute; }
+.meshWeightPick circle { pointer-events: all; }
 .stage canvas {
   position: absolute;
   inset: 0;
