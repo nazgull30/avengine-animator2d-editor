@@ -33,8 +33,8 @@ import {
   BRIDGE_ONLY_TOOL_NAMES,
   LATEST_PROTOCOL_VERSION,
   CHECKPOINT_TOOL_NAMES,
-  PROJECT_TOOL_NAMES,
   MOTION_TOOL_NAMES,
+  PROJECT_TOOL_NAMES,
   STANDALONE_ONLY_TOOL_NAMES,
   createSession,
   redactSecrets,
@@ -109,7 +109,7 @@ function spawnFixture({ env = {}, requests, scenario = 'default' }) {
   });
 }
 
-const MODULE_FILES = ['server.mjs', 'protocol.mjs', 'protocol-stdio.mjs', 'native-preview.mjs', 'native-preview-discovery.mjs', 'storyboard.mjs', 'storyboard-detail.mjs', 'frame-selection.mjs', 'comparison.mjs', 'project.mjs', 'image-labels.mjs', 'reach.mjs', 'scope.mjs', 'targets.mjs', 'tools.json'];
+const MODULE_FILES = ['server.mjs', 'protocol.mjs', 'protocol-stdio.mjs', 'native-preview.mjs', 'native-preview-discovery.mjs', 'storyboard.mjs', 'storyboard-detail.mjs', 'frame-selection.mjs', 'comparison.mjs', 'motion-library.mjs', 'project.mjs', 'image-labels.mjs', 'reach.mjs', 'scope.mjs', 'targets.mjs', 'tools.json'];
 
 /**
  * Copy the server modules into a scratch tree whose path contains spaces.
