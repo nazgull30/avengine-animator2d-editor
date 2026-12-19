@@ -891,14 +891,20 @@ h3 {
 .landmarkProposalsError { font-size: 11px; color: #ffa191; margin: 4px 0; }
 .landmarkProposalsBlock { margin-top: 8px; }
 .landmarkProposalsBlock h4 { font-size: 11px; color: var(--mint); margin: 0 0 4px; }
-.autoRigTitle { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.autoRigTitle h4 { margin: 0; font-size: 12px; color: var(--mint); }
-.autoRigTitle button { padding: 5px 9px; color: var(--mint); background: #73e5c410; border-radius: 4px; }
-.autoRigHead { display: flex; flex-wrap: wrap; align-items: end; gap: 8px; margin-top: 8px; }
-.autoRigHead button { padding: 5px 9px; color: var(--mint); background: #73e5c410; border-radius: 4px; }
+/* These headings are parts of a section, not track rulers: clear the sticky h4
+   rule above, or a wrapped heading spills over the controls under it. */
+.autoRig h4 { position: static; height: auto; margin: 0; padding: 0; border: 0; background: none; font-size: 12px; line-height: 1.4; letter-spacing: normal; text-transform: none; }
+.autoRigTitle { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 6px 8px; }
+.autoRigTitle h4 { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; font-weight: 600; color: var(--mint); }
+.autoRigTitle button { flex: none; margin-left: auto; padding: 5px 9px; color: var(--mint); background: #73e5c410; border-radius: 4px; }
+/* The load control names its whole action, so it takes the row above the
+   geometry controls instead of sharing a line with them and crowding. */
+.autoRigHead { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: end; gap: 8px; margin-top: 8px; }
+.autoRigHead > button { grid-column: 1 / -1; justify-self: start; padding: 5px 9px; color: var(--mint); background: #73e5c410; border-radius: 4px; }
+.autoRigHead .autoRigToggle { grid-column: 1 / -1; }
 .autoRigToggle { display: flex; align-items: center; gap: 6px; font-size: 12px; color: #bfc6d1; }
-.autoRigHead label:not(.autoRigToggle) { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: #bfc6d1; }
-.autoRigHead input[type=number], .autoRigHead select { height: 28px; padding: 3px 5px; border: 1px solid var(--line); border-radius: 4px; background: #191c22; color: inherit; }
+.autoRigHead label:not(.autoRigToggle) { display: flex; flex-direction: column; gap: 4px; min-width: 0; font-size: 12px; color: #bfc6d1; }
+.autoRigHead input[type=number], .autoRigHead select { width: 100%; height: 28px; padding: 3px 5px; border: 1px solid var(--line); border-radius: 4px; background: #191c22; color: inherit; }
 .autoRigLandmarks { display: grid; gap: 8px; margin: 8px 0; padding: 0; list-style: none; overflow-wrap: anywhere; }
 .autoRigLandmarks > li { display: grid; gap: 4px; padding: 6px; border: 1px solid var(--line); border-radius: 4px; }
 .autoRigLandmarkHead { display: flex; justify-content: space-between; gap: 6px; }

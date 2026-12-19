@@ -1,11 +1,11 @@
 // Real Chromium check for the Setup landmark-suggestions panel: suggestions stay
 // opt-in and read-only until a person accepts a row, ambiguous and missing
 // layers stay visible, geometry is a separate opt-in, the manual landmark pin is
+// one annotation revision, the joint anchor override is one attachment revision,
 // both survive save and reopen, every control follows the interface language, and
 // the Rust stage keeps presenting Orbit while the panel is open. Every number
 // this check reports is text: a blank stage or a renderer failure fails the run
 // instead of leaving a picture for a person to inspect.
-// both survive save and reopen, and every control follows the interface language.
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
