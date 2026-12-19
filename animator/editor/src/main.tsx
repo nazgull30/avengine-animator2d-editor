@@ -92,7 +92,9 @@ import { documentAssets } from "./capture/assets";
 import { SilhouetteProbe } from "./capture/silhouette";
 import { ProjectFiles, type PortableGuard, type Project } from "./ProjectFiles";
 import type { AtlasHighlight } from "./projectUi/atlasPages";
-import { RigSetup, SetupBones } from "./RigSetup";
+import { SetupBones } from "./RigSetup";
+import { SkeletonEdit } from "./skeleton/SkeletonEdit";
+import { addNodeCommand, nextJointId, placementLocal } from "./skeleton/edit";
 import { RigSemantics } from "./RigSemantics";
 import { ConstraintSetup } from "./modifiers/Host";
 import { ImageAssets } from "./imageAssets";
@@ -353,6 +355,9 @@ function AnimatorEditor({
   // closes. A joint, artwork, hierarchy or keyboard pick would otherwise swap
   // the selected bone and the edited mesh under a live vertex drag.
   const [geometryEditing, setGeometryEditing] = useState(false);
+  // The skeleton panel arms stage placement, so a click adds one joint under
+  // the selected parent instead of selecting artwork.
+  const [placing, setPlacing] = useState(false);
   const select = React.useCallback(
     (id: string) => {
       if (geometryEditing) return;
@@ -944,6 +949,48 @@ function AnimatorEditor({
   }
   const undo = () => mutate(() => session.undo(revision));
   const redo = () => mutate(() => session.redo(revision));
+  /**
+   * Add one joint under the selected parent at a stage point.
+   *
+   * The point arrives in rig units from the stage's own projection, so a
+   * placement lands under the pointer and binds its rest pose where it is
+   * drawn. One `add_node` command keeps the edit atomic, and the document
+   * refuses a locked parent or a singular parent frame without moving the
+   * revision.
+   */
+  function placeJoint(world: { x: number; y: number }) {
+    const parent = doc.skeleton.nodes.find((entry) => entry.id === selected);
+    const parentWorld = sample?.nodes.find((entry) => entry.id === selected)?.world;
+    if (!parent || !parentWorld) {
+      report("Select a parent joint before placing a joint.");
+      return;
+    }
+    const spot = placementLocal(parentWorld, world);
+    if (!spot) {
+      report("That point coincides with the parent joint origin.");
+      return;
+    }
+    const joint = nextJointId(doc, nextJoint.current);
+    mutate(() => {
+      session.apply(
+        revision,
+        addNodeCommand({
+          id: joint.id,
+          name: `Joint ${joint.id.replace("joint_", "")}`,
+          parent: parent.id,
+          local: spot.local,
+          length: spot.length,
+          inherit_rotation: parent.inherit_rotation ?? true,
+          inherit_scale: parent.inherit_scale ?? true,
+        }),
+      );
+      nextJoint.current = joint.next;
+      setSelection(joint.id);
+      setPlacing(false);
+      search("");
+      fold([]);
+    }, "Placement refused. A locked parent protects the joints below it. ");
+  }
   const seek = (f: number) => {
     playback.reset();
     setExact(null);
@@ -1616,6 +1663,7 @@ function AnimatorEditor({
               revision={revision}
               skeleton={doc.skeleton.nodes}
               boneTargets={setup && bones && !pan && !preview && !painting}
+              place={setup && placing && !pan && !preview ? placeJoint : undefined}
               select={select}
               onStatus={setRendererStatus}
               onFallback={(failure, detail) => {
@@ -1936,31 +1984,28 @@ function AnimatorEditor({
                       done?.();
                     })}
                   >
-                    <RigSetup
-                      pose={sample?.nodes ?? []}
-                      report={report}
-                      reparent={(parent) => mutate(() => {
-                        session.apply(revision, { type: "set_node_parent", node: selected, parent });
-                        search("");
-                        fold([]);
-                      }, "Reparent refused. For shear or singular transforms, choose a uniformly scaled parent or uncheck Keep world. ")}
-                      setInheritance={(inherit_rotation, inherit_scale) => mutate(() => {
-                        session.apply(revision, {
-                          type: "set_node_inheritance", node: selected, inherit_rotation, inherit_scale,
-                        });
-                      })}
+                    <SkeletonEdit
                       doc={doc}
-                      node={doc.skeleton.nodes.find((n) => n.id === selected)!}
-                      nextNumber={() => nextJoint.current++}
-                      commit={(nodes, id) => mutate(() => {
-                        session.apply(revision, {
-                          type: "replace_document",
-                          document: { ...doc, skeleton: { ...doc.skeleton, nodes } },
-                        });
-                        select(id);
+                      selected={selected}
+                      skin={skin}
+                      world={{
+                        x: sample?.nodes.find((n) => n.id === selected)?.world.tx ?? 0,
+                        y: sample?.nodes.find((n) => n.id === selected)?.world.ty ?? 0,
+                      }}
+                      placing={placing}
+                      onPlacing={setPlacing}
+                      place={placeJoint}
+                      report={report}
+                      apply={(command, refusal) => mutate(() => {
+                        session.apply(revision, command);
                         search("");
                         fold([]);
-                      })}
+                      }, refusal)}
+                      onDelete={(parent) => {
+                        setSelection(parent);
+                        search("");
+                        fold([]);
+                      }}
                     />
                     <RigSemantics
                       key={`${selected}:${revision}`}

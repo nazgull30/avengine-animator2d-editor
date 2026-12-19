@@ -247,6 +247,14 @@ const hints: Record<string, Hint> = {
     "Create a joint under the selected joint.",
     "Добавить дочерний joint к выбранному joint.",
   ],
+  "Place on stage": [
+    "Arm the stage: click to add a child joint under the selected joint.",
+    "Включить размещение: щёлкните по сцене, чтобы добавить дочерний joint к выбранному.",
+  ],
+  "Place joint": [
+    "Add the child joint at these world coordinates.",
+    "Добавить дочерний joint по этим мировым координатам.",
+  ],
   "Apply joint": [
     "Commit the joint settings to the rig.",
     "Сохранить настройки joint в rig.",
@@ -358,7 +366,9 @@ export function describe(b: HTMLButtonElement, title: string) {
   else if (/^Delete .* key\b/.test(name))
     hint = ["Remove this key from the clip.", "Удалить этот key из clip."];
   else {
-    const key = b.matches(".ib-drop") ? "Choose image" : name.split(" · ")[0];
+    const key =
+      b.dataset.hint ??
+      (b.matches(".ib-drop") ? "Choose image" : name.split(" · ")[0]);
     if (
       b.getAttribute("aria-pressed") === "true" &&
       Object.hasOwn(pressed, key)

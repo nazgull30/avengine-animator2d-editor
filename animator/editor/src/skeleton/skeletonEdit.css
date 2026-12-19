@@ -1,0 +1,172 @@
+/* Manual skeleton editing panel, next to the slot and rig panels. */
+
+.skeletonEdit {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.skeletonEdit h3 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.skeletonLanguage {
+  margin-left: auto;
+  display: flex;
+  gap: 2px;
+}
+.skeletonLanguage button {
+  padding: 2px 6px;
+  min-width: 30px;
+  font-size: 11px;
+  color: var(--muted);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+}
+.skeletonLanguage button[aria-pressed="true"] {
+  color: var(--mint);
+  border-color: var(--mint);
+}
+.skeletonSection {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 8px 0;
+  border-top: 1px solid var(--line);
+}
+.skeletonSection h4 {
+  margin: 0;
+  font-size: 12px;
+  letter-spacing: .02em;
+  color: #cfd5df;
+}
+.skeletonSection h5 {
+  margin: 4px 0 0;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--muted);
+}
+.skeletonSection small {
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--muted);
+}
+.skeletonRow {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.skeletonSection label {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 3px;
+  min-width: 0;
+  font-size: 12px;
+  color: #bfc6d1;
+}
+.skeletonSection label:has(> input[type="checkbox"]) {
+  flex-direction: row;
+  align-items: center;
+  gap: 5px;
+}
+.skeletonSection form {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+.skeletonRow label {
+  flex: 1 1 96px;
+}
+/* A select draws its value on one line and never wraps it, so a half column
+   ends the longest Russian option in an ellipsis. Each selector takes the
+   whole row instead, which the widest edition still fits. */
+.skeletonRow label:has(> select) {
+  flex: 1 1 100%;
+}
+.skeletonSection label > input[type="number"] {
+  width: 100%;
+  min-width: 0;
+  height: 26px;
+  padding: 3px 5px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: #191c22;
+}
+.skeletonSection input:not([type="checkbox"]),
+.skeletonSection select {
+  width: 100%;
+  min-width: 0;
+  height: 26px;
+  padding: 3px 5px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: #191c22;
+  color: inherit;
+  font: inherit;
+}
+/* The shared select rule caps every select at 15vw and ellipsizes it, which
+   cuts a Russian joint, slot or bind pose name in this narrow column. A
+   selector here spans its own row instead and shows its value whole. */
+.skeletonSection select {
+  max-width: none;
+  text-overflow: clip;
+}
+.skeletonSection input[type="checkbox"] {
+  margin: 0;
+  accent-color: var(--mint);
+}
+.skeletonWide {
+  grid-column: 1 / -1;
+}
+.skeletonSection button {
+  padding: 6px 9px;
+  gap: 5px;
+  font-size: 12px;
+  color: var(--mint);
+  background: #73e5c410;
+  border-radius: 4px;
+}
+.skeletonSection button:hover:enabled {
+  background: #ffffff19;
+}
+.skeletonSection button:disabled {
+  color: var(--muted);
+  opacity: .7;
+  cursor: default;
+}
+.skeletonArm[aria-pressed="true"] {
+  color: #191c22;
+  background: var(--mint);
+}
+.skeletonDelete button {
+  color: #f0a3a3;
+  background: #f2686810;
+  border-color: #f2686840;
+}
+.skeletonLocks ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.skeletonLocks li {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+}
+.skeletonLocks li span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.skeletonLocks li button {
+  margin-left: auto;
+  padding: 3px 5px;
+}
+.webgpuStage.placing {
+  cursor: crosshair;
+}

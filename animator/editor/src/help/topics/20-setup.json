@@ -14,38 +14,40 @@
         ]
       },
       {
-        "title": "Add a child joint",
+        "title": "Place a joint",
         "steps": [
           "Select the joint you want as the parent.",
-          "Press **Add child**. The new joint starts at the selected joint's tip.",
+          "Press **Place on stage**, then click the stage where the new joint should sit. To enter the point by hand, type **World X** and **World Y** and press **Place joint**.",
           "Edit the label, parent, local position, rotation in degrees, scale, shear and optional length.",
           "Press **Apply joint** before you change the selection."
         ],
         "tips": [
-          "The tip is the parent origin plus its length along local X. A joint without a length has its tip at its own origin, so give a limb a length before adding the next segment.",
+          "The placement point is measured in the parent frame, so the new bone ends where you clicked or typed even under a mirrored, rotated or sheared parent. The joint binds its rest pose where it is drawn.",
           "**Shear X** and **Shear Y** slant the local axes after scale and before rotation. Zero is the identity, and a document that never sets it keeps its bytes."
         ]
       },
       {
-        "title": "Rest and local transforms",
+        "title": "Rest, mirror and binding",
         "paragraphs": [
           "Each joint stores a rest transform and a local transform. The rest transform is the bind pose the rig is described by, and the local transform is the default pose used when nothing else overrides it. Editing the local fields does not touch the rest transform.",
-          "**Copy local to rest** explicitly replaces the rest transform with the local one. Use it when you have rebuilt a limb and want the new shape to become the bind pose, and remember that every later authoring decision is measured against the rest transform.",
-          "**Joint details** and **Select joint…** let you jump between joints while a chain is being built. Apply other edits first. Change **Parent** and click **Apply joint**. **Keep world on reparent** adjusts base and rest and writes keys at transform-key times on the moved branch and both ancestor chains. Check interpolation between those times, constraints, named poses and masked-out clips: these are not compensated. If the move needs shear, try a uniformly scaled parent. Uncheck **Keep world on reparent** to keep local coordinates and keys instead; the branch may jump."
+          "**Bind rest pose** explicitly replaces the rest transform with the edited local one when you apply a joint edit. Use it when you have rebuilt a limb and want the new shape to become the bind pose, and remember that every later authoring decision is measured against the rest transform.",
+          "**Joint details** and **Select joint…** let you jump between joints while a chain is being built. Apply other edits first. Change **Parent** and click **Apply joint**. **Keep children in place** keeps every sampled world pose and the rest pose unchanged, and writes keys at transform-key times on the moved branch and both ancestor chains. Check interpolation between those times, constraints, named poses and masked-out clips: these are not compensated. If the move needs shear, try a uniformly scaled parent. Uncheck **Keep children in place** to keep local coordinates and keys instead; the branch may jump.",
+          "**Mirror** reflects the base pose across **Axis** X or Y for the **Selected joint**, its **Subtree** or the **Whole rig**. Clip keys stay unchanged. **Keep rest pose** leaves every bind transform as it was, and **Rebind mirrored pose** writes the mirrored local into the rest transform.",
+          "Choose a **Slot** and **Part**, press **Bind part** to change what the joint draws in the active skin, then edit **Pivot X**, **Pivot Y** and **Pivot rotation °** and press **Apply pivot** to move that one attachment's pivot."
         ]
       },
       {
         "title": "Safety rules and undo",
         "paragraphs": [
           "Joint identifiers stay fixed once created. Roots, parents of other joints, and joints referenced by constraints, slots, masks, poses or clips cannot be deleted.",
-          "Each **Apply joint** action is one undo step. If a structural edit is rejected, the document and history are unchanged and the rejection reason names the joint involved."
+          "Each **Place joint**, **Apply joint**, **Mirror**, **Bind part**, **Apply pivot** and **Delete joint** action is one undo step. A leaf joint that no slot, clip, pose, mask or constraint uses can be deleted: press **Delete joint**, confirm, and press **Undo** to restore it. A locked joint disables placement, mirroring, binding, deletion and joint edits until you press **Unlock joint**, and the **Locks** section lists every locked joint."
         ]
       },
       {
         "title": "Exercise",
         "steps": [
           "Open **Setup** on the demo rig and select a limb joint.",
-          "Add a child joint with a length of a few stage units and confirm that the solid bone now runs along local X.",
+          "Place a joint with a length of a few stage units and confirm that the solid bone now runs along local X.",
           "Change the local rotation and press **Apply joint**, then press **Undo** and confirm the rotation returns.",
           "Reparent the new joint and compare its world position and local values. Undo to restore the previous parent and keys."
         ]
