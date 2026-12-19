@@ -2952,9 +2952,21 @@ ANIMATOR_MCP_ORACLE="${CARGO_TARGET_DIR:-runs/animator/target}/debug/avengine-an
 ```
 
 Both surfaces start from nothing and receive an identical request sequence; every
-tool result text and `isError` flag must match byte for byte. Without
-`ANIMATOR_MCP_ORACLE` the check is skipped, so a checkout without a Rust build
-still passes. `tests/protocol-tools.mjs` additionally keeps `tools.json`
+tool result text and `isError` flag must match byte for byte, except for the
+documented gaps against the frozen oracle. The Rust implementation was retired
+when the Node surface replaced it, so it cannot report what was added after:
+the `order`, `limits`, `symmetry`, `contact_points` and `rig` inspect modes, the
+`preview`, `sample` and `variants` apply arguments, later command variants and
+the jerk, path turn and segment stretch diagnostics. Only those gaps are
+reconciled, and only by growth: an unknown mode may list only the documented
+modes prefix-first, apply arguments likewise, command lists may only add
+variants before the Node reply's abbreviation cut, and an added diagnostic is
+dropped only when the oracle reply lacks it. A removed, renamed or reordered
+entry still fails. Without `ANIMATOR_MCP_ORACLE` the check is skipped, so a
+checkout without a Rust build still passes. The dedicated parity test
+`the frozen oracle predates the added animator_inspect modes and diagnostics`
+exercises each gap and its limits directly. `tests/protocol-tools.mjs`
+additionally keeps `tools.json`
 structurally valid, keeps the shared `$defs` block resolvable and bounded,
 checks that every mesh weight command variant is closed, bounded and matches
 the Rust field types (boolean locks, optional numeric automatic locks, non-empty

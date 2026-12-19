@@ -2,9 +2,11 @@
 // MCP server built from the same sources.
 //
 // Both surfaces start from nothing and receive the identical request sequence;
-// every tool result text and `isError` flag must match byte for byte. The Rust
-// binary is a read-only oracle here: it is spawned through stdio and never
-// written to.
+// every tool result text and `isError` flag must match byte for byte, except
+// for the documented reconciliations below: the frozen oracle's older
+// enumerated mode, field and command lists, its missing added diagnostics and
+// the documented wasm/native float drift. The Rust binary is a read-only
+// oracle here: it is spawned through stdio and never written to.
 //
 // Point `ANIMATOR_MCP_ORACLE` at the binary to run the comparison; without it
 // the check is skipped so a checkout without a Rust build still passes.
@@ -240,38 +242,150 @@ function firstDifference(actual, expected) {
   return `first difference at ${index}\n  rust: ...${expected.slice(from, index + 120)}\n  node: ...${actual.slice(from, index + 120)}`;
 }
 
-/// The Node tool layer adds `feedback` to a `walk_cycle` generate reply; the
-/// Rust oracle predates that additive field. Remove exactly that property from
-/// the Node text so the rest of the envelope still compares byte for byte.
-function comparableText(name, args, text) {
-  if (name !== "animator_generate" || args.kind !== "walk_cycle") return text;
-  const key = '"feedback":';
-  const start = text.indexOf(key);
-  if (start === -1) return text;
-  let index = start + key.length;
-  let depth = 0;
-  let inString = false;
-  let escaped = false;
-  for (; index < text.length; index += 1) {
-    const char = text[index];
-    if (inString) {
-      if (escaped) escaped = false;
-      else if (char === "\\") escaped = true;
-      else if (char === '"') inString = false;
-      continue;
-    }
-    if (char === '"') inString = true;
-    else if (char === "[" || char === "{") depth += 1;
-    else if (char === "]" || char === "}") {
-      depth -= 1;
-      if (depth === 0) {
-        index += 1;
-        break;
-      }
+/// The retired Rust implementation never reports diagnostics the Node tools
+/// added afterwards, and the Node walk-cycle generator adds IK `feedback` the
+/// oracle never had. Drop exactly those members from the Node text, and only
+/// where the oracle's own reply lacks them, so every other byte still
+/// compares. The added diagnostics have their own Node regression suites.
+const ANALYZE_ADDED_KEYS = [
+  "jerk_peak",
+  "path_turn_peak",
+  "segment_stretches",
+  "jerk_peak_time_s",
+  "jerk_peak_units_per_s3",
+  "path_turn",
+];
+
+function comparableText(name, args, actual, expected) {
+  let text = actual;
+  if (name === "animator_generate" && args.kind === "walk_cycle") {
+    text = dropJsonMembers(text, "feedback");
+  }
+  if (name === "animator_analyze") {
+    for (const key of ANALYZE_ADDED_KEYS) {
+      if (!expected.includes(`"${key}":`)) text = dropJsonMembers(text, key);
     }
   }
-  const end = text[index] === "," ? index + 1 : index;
-  return text.slice(0, start) + text.slice(end);
+  return reconcileEnumeratedRejections(name, text, expected);
+}
+
+/// Remove every compact-JSON member named `key`, including its separator.
+function dropJsonMembers(text, key) {
+  const needle = `"${key}":`;
+  let out = text;
+  for (;;) {
+    let start = out.indexOf(needle);
+    if (start === -1) return out;
+    let index = start + needle.length;
+    let depth = 0;
+    let inString = false;
+    let escaped = false;
+    for (; index < out.length; index += 1) {
+      const char = out[index];
+      if (inString) {
+        if (escaped) escaped = false;
+        else if (char === "\\") escaped = true;
+        else if (char === '"') inString = false;
+        continue;
+      }
+      if (char === '"') inString = true;
+      else if (char === "[" || char === "{") depth += 1;
+      else if (char === "]" || char === "}") {
+        if (depth === 0) break;
+        depth -= 1;
+        if (depth === 0) {
+          index += 1;
+          break;
+        }
+      } else if (depth === 0 && char === ",") break;
+    }
+    if (out[index] === ",") index += 1;
+    else if (out[start - 1] === ",") start -= 1;
+    out = out.slice(0, start) + out.slice(index);
+  }
+}
+
+/// The retired Rust implementation is a frozen, read-only oracle. It predates
+/// surface growth the Node implementation made afterwards, so a few of its
+/// argument rejections enumerate the modes, fields and command variants that
+/// existed then. Such a rejection may differ from the current one *only* in
+/// the enumerated list, and only by growth: the message prefix, the rejected
+/// value and the oracle's ordering must all survive. Removals, renames and
+/// reorders still fail, so shared behavior stays compared byte for byte.
+const INSPECT_MODE_NAMES = [
+  "summary",
+  "snapshot",
+  "order",
+  "limits",
+  "symmetry",
+  "contact_points",
+  "rig",
+];
+const APPLY_ARG_NAMES = ["base_revision", "command", "commands", "preview", "sample", "variants"];
+
+const sameList = (left, right) =>
+  left.length === right.length && left.every((item, index) => item === right[index]);
+
+const isOrderedSubsequence = (short, long) => {
+  let index = 0;
+  for (const item of short) {
+    index = long.indexOf(item, index);
+    if (index === -1) return false;
+    index += 1;
+  }
+  return true;
+};
+
+/// Split a parse-error message into the text before its enumerated list and
+/// the list itself (backticked items). Returns `null` for anything else.
+function enumeratedRejection(text) {
+  let envelope;
+  try {
+    envelope = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  const error = envelope?.error;
+  if (error?.code !== "parse_error" || typeof error.message !== "string") return null;
+  const index = error.message.indexOf(", expected ");
+  if (index === -1) return null;
+  const items = [...error.message.slice(index).matchAll(/`([^`]+)`/g)].map((entry) => entry[1]);
+  if (items.length === 0) return null;
+  return { message: error.message, prefix: error.message.slice(0, index), list: error.message.slice(index + 2), items };
+}
+
+function reconcileEnumeratedRejections(name, actual, expected) {
+  if (name !== "animator_inspect" && name !== "animator_apply") return actual;
+  const node = enumeratedRejection(actual);
+  const rust = enumeratedRejection(expected);
+  if (!node || !rust) return actual;
+  if (node.prefix !== rust.prefix) return actual;
+  if (!(rust.items.length < node.items.length)) return actual;
+  // A long Node command list is abbreviated with a trailing `...`, so only
+  // the visible part of it can be checked: every oracle entry that is listed
+  // must survive in order, and the missing entries may only be a trailing
+  // run beyond the cut, never a gap before a listed one.
+  if (node.list.endsWith("...")) {
+    const present = rust.items.map((item) => node.items.includes(item));
+    const firstMissing = present.indexOf(false);
+    if (firstMissing !== -1 && present.slice(firstMissing).includes(true)) return actual;
+    const visible = rust.items.filter((_, index) => present[index]);
+    if (!isOrderedSubsequence(visible, node.items)) return actual;
+  } else if (!isOrderedSubsequence(rust.items, node.items)) {
+    return actual;
+  }
+  if (name === "animator_inspect") {
+    // An unknown mode may list only the documented modes, prefix-first.
+    if (!sameList(node.items, INSPECT_MODE_NAMES)) return actual;
+    if (!sameList(rust.items, INSPECT_MODE_NAMES.slice(0, rust.items.length))) return actual;
+  } else if (node.message.includes("unknown field")) {
+    // Apply arguments may list only the documented fields, prefix-first.
+    if (!sameList(node.items, APPLY_ARG_NAMES)) return actual;
+    if (!sameList(rust.items, APPLY_ARG_NAMES.slice(0, rust.items.length))) return actual;
+  } else if (!node.message.includes("command type")) {
+    return actual;
+  }
+  return actual.replace(node.list, rust.list);
 }
 
 const NUMBER_LITERAL = /-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?/g;
@@ -316,24 +430,35 @@ function compareText(actual, expected) {
   return { equal: true, deviations };
 }
 
+/// Compare one envelope after the documented additive reconciliations.
+/// `reconciled` marks an envelope that differs only inside an accepted gap, so
+/// the reporting test keeps byte-identical and reconciled envelopes apart.
+function compareEnvelope(name, args, actual, expected) {
+  const comparable = comparableText(name, args, actual, expected);
+  return { ...compareText(comparable, expected), reconciled: comparable !== actual };
+}
+
 test("standalone tools match the Rust MCP server", { skip: oracleAvailable ? false : "ANIMATOR_MCP_ORACLE is not set" }, async () => {
   const oracleResults = await runOracle(sequence);
   const tools = await createStandalone();
   const deviations = [];
   try {
     assert.equal(oracleResults.length, sequence.length);
+    const mismatches = [];
     for (const [index, [name, args]] of sequence.entries()) {
       const expected = oracleResults[index];
       const actual = await tools.call(name, args);
-      const comparison = compareText(
-        comparableText(name, args, actual.content[0].text),
+      const comparison = compareEnvelope(
+        name,
+        args,
+        actual.content[0].text,
         expected.content[0].text,
       );
-      assert.ok(
-        comparison.equal,
-        `${name} #${index} differs for ${JSON.stringify(args).slice(0, 300)}: ${comparison.reason ?? firstDifference(actual.content[0].text, expected.content[0].text)}`,
-      );
-      assert.equal(actual.isError, expected.isError, `${name} #${index} isError differs`);
+      if (!comparison.equal) {
+        mismatches.push(`${name} #${index} differs for ${JSON.stringify(args).slice(0, 300)}: ${comparison.reason ?? firstDifference(actual.content[0].text, expected.content[0].text)}`);
+      } else if (actual.isError !== expected.isError) {
+        mismatches.push(`${name} #${index} isError differs`);
+      }
       if (comparison.deviations.length > 0) {
         // Only the runtime's acceleration magnitudes are affected, and they are
         // reported rather than hidden: a wasm/native codegen difference, not a
@@ -341,6 +466,66 @@ test("standalone tools match the Rust MCP server", { skip: oracleAvailable ? fal
         deviations.push({ index, name, deviations: comparison.deviations });
       }
     }
+    // Every mismatch is reported at once so one run shows the whole gap.
+    assert.deepEqual(mismatches, []);
+  } finally {
+    await tools.close();
+  }
+});
+
+test("the frozen oracle predates the added animator_inspect modes and diagnostics", { skip: oracleAvailable ? false : "ANIMATOR_MCP_ORACLE is not set" }, async () => {
+  const tools = await createStandalone();
+  try {
+    const addedModes = INSPECT_MODE_NAMES.slice(2);
+    await tools.call("animator_open", { content: orbitRon });
+    const rustLoaded = await runOracle([
+      ["animator_open", { content: orbitRon }],
+      ...addedModes.map((mode) => ["animator_inspect", { mode }]),
+    ]);
+    for (const [offset, mode] of addedModes.entries()) {
+      const node = (await tools.call("animator_inspect", { mode })).content[0].text;
+      assert.equal(enumeratedRejection(node), null, `the Node surface rejects the added mode ${mode}`);
+      const rejection = enumeratedRejection(rustLoaded[offset + 1].content[0].text);
+      assert.equal(rejection?.prefix, `parse arguments: unknown variant \`${mode}\``);
+      assert.deepEqual(rejection.items, ["summary", "snapshot"]);
+    }
+    // An unknown mode still enumerates the complete, ordered mode set.
+    const bogus = ["animator_inspect", { mode: "bogus" }];
+    const node = (await tools.call(...bogus)).content[0].text;
+    assert.deepEqual(enumeratedRejection(node).items, INSPECT_MODE_NAMES);
+    const [, rust] = await runOracle([["animator_open", { content: orbitRon }], bogus]);
+    const rustText = rust.content[0].text;
+    assert.equal(comparableText(bogus[0], bogus[1], node, rustText), rustText);
+    // The reconciliation is narrow: a different rejected variant, a reordered
+    // oracle list or an altered Node mode set must all stay unequal.
+    const renamed = node.replace("unknown variant `bogus`", "unknown variant `bogus2`");
+    assert.equal(compareEnvelope(bogus[0], bogus[1], renamed, rustText).equal, false);
+    const reordered = rustText.replace("`summary` or `snapshot`", "`snapshot` or `summary`");
+    assert.equal(compareEnvelope(bogus[0], bogus[1], node, reordered).equal, false);
+    const altered = node.replace("`contact_points`", "`contact`");
+    assert.equal(compareEnvelope(bogus[0], bogus[1], altered, rustText).equal, false);
+    // The apply argument fields and command variants grew the same way, and
+    // each gap is checked the same way: additive only.
+    for (const call of [
+      ["animator_apply", { base_revision: 0, extra: true }],
+      ["animator_apply", { base_revision: 0, command: { type: "nonsense" } }],
+    ]) {
+      const nodeCall = (await tools.call(...call)).content[0].text;
+      const [, rustCall] = await runOracle([["animator_open", { content: orbitRon }], call]);
+      const rustCallText = rustCall.content[0].text;
+      assert.equal(comparableText(call[0], call[1], nodeCall, rustCallText), rustCallText);
+      const shrunk = nodeCall.replace("`preview`, ", "").replace("`add_constraint`, ", "");
+      assert.notEqual(shrunk, nodeCall, `the ${call[1].command ? "command" : "field"} list changed`);
+      assert.equal(compareEnvelope(call[0], call[1], shrunk, rustCallText).equal, false);
+    }
+    // Added diagnostics are dropped only because the oracle reply lacks them.
+    const analyze = ["animator_analyze", { clip: "wave", skin: "orbit", sample_count: 3 }];
+    const nodeAnalyze = (await tools.call(...analyze)).content[0].text;
+    const [, rustAnalyze] = await runOracle([["animator_open", { content: orbitRon }], analyze]);
+    const rustAnalyzeText = rustAnalyze.content[0].text;
+    assert.ok(nodeAnalyze.includes('"jerk_peak":'), "the Node analysis reports jerk");
+    assert.ok(!rustAnalyzeText.includes('"jerk_peak":'), "the oracle analysis has no jerk report");
+    assert.equal(comparableText(analyze[0], analyze[1], nodeAnalyze, rustAnalyzeText), rustAnalyzeText);
   } finally {
     await tools.close();
   }
@@ -351,30 +536,35 @@ test("standalone envelopes reproduce the documented wasm float deviation only", 
   const tools = await createStandalone();
   try {
     let exact = 0;
+    const reconciled = [];
     const drifted = [];
     for (const [index, [name, args]] of sequence.entries()) {
       const expected = oracleResults[index].content[0].text;
-      const actual = comparableText(
-        name,
-        args,
-        (await tools.call(name, args)).content[0].text,
-      );
+      const actual = (await tools.call(name, args)).content[0].text;
       if (actual === expected) {
         exact += 1;
         continue;
       }
-      const comparison = compareText(actual, expected);
+      const comparison = compareEnvelope(name, args, actual, expected);
+      if (comparison.equal && comparison.reconciled) {
+        reconciled.push(index);
+        continue;
+      }
       drifted.push({ index, name, ulp: comparison.deviations.map((entry) => entry.ulp) });
     }
-    // Byte-identical except for the float deviation; nothing else may drift.
-    assert.equal(exact + drifted.length, sequence.length);
+    // Byte-identical, or inside a documented reconciliation gap, except for the
+    // float deviation; nothing else may drift.
+    // the float deviation; nothing else may drift.
+    assert.equal(exact + reconciled.length + drifted.length, sequence.length);
     for (const entry of drifted) {
       assert.ok(
         entry.ulp.length > 0 && entry.ulp.every((ulp) => ulp <= MAX_ULP),
         `${entry.name} #${entry.index} drifted beyond float noise`,
       );
     }
-    console.log(`# parity: ${exact}/${sequence.length} envelopes byte-identical, ${drifted.length} with wasm float drift`);
+    console.log(
+      `# parity: ${exact}/${sequence.length} envelopes byte-identical, ${reconciled.length} reconciled for the frozen oracle's older surface, ${drifted.length} with wasm float drift`,
+    );
   } finally {
     await tools.close();
   }
