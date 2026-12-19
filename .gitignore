@@ -18,8 +18,9 @@ animator/editor/dist/
 /untitled.todos
 
 # The standalone consumers are verification probes, not part of the workspace
-# build, so they keep no pinned lockfile.
+# build, so they keep no pinned lockfile and their Cargo target stays local.
 /consumers/native-drawlist/Cargo.lock
 /consumers/native-render-host/Cargo.lock
 /consumers/native-frame-parity/Cargo.lock
 /consumers/native-preview/Cargo.lock
+/consumers/native-preview/target/
