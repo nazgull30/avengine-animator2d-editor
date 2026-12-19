@@ -119,6 +119,29 @@ test("atlas viewer shows pages, regions, alpha and names without editing", async
     assert.match(await details.textContent(), /12 × 8 u/);
     const zoomed = await page.evaluate(() => window.fixture.view());
     assert.ok(zoomed.zoom > fit.zoom, `zoom to region ${zoomed.zoom}`);
+
+    // Minimizing steps the page aside without dropping the selection, so the
+    // stage and hierarchy behind the viewer stay usable while it is open.
+    const highlighted = await page.evaluate(() => window.fixture.atlasHighlight);
+    assert.ok(highlighted, "the region published a highlight first");
+    await dialog.getByRole("button", { name: "Minimize atlas viewer" }).click();
+    assert.equal(await dialog.getAttribute("data-compact"), "on");
+    assert.equal(await page.locator(".atlasViewerBody").isVisible(), false);
+    assert.equal(await page.locator(".atlasViewerStage canvas").isVisible(), false);
+    assert.deepEqual(
+      await page.evaluate(() => window.fixture.atlasHighlight),
+      highlighted,
+      "minimizing keeps the stage highlight",
+    );
+    await dialog.getByRole("button", { name: "Restore atlas viewer" }).click();
+    assert.equal(await dialog.getAttribute("data-compact"), "off");
+    assert.equal(await page.locator(".atlasViewerStage canvas").isVisible(), true);
+    assert.equal(
+      (await page.evaluate(() => window.fixture.view())).selected,
+      zoomed.selected,
+      "restoring keeps the focused region",
+    );
+    assert.deepEqual(await page.evaluate(() => window.fixture.atlasHighlight), highlighted);
     // The outline of the selected region is drawn in the selection colour.
     // The name box covers the top-left corner, so the bottom edge is sampled.
     const outlineX = zoomed.x + 8 * zoomed.zoom + 2;

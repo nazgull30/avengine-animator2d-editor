@@ -22,7 +22,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { Maximize2, Minus, Plus, ScanSearch, Search, X } from "lucide-react";
+import { Maximize2, Minimize2, Minus, Plus, ScanSearch, Search, X } from "lucide-react";
 import type { ImageAssets } from "../imageAssets";
 import type { DecodedRgba } from "../decodedImage";
 import { browserLanguage, subscribeLanguage } from "../renderer/choice";
@@ -78,6 +78,8 @@ function useLanguage() {
 const COPY = {
   title: { en: "Texture atlas viewer", ru: "Просмотр текстурного атласа" },
   close: { en: "Close atlas viewer", ru: "Закрыть просмотр атласа" },
+  compact: { en: "Minimize atlas viewer", ru: "Свернуть просмотр атласа" },
+  restore: { en: "Restore atlas viewer", ru: "Развернуть просмотр атласа" },
   page: { en: "Atlas page", ru: "Страница атласа" },
   pageOption: {
     en: "{asset} — {size} · {count} regions",
@@ -297,6 +299,8 @@ export function AtlasViewer({
   const [pixels, setPixels] = useState<DecodedRgba | null>(null);
   const [pixelProblem, setPixelProblem] = useState<string | null>(null);
   const [view, setView] = useState({ zoom: 1, x: 0, y: 0 });
+  /** Collapsed to a corner chip, so the stage and hierarchy underneath stay clickable. */
+  const [compact, setCompact] = useState(false);
   const [viewport, setViewport] = useState({ width: 0, height: 0 });
   const stage = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
@@ -419,13 +423,20 @@ export function AtlasViewer({
   // A new page starts fitted, and a stale selection is dropped with it. The
   // alpha texels are reset by their own effect, so a later viewport measure
   // cannot drop a decode that already finished.
+  //
+  // The fit happens once per page, not on every measurement: collapsing the
+  // viewer to its corner chip measures the stage at zero, and returning from
+  // it measures again, so a viewport-driven fit would drop the focused region
+  // and the highlight the stage is showing.
+  const fitted = useRef<string | null>(null);
   useEffect(() => {
+    if (!current?.asset || !viewport.width || !viewport.height) return;
+    if (fitted.current === current.asset) return;
+    fitted.current = current.asset;
     setSelected(null);
     setProbe(null);
     fit(current, viewport.width, viewport.height);
-    // Fitting on every viewport change would fight a manual zoom, so the
-    // dependency list keeps only the page identity.
-  }, [current?.asset, viewport.width > 0, viewport.height > 0]);
+  }, [current, viewport.width, viewport.height, fit]);
 
   // Alpha texels are decoded once per page; the alpha view and the cursor
   // readout share them. The bound is checked before the decode allocates.
@@ -847,7 +858,8 @@ export function AtlasViewer({
   return (
     <dialog
       ref={dialog}
-      className="atlasViewer"
+      className={compact ? "atlasViewer compact" : "atlasViewer"}
+      data-compact={compact ? "on" : "off"}
       aria-labelledby={heading}
       onCancel={(event) => {
         event.preventDefault();
@@ -868,6 +880,15 @@ export function AtlasViewer({
         <span className="atlasViewerFile" title={filename}>
           {filename}
         </span>
+        <button
+          type="button"
+          aria-label={compact ? text.restore : text.compact}
+          title={compact ? text.restore : text.compact}
+          aria-expanded={!compact}
+          onClick={() => setCompact((value) => !value)}
+        >
+          {compact ? <Maximize2 size={15} /> : <Minimize2 size={15} />}
+        </button>
         <button
           type="button"
           aria-label={text.close}
