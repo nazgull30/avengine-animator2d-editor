@@ -1,0 +1,1 @@
+function n(e){try{return{ron:e.session.exportRon().document,assetOwner:e.images,assetGeneration:e.images.generation,assets:{ids:()=>e.images.ids(),file:s=>e.images.blob(s)}}}catch{return null}}export{n as editorCaptureSource};
