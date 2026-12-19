@@ -619,9 +619,9 @@ and contact-derived phases: every cell keeps both feet visible with a positive
 margin, the planted foot keeps one pixel row across the cycle, and a second
 layout reproduces the same cells pixel for pixel. It samples 200 times per
 cycle, so `t = 0.8 s` is reported as double support instead of the old
-mid-swing label, and it states that the straight arms overlap the torso at
-`t = 0.5 s` because each elbow keeps its rest angle while the wrists swing
-inside the torso width. It saves the sheets and a text report under
+mid-swing label, and it states that the straight hip-mounted arms hang below
+the torso at `t = 0.5 s` because each elbow keeps its rest angle while the
+wrists sit among the legs. It saves the sheets and a text report under
 `runs/walk-gait-native/`.
 
 `tests/standalone-walk-cycle-gait.mjs` drives the real request on three

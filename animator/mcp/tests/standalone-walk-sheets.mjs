@@ -13,10 +13,11 @@
 //   3. contact-derived phases: dense sampling reports each foot's stance and
 //      the double-support windows, so the labels name the phase the rig is
 //      actually in (t = 0.8 s is double support, not mid-swing);
-//   4. a straight arm overlaps the torso at t = 0.5 s: both arm chains keep
-//      the rest elbow angle and their wrists swing inside the torso box, so
-//      the sheet reports the overlap instead of leaving a reader to guess
-//      whether an arm is missing.
+//   4. straight hip-mounted arms hang below the torso at t = 0.5 s: both arm
+//      chains keep the rest elbow angle, so each wrist sits below the torso
+//      base among the legs instead of over the torso artwork, and the sheet
+//      reports the measured wrist offsets rather than leaving a reader to
+//      guess whether an arm is missing.
 //
 //   node --test animator/mcp/tests/standalone-walk-sheets.mjs
 //
@@ -247,6 +248,13 @@ function cellPixels(image, layout, index) {
   return out;
 }
 
+// One wrist point in world space: the fore bone's local [a2, 0] through its
+// world matrix. `world.fore_l.tx` alone is the elbow, not the wrist.
+const wristOf = (matrix, length) => ({
+  x: matrix.m11 * length + matrix.tx,
+  y: matrix.m12 * length + matrix.ty,
+});
+
 const rows = [];
 
 /** Dense contact scan: which foot is planted over one cycle, as windows. */
@@ -356,10 +364,20 @@ describe("standalone walk-cycle sheets over the native preview", () => {
             `| ${row.name} | ${row.phases.map((entry) => `${entry.time}s ${entry.phase}`).join("; ")} |`,
         ),
         "",
-        "At t = 0.5 s both arms are straight: the elbow keeps its rest angle and",
-        "each wrist swings inside the torso width, so the two arm chains overlap the",
-        "torso silhouette in one flat colour. The measured wrist offsets below name",
-        "that overlap, so it reads as a counter-swing rather than a missing arm.",
+        "At t = 0.5 s both arms are straight: each elbow keeps its rest angle,",
+        "and the arms mount on the hip, so both wrists hang below the torso base",
+        "among the legs rather than over the torso artwork. The measured offsets",
+        "below are the wrist x from the torso axis and the drop below the torso",
+        "base, in units:",
+        "",
+        "| proportion | wrist l offset x | wrist r offset x | wrist drop below torso |",
+        "| --- | --- | --- | --- |",
+        ...rows.map(
+          (row) =>
+            `| ${row.name} | ${(row.wrists.left.x - row.wrists.torso.x).toFixed(3)} | ` +
+            `${(row.wrists.right.x - row.wrists.torso.x).toFixed(3)} | ` +
+            `${(row.wrists.torso.y - row.wrists.left.y).toFixed(3)} |`,
+        ),
         "",
       ];
       await writeFile(join(captureDir, "sheets.md"), lines.join("\n"));
@@ -430,6 +448,31 @@ describe("standalone walk-cycle sheets over the native preview", () => {
       assert.equal(phaseAt(windows, 0.8), "double", `${p.name} t=0.8 is not double support`);
       assert.equal(phaseAt(windows, 0.5), "right", `${p.name} t=0.5 is not right single support`);
 
+      // The arms mount on the hip, so at t = 0.5 s they hang straight and the
+      // wrists sit below the torso base among the legs, not over the torso art.
+      const wristSample = envelopeOf(
+        await store.call("animator_sample", {
+          clip: CLIP,
+          skin: SKIN,
+          time_s: 0.5,
+          nodes: ["arm_l", "fore_l", "arm_r", "fore_r", "torso"],
+        }),
+      );
+      const wristWorld = Object.fromEntries(
+        wristSample.sample.nodes.map((entry) => [entry.id, entry.world]),
+      );
+      const wristLeft = wristOf(wristWorld.fore_l, p.a2);
+      const wristRight = wristOf(wristWorld.fore_r, p.a2);
+      assert.ok(
+        wristLeft.y < wristWorld.torso.ty && wristRight.y < wristWorld.torso.ty,
+        `${p.name} wrists are not below the torso base`,
+      );
+      assert.ok(
+        Math.abs(wristLeft.x - wristWorld.torso.tx) < p.halfWidth &&
+          Math.abs(wristRight.x - wristWorld.torso.tx) < p.halfWidth,
+        `${p.name} wrists are outside the leg span`,
+      );
+
       const file = `runs/walk-gait-native/${p.name}-walk-native-sheet.png`;
       await writeFile(join(root, file), bytes);
       rows.push({
@@ -446,6 +489,11 @@ describe("standalone walk-cycle sheets over the native preview", () => {
         doubleSupport: double,
         maxDeviation,
         phases: boxes.map(({ time }) => ({ time, phase: phaseAt(windows, time) })),
+        wrists: {
+          left: wristLeft,
+          right: wristRight,
+          torso: { x: wristWorld.torso.tx, y: wristWorld.torso.ty },
+        },
       });
     }
   });
@@ -486,7 +534,7 @@ describe("standalone walk-cycle sheets over the native preview", () => {
     }
   });
 
-  test("a straight arm overlaps the torso at t = 0.5 s", async () => {
+  test("straight hip-mounted arms hang below the torso at t = 0.5 s", async () => {
     const p = PROPORTIONS[0];
     envelopeOf(await store.call("animator_open", { content: JSON.stringify(rigDocument(p)) }));
     envelopeOf(
@@ -509,12 +557,20 @@ describe("standalone walk-cycle sheets over the native preview", () => {
     // Both elbows keep the rest angle, so each arm stays a straight chain.
     assert.ok(Math.abs(angle(world.arm_l) - angle(world.fore_l)) < 1e-9, "left arm is not straight");
     assert.ok(Math.abs(angle(world.arm_r) - angle(world.fore_r)) < 1e-9, "right arm is not straight");
-    // The wrists swing inside the torso width, so the silhouettes overlap.
-    assert.ok(Math.abs(world.fore_l.tx - world.torso.tx) < 0.2);
-    assert.ok(Math.abs(world.fore_r.tx - world.torso.tx) < 0.2);
+    // The arms mount on the hip, so the real wrists (the fore bone's local
+    // [a2, 0]) sit below the torso base among the legs, not over torso art.
+    const left = wristOf(world.fore_l, p.a2);
+    const right = wristOf(world.fore_r, p.a2);
+    assert.ok(left.y < world.torso.ty && right.y < world.torso.ty, "wrists are not below the torso base");
+    assert.ok(
+      Math.abs(left.x - world.torso.tx) < p.halfWidth &&
+        Math.abs(right.x - world.torso.tx) < p.halfWidth,
+      "wrists are outside the leg span",
+    );
     console.log(
-      `ARMS t=0.5 wrist_l=${world.fore_l.tx.toFixed(3)} wrist_r=${world.fore_r.tx.toFixed(3)} ` +
-        `torso=${world.torso.tx.toFixed(3)}`,
+      `ARMS t=0.5 wrist_l=(${left.x.toFixed(3)}, ${left.y.toFixed(3)}) ` +
+        `wrist_r=(${right.x.toFixed(3)}, ${right.y.toFixed(3)}) ` +
+        `torso=(${world.torso.tx.toFixed(3)}, ${world.torso.ty.toFixed(3)})`,
     );
   });
 });
