@@ -1,0 +1,39 @@
+{
+  "schema": "landmark-rig-fixture/1",
+  "name": "locked-rerun",
+  "notes": [
+    "A second run of the symmetric annotation over its own result, after an author nudged the forearm_l pivot, locked it, and moved the hand_l landmark four pixels outward.",
+    "The locked node keeps the authored rest transform and length: translation (26, 0) rather than the geometric (24, 0), rotation 0 and length 24, so a rerun may not snap it back to the landmark distance.",
+    "The child is still solved against the locked parent: forearm_l now starts at document (42, 32), so hand_l lands at local (14, 0) with length 14 instead of the symmetric (12, 0) and 12.",
+    "Every other node keeps the symmetric result, so the correction is local and the rerun never disturbs unrelated bones.",
+    "The fixture pins the resulting document state only. Whether the run writes update operations, skips unscoped nodes or replaces the subtree is a contract that is still open; see the fixture notes."
+  ],
+  "based_on": "symmetric-humanoid.json",
+  "corrections": [
+    {
+      "id": "forearm_l",
+      "pivot": { "x": 42, "y": 32 },
+      "rest": {
+        "translation": { "x": 26, "y": 0 },
+        "rotation_rad": 0.0,
+        "scale": { "x": 1, "y": 1 }
+      },
+      "length": 24,
+      "locked": true
+    }
+  ],
+  "rerun_anchor_edits": {
+    "hand_l": { "x": 56, "y": 32 }
+  },
+  "expected": {
+    "unchanged": ["forearm_l"],
+    "recomputed": {
+      "hand_l": {
+        "translation": { "x": 14, "y": 0 },
+        "rotation_rad": 0.0,
+        "scale": { "x": 1, "y": 1 },
+        "length": 14
+      }
+    }
+  }
+}

@@ -1,0 +1,135 @@
+{
+  "schema": "landmark-rig-fixture/1",
+  "name": "asymmetric-missing-limb",
+  "notes": [
+    "The symmetric humanoid with the right arm landmarks missing: arm_r, forearm_r and hand_r are absent from both the anchor list and the link list.",
+    "A missing limb is normal input, not an error. The run still creates the left arm and both legs with the same pivots and lengths as the symmetric fixture, and still leaves exactly one skeleton root.",
+    "The surviving left arm keeps the arm slot binding, because the artwork slot is matched by role and the right side simply has no landmark to claim it.",
+    "Two inverse kinematic chains are requested; the right arm request names landmarks that do not exist and must be dropped instead of refused, while the right leg request over generated nodes is kept.",
+    "The expectations repeat the symmetric values literally so this file can be read and edited without opening another fixture."
+  ],
+  "base": "animator/crates/schema/tests/fixtures/rig_v2.json",
+  "anchors": [
+    { "id": "torso", "x": 0, "y": 40 },
+    { "id": "chest", "x": 0, "y": 20 },
+    { "id": "head", "x": 0, "y": 0 },
+    { "id": "arm_l", "x": 16, "y": 32 },
+    { "id": "forearm_l", "x": 40, "y": 32 },
+    { "id": "hand_l", "x": 52, "y": 32 },
+    { "id": "leg_l", "x": 16, "y": 52 },
+    { "id": "shin_l", "x": 16, "y": 76 },
+    { "id": "foot_l", "x": 28, "y": 76 },
+    { "id": "leg_r", "x": -16, "y": 52 },
+    { "id": "shin_r", "x": -16, "y": 76 },
+    { "id": "foot_r", "x": -28, "y": 76 }
+  ],
+  "links": [
+    { "parent": "root", "child": "torso" },
+    { "parent": "torso", "child": "chest" },
+    { "parent": "chest", "child": "head" },
+    { "parent": "chest", "child": "arm_l" },
+    { "parent": "arm_l", "child": "forearm_l" },
+    { "parent": "forearm_l", "child": "hand_l" },
+    { "parent": "torso", "child": "leg_l" },
+    { "parent": "leg_l", "child": "shin_l" },
+    { "parent": "shin_l", "child": "foot_l" },
+    { "parent": "torso", "child": "leg_r" },
+    { "parent": "leg_r", "child": "shin_r" },
+    { "parent": "shin_r", "child": "foot_r" }
+  ],
+  "expected": {
+    "create_order": [
+      "torso",
+      "chest",
+      "head",
+      "arm_l",
+      "forearm_l",
+      "hand_l",
+      "leg_l",
+      "shin_l",
+      "foot_l",
+      "leg_r",
+      "shin_r",
+      "foot_r"
+    ],
+    "parents": {
+      "torso": "root",
+      "chest": "torso",
+      "head": "chest",
+      "arm_l": "chest",
+      "forearm_l": "arm_l",
+      "hand_l": "forearm_l",
+      "leg_l": "torso",
+      "shin_l": "leg_l",
+      "foot_l": "shin_l",
+      "leg_r": "torso",
+      "shin_r": "leg_r",
+      "foot_r": "shin_r"
+    },
+    "pivots": {
+      "torso": { "x": 0, "y": 40 },
+      "chest": { "x": 0, "y": 20 },
+      "head": { "x": 0, "y": 0 },
+      "arm_l": { "x": 16, "y": 32 },
+      "forearm_l": { "x": 40, "y": 32 },
+      "hand_l": { "x": 52, "y": 32 },
+      "leg_l": { "x": 16, "y": 52 },
+      "shin_l": { "x": 16, "y": 76 },
+      "foot_l": { "x": 28, "y": 76 },
+      "leg_r": { "x": -16, "y": 52 },
+      "shin_r": { "x": -16, "y": 76 },
+      "foot_r": { "x": -28, "y": 76 }
+    },
+    "lengths": {
+      "torso": 40,
+      "chest": 20,
+      "head": 20,
+      "arm_l": 20,
+      "forearm_l": 24,
+      "hand_l": 12,
+      "leg_l": 20,
+      "shin_l": 24,
+      "foot_l": 12,
+      "leg_r": 20,
+      "shin_r": 24,
+      "foot_r": 12
+    },
+    "slots": [
+      { "slot": "body_slot", "bone": "torso" },
+      { "slot": "arm_slot", "bone": "arm_l" }
+    ],
+    "constraints": [
+      {
+        "id": "leg_r_ik",
+        "name": "Right Leg IK",
+        "enabled": true,
+        "blend": 1.0,
+        "kind": {
+          "kind": "two_bone_ik",
+          "root": "leg_r",
+          "mid": "shin_r",
+          "tip": "foot_r",
+          "target": "ik_target",
+          "pole": null
+        }
+      }
+    ],
+    "absent": ["arm_r", "forearm_r", "hand_r"],
+    "dropped_constraints": [
+      {
+        "id": "arm_r_ik",
+        "name": "Right Arm IK",
+        "enabled": true,
+        "blend": 1.0,
+        "kind": {
+          "kind": "two_bone_ik",
+          "root": "arm_r",
+          "mid": "forearm_r",
+          "tip": "hand_r",
+          "target": "ik_target",
+          "pole": null
+        }
+      }
+    ]
+  }
+}
