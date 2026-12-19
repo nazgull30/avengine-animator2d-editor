@@ -20,8 +20,8 @@
     }
   },
   "discovery": {
-    "tool_count": 22,
-    "schema_bytes": 80582
+    "tool_count": 25,
+    "schema_bytes": 107634
   },
   "workflows": {
     "per_frame": {
@@ -60,7 +60,7 @@
         "image_wire_bytes": 277444,
         "image_png_bytes": 208081,
         "text_in_bytes": 157,
-        "text_out_bytes": 3620,
+        "text_out_bytes": 3635,
         "internal_text_bytes": 3592
       },
       "budget": {
@@ -70,7 +70,7 @@
         "failed_calls": 0,
         "image_count": 1,
         "text_in_bytes": 429,
-        "text_out_bytes": 4239,
+        "text_out_bytes": 4255,
         "internal_text_bytes": 4208,
         "image_wire_bytes": 305445,
         "image_png_bytes": 229146
@@ -86,7 +86,7 @@
         "image_wire_bytes": 0,
         "image_png_bytes": 0,
         "text_in_bytes": 26,
-        "text_out_bytes": 3596,
+        "text_out_bytes": 3611,
         "internal_text_bytes": 471
       },
       "budget": {
@@ -96,7 +96,7 @@
         "failed_calls": 0,
         "image_count": 0,
         "text_in_bytes": 285,
-        "text_out_bytes": 4212,
+        "text_out_bytes": 4229,
         "internal_text_bytes": 775,
         "image_wire_bytes": 0,
         "image_png_bytes": 0
@@ -111,7 +111,7 @@
         "image_count": 0,
         "image_wire_bytes": 0,
         "image_png_bytes": 0,
-        "text_in_bytes": 145,
+        "text_in_bytes": 163,
         "text_out_bytes": 2456,
         "internal_text_bytes": 0
       },
@@ -121,7 +121,7 @@
         "retries": 0,
         "failed_calls": 0,
         "image_count": 0,
-        "text_in_bytes": 416,
+        "text_in_bytes": 436,
         "text_out_bytes": 2958,
         "internal_text_bytes": 256,
         "image_wire_bytes": 0,
@@ -262,9 +262,9 @@
   "estimates": {
     "setup": 3656,
     "per_frame": 1132,
-    "storyboard": 945,
-    "storyboard_replay": 906,
-    "focused_inspection": 651,
+    "storyboard": 948,
+    "storyboard_replay": 910,
+    "focused_inspection": 655,
     "revision_summary": 253,
     "retry_probe": 242,
     "reviewer_signal": 10113

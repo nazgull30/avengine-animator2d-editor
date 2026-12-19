@@ -598,8 +598,12 @@ describe("animator_compare tool", () => {
 
 test("the additive tool keeps the legacy advertised names untouched", () => {
   const tools = JSON.parse(readFileSync(new URL("../tools.json", import.meta.url), "utf8"));
-  assert.equal(tools.length, 22);
   const names = tools.map((tool) => tool.name);
+  // The whole advertised inventory is compared exactly against the canonical
+  // name groups in protocol-tools.mjs, which the standard protocol run also
+  // covers. Here the legacy block those groups replaced must still open the
+  // list, unchanged and in order.
+  assert.deepEqual(names.slice(0, LEGACY_TOOL_NAMES.length), [...LEGACY_TOOL_NAMES]);
   assert.deepEqual(COMPARISON_TOOL_NAMES, ["animator_compare"]);
   assert.equal(names[names.indexOf("animator_storyboard") + 1], "animator_compare");
   assert.deepEqual(PROJECT_TOOL_NAMES, ["animator_project"]);

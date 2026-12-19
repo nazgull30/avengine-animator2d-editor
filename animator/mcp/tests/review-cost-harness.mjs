@@ -420,6 +420,9 @@ async function focusedInspection(send) {
     clip: BRIEF.clip,
     skin: BRIEF.skin,
     sample_count: BRIEF.inspection.issue_sample_count,
+    // The issues page is a scoped read over one target, so it is named here
+    // rather than left to the advertised default.
+    target: "motion",
     mode: "issues",
   });
 }

@@ -37,6 +37,9 @@ import {
   SUPPORTED_PROTOCOL_VERSIONS,
 } from '../protocol.mjs';
 import { runStdio } from '../protocol-stdio.mjs';
+// The advertised surface guard registers its own checks against `tools.json`,
+// so this standard protocol run covers the tool list as well.
+import './protocol-tools.mjs';
 
 const TOOLS = JSON.parse(readFileSync(new URL('../tools.json', import.meta.url), 'utf8'));
 const DIRECTORY = fileURLToPath(new URL('.', import.meta.url));
