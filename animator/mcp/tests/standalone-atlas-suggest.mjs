@@ -31,6 +31,7 @@ import { decodePng, encodePng } from "../image-labels.mjs";
 const here = dirname(fileURLToPath(import.meta.url));
 const server = join(here, "..", "server.mjs");
 const repoRoot = resolve(here, "../../..");
+const fixtureDir = join(repoRoot, "animator/crates/image/tests/fixtures");
 const spineboySheet = join(repoRoot, "examples/spineboy/parts/spineboy.png");
 
 /** One blank RGBA sheet. */
@@ -264,6 +265,32 @@ describe("animator_atlas suggest", () => {
       8192,
       "the row budget is part of the advertised contract",
     );
+  });
+
+  test("segments a static WebP sheet through the shared decoder", async () => {
+    await writeFile(join(root, at("lossy.webp")), await readFile(join(fixtureDir, "lossy_alpha.webp")));
+    await writeFile(
+      join(root, at("lossy.json")),
+      JSON.stringify({
+        format: "avengine.texture-atlas",
+        version: 1,
+        image: "lossy.webp",
+        size: { width: 8, height: 8 },
+        padding: 0,
+        regions: [{ asset: "quad", x: 0, y: 0, width: 4, height: 4, source: { width: 4, height: 4 } }],
+      }),
+    );
+    const body = envelope(
+      runStdio(root, [[1, "animator_atlas", { operation: "suggest", path: at("lossy.json"), min_area: 1 }]]),
+      1,
+    );
+    assert.equal(body.ok, true, JSON.stringify(body));
+    assert.deepEqual(body.sheet, { path: at("lossy.webp"), width: 8, height: 8 });
+    assert.ok(body.total >= 1, `WebP suggestions ${body.total}`);
+    for (const row of body.rows) {
+      assert.ok(row.rect.x + row.rect.width <= 8);
+      assert.ok(row.rect.y + row.rect.height <= 8);
+    }
   });
 
   test("stops the real Spineboy page at the row and byte budget and resumes", () => {

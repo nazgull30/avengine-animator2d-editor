@@ -1,13 +1,15 @@
-// Independent PNG alpha extraction for the standalone asset tool.
+// Independent PNG and WebP alpha extraction for the standalone asset tool.
 //
-// These checks run on plain Node with no browser, canvas or decoder package:
-// they build synthetic PNG bytes, read coverage through `image-alpha.mjs` and
-// compare it with the pixel values they authored. The suite also pins every
-// bound the module shares with the runtime `AlphaMask` and the browser
+// These checks run on plain Node: they build synthetic PNG bytes, read the
+// shared WebP fixtures through the committed WASM decoder, and pin every bound
+// the module shares with the runtime `AlphaMask` and the browser
 // `readAlphaMask`, so a future change cannot quietly start allocating an
-// oversized grid or decoding a format Node cannot read.
+// oversized grid or decoding bytes the shared decoder refuses.
 
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { crc32, deflateSync } from "node:zlib";
 import test from "node:test";
 
@@ -16,9 +18,12 @@ import {
   MAX_CONVERT_COVERAGE,
   MAX_IMAGE_DIMENSION,
   MAX_IMAGE_PIXELS,
+  decodeWebp,
   imageHeader,
   readAlphaMask,
 } from "../image-alpha.mjs";
+
+const fixtureDir = join(dirname(fileURLToPath(import.meta.url)), "../../crates/image/tests/fixtures");
 
 function chunk(type, data) {
   const head = Buffer.alloc(8);
@@ -169,17 +174,40 @@ test("declares PNG and WebP header dimensions from the leading bytes", () => {
   assert.throws(() => imageHeader(webp, "image/png"), { code: "invalid_image" });
 });
 
-test("refuses WebP alpha extraction with an explicit unsupported format", () => {
-  const webp = Buffer.alloc(30);
-  webp.write("RIFF", 0, "latin1");
-  webp.write("WEBP", 8, "latin1");
-  webp.write("VP8X", 12, "latin1");
-  webp.writeUIntLE(0, 24, 3);
-  webp.writeUIntLE(0, 27, 3);
-  assert.throws(() => readAlphaMask(webp, null), {
-    code: "unsupported_format",
-    message: /PNG bytes only/,
-  });
+test("decodes the shared static WebP fixtures and reads their alpha coverage", async () => {
+  const lossless = await readFile(join(fixtureDir, "lossless_alpha.webp"));
+  const decoded = decodeWebp(lossless);
+  assert.deepEqual({ width: decoded.width, height: decoded.height }, { width: 4, height: 3 });
+  assert.equal(decoded.pixels.length, 4 * 3 * 4);
+  assert.equal(decoded.pixels instanceof Buffer, true);
+  const mask = readAlphaMask(lossless, null);
+  assert.deepEqual(
+    [...mask.coverage].map((value) => Math.round(value * 255)),
+    [255, 128, 0, 255, 40, 200, 4, 255, 0, 255, 255, 255],
+  );
+  const region = readAlphaMask(lossless, [1, 1, 2, 2]);
+  assert.deepEqual([...region.coverage].map((value) => Math.round(value * 255)), [200, 4, 255, 255]);
+  const opaque = readAlphaMask(await readFile(join(fixtureDir, "lossless_opaque.webp")), null);
+  assert.deepEqual([...opaque.coverage], [1, 1, 1, 1, 1, 1]);
+  const lossy = readAlphaMask(await readFile(join(fixtureDir, "lossy_alpha.webp")), null);
+  assert.deepEqual(
+    [...new Set(Array.from(lossy.coverage).map((value) => Math.round(value * 255)))].sort((a, b) => a - b),
+    [0, 128, 200, 255],
+  );
+});
+
+test("refuses animated, truncated and oversized WebP bytes with stable codes", async () => {
+  const cases = [
+    ["animated.webp", "animated"],
+    ["truncated_lossy.webp", "truncated"],
+    ["oversized_header.webp", "dimensions_too_large"],
+    ["oversized_pixels.webp", "dimensions_too_large"],
+  ];
+  for (const [name, code] of cases) {
+    const bytes = await readFile(join(fixtureDir, name));
+    assert.throws(() => decodeWebp(bytes), { code }, name);
+    assert.throws(() => readAlphaMask(bytes, null), { code }, name);
+  }
 });
 
 test("rejects a region outside the image", () => {
