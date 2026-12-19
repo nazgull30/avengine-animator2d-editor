@@ -75,7 +75,15 @@ try {
     await page.getByText("1 / 1 bound").waitFor();
   }
   await click("New project");
-  await click("Add child");
+  // The mounted Setup panel adds one joint under the selected root.
+  const skeleton = page.locator(".skeletonEdit");
+  await skeleton
+    .getByRole("spinbutton", { name: "World X", exact: true })
+    .fill("80");
+  await skeleton
+    .getByRole("spinbutton", { name: "World Y", exact: true })
+    .fill("0");
+  await click("Place joint");
   await click("Slots · 0");
   await field("asset").fill("bad id");
   await click("Create slot");

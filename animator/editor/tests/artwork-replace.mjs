@@ -9,8 +9,8 @@
 // binary asset and never rewrites the fixture. It opens the loose JSON (which
 // carries texture IDs only, so both images start missing), replaces one file,
 // then asserts from the saved document and the DOM text that the texture IDs,
-// the attachment IDs and their asset references survive, that the stage drops
-// the diagnostic, that an invalid file keeps the previous bytes, that a
+// the attachment IDs and their asset references survive, that each binding
+// reports its own state, that an invalid file keeps the previous bytes, that a
 // replacement is outside undo history, and that a package export reopens with
 // the same IDs and both files bound. A format change makes a loose save warn
 // before it would keep a stale declared path; a rasterized SVG replacement
@@ -58,7 +58,6 @@ try {
 
   const button = (name) => page.getByRole("button", { name, exact: true });
   const panel = page.locator('section[aria-label="Image bindings"]');
-  const diagnostics = page.locator(".stage [role=status]");
   const alert = page.getByRole("alert").first();
   const footer = page.locator("footer");
   const panelText = async () => (await panel.innerText()).replaceAll("\n", " ");
@@ -72,6 +71,17 @@ try {
           ),
         ),
     );
+  /** Per-asset state in the mounted Image bindings panel, selection restored. */
+  const bindingStatus = async (id) => {
+    const select = panel.locator("select");
+    const previous = await select.inputValue();
+    await select.selectOption(id);
+    await settle();
+    const status = await panel.locator(".ib-status").innerText();
+    await select.selectOption(previous);
+    await settle();
+    return status;
+  };
 
   const wasm = page.waitForResponse((response) =>
     response.url().endsWith(".wasm"),
@@ -150,8 +160,8 @@ try {
   await page.getByRole("button", { name: "Setup", exact: true }).click();
   await panel.waitFor();
   assert.match(await footerText(), /2 missing images · Setup/);
-  assert.match(await diagnostics.innerText(), /body: missing image/);
-  assert.match(await diagnostics.innerText(), /head: missing image/);
+  assert.match(await bindingStatus("body"), /Missing/);
+  assert.match(await bindingStatus("head"), /Missing/);
   assert.match(await panelText(), /0 \/ 2 bound/);
   const base = await saveJson("base");
   assert.deepEqual(Object.keys(base.textures).sort(), ["body", "head"]);
@@ -160,13 +170,13 @@ try {
   await page.screenshot({ path: join(dir, "missing.png") });
 
   // Replace `body`: the ID, the attachment and its asset reference stay put,
-  // and only the stage diagnostic for the still-unbound `head` remains.
+  // and only the binding status for the still-unbound `head` remains.
   await bind("body", "body-new.png");
   await panel.getByText("body-new.png").waitFor();
   assert.match(await panelText(), /1 \/ 2 bound/);
   assert.match(await footerText(), /1 missing image · Setup/);
-  assert.doesNotMatch(await diagnostics.innerText(), /body: missing image/);
-  assert.match(await diagnostics.innerText(), /head: missing image/);
+  assert.match(await bindingStatus("body"), /Bound/);
+  assert.match(await bindingStatus("head"), /Missing/);
   const replaced = await saveJson("replaced-body");
   assert.deepEqual(replaced.textures, base.textures, "texture IDs and paths survive");
   assert.deepEqual(attachmentRefs(replaced), refs, "rig bindings survive");
@@ -201,7 +211,8 @@ try {
   await panel.getByText("head-new.webp").waitFor();
   assert.match(await panelText(), /2 \/ 2 bound/);
   assert.equal((await footerText()).includes("missing image"), false);
-  assert.equal(await diagnostics.count(), 0, "the stage has no diagnostic");
+  assert.match(await bindingStatus("body"), /Bound/);
+  assert.match(await bindingStatus("head"), /Bound/);
 
   // A loose save cannot rename the declared path, so it warns before a
   // format-changed replacement would leave that path stale. Dismissing the
@@ -223,7 +234,12 @@ try {
 
   // A document edit remains one undo step and does not disturb the bindings.
   await page.locator(".tree").getByText("Body", { exact: true }).click();
-  await button("Add child").click();
+  const skeleton = page.locator(".skeletonEdit");
+  const worldX = skeleton.getByRole("spinbutton", { name: "World X", exact: true });
+  // Place one rig child with the mounted Setup control, away from the parent
+  // origin that the panel refuses, and keep the whole edit as one revision.
+  await worldX.fill(String(Number(await worldX.inputValue()) + 40));
+  await button("Place joint").click();
   await settle();
   assert.notDeepEqual(await saveJson("edited", staleWarning), base, "the bone edit changed the document");
   await button("Undo").click();
@@ -234,10 +250,11 @@ try {
   await panel.locator("select").selectOption("head");
   await settle();
   assert.match(await panelText(), /head-new\.webp/);
-  assert.equal(await diagnostics.count(), 0);
+  assert.match(await bindingStatus("body"), /Bound/);
+  assert.match(await bindingStatus("head"), /Bound/);
 
   // The package keeps both files, so reopening it restores the same IDs with
-  // artwork bound and no stage diagnostic.
+  // artwork bound and both bindings reporting their file.
   const zipPending = page.waitForEvent("download");
   await button("Project").click();
   await page.getByRole("menuitem", { name: "Export Package ZIP" }).click();
@@ -276,7 +293,8 @@ try {
   await panel.locator("select").selectOption("head");
   await settle();
   assert.match(await panelText(), /head\.webp/);
-  assert.equal(await diagnostics.count(), 0);
+  assert.match(await bindingStatus("body"), /Bound/);
+  assert.match(await bindingStatus("head"), /Bound/);
   assert.equal((await footerText()).includes("missing image"), false);
   await page.screenshot({ path: join(dir, "reopened.png") });
 
@@ -339,7 +357,7 @@ try {
   await panel.waitFor();
   assert.match(await panelText(), /2 \/ 2 bound/);
   assert.match(await panelText(), /Bound body\.png/);
-  assert.equal(await diagnostics.count(), 0);
+  assert.match(await bindingStatus("body"), /Bound/);
 
   await open(join(dir, "bound.json"));
   await page.getByRole("button", { name: "Setup", exact: true }).click();

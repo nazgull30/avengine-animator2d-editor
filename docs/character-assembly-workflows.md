@@ -50,7 +50,7 @@ document; the layer PNGs it wrote stay on disk.
 
 ## Workflow 2: a folder of separate PNGs
 
-![Layered assembly placing artwork in source pixels](../animator/editor/public/help/layered-assembly.png)
+![The Layered assembly placement controls in source pixels, with the complete draw order in the same panel](../animator/editor/public/help/layered-assembly.png)
 
 1. Open **Setup**, select the joint that should draw the part and open the slot
    editor. Choose **Image**, set the size and type a stable asset id such as
@@ -79,6 +79,16 @@ region with trims, turns and a pivot, and `animator_select` kind `attachment`
 pages the same fields the inspector shows. `animator_assets` `convert` performs
 the mesh conversion from the PNG's alpha, and the weight pages come from
 `animator_select` with one mesh id plus `vertices`.
+
+The assembled character is checked live before animating: **Animate → Pose
+checks** samples the active clip through the [shared pose defect
+diagnostics](../animator/crates/runtime/README.md#pose-defect-diagnostics),
+lists seam gaps, detached parts, posed clipping, inverted triangles and torn
+weights, and hands a finding back to the [mesh weight
+tools](../animator/editor/README.md#mesh-weights-panel). The editor guide's
+[Pose checks](../animator/editor/README.md#pose-checks) section and
+`node tests/pose-checks.mjs <capture-dir>` cover the finding, frame-strip and
+contact-sheet navigation.
 
 ## Workflow 3: one packed sheet and its record
 
@@ -157,12 +167,14 @@ Regenerate or verify the figures from a built editor:
 npm --prefix animator/editor run build
 cd animator/editor
 NODE_PATH=/tmp/pw166/node_modules node tests/help-screenshots.mjs ../../runs/help-shots
+NODE_PATH=/tmp/pw166/node_modules node tests/pose-checks.mjs ../../runs/pose-checks
 ```
 
 The three new captures are `psd-layers`, `atlas-viewer` and `layered-assembly`.
 The harness asserts the PSD count and gaps, the viewer's `78 of 78 regions · 40
-rectangles` on the Spineboy sheet, the assembly panel's own field labels, and
-non-blank pixels in every capture; `--write` copies verified captures over
+rectangles` on the Spineboy sheet, the assembly panel's own field labels, that
+the dialog shows its complete draw order without scrolling, and non-blank
+pixels in every capture; `--write` copies verified captures over
 `animator/editor/public/help/*.png`. Captures for a visual review stay in
 `runs/help-shots/` and are never committed.
 

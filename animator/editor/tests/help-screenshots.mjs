@@ -598,7 +598,9 @@ try {
 
   // 12. Help / Setup — layered assembly placing artwork in source pixels.
   {
-    const { page, errors } = await open({ width: 1440, height: 900 }, 2);
+    // A taller viewport keeps the dialog's whole scroll box in frame, so the
+    // figure shows the placement controls and every draw-order row uncut.
+    const { page, errors } = await open({ width: 1440, height: 1500 }, 2);
     await bundleOrbit(page);
     await button(page, "Layered assembly").click();
     const panel = page.locator(".assemblyPanel");
@@ -606,9 +608,22 @@ try {
     assert.match(await panel.innerText(), /Rig units per pixel/);
     assert.match(await panel.innerText(), /Place artwork/);
     await quiet(page);
+    const box = await panel.evaluate((element) => ({
+      scroll: element.scrollHeight,
+      client: element.clientHeight,
+    }));
+    assert(
+      box.scroll <= box.client + 1,
+      `the assembly panel scrolls ${box.scroll - box.client}px, so a capture would cut its last row`
+    );
     await capture("layered-assembly", page, {
       locator: ".assemblyPanel",
       expected: { width: (value) => value >= 1200 && value <= 1800 },
+      check: async ({ image }) => {
+        // The caption calls these placement controls; the stage and the
+        // complete draw order have to remain inside the published figure.
+        assert(image.height > 1400, `layered-assembly is only ${image.height} tall`);
+      },
     });
     assert.deepEqual(errors, []);
     await close(page);

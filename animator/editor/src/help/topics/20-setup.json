@@ -242,7 +242,7 @@
       {
         "title": "Place artwork and edit regions",
         "image": "layered-assembly.png",
-        "caption": "Layered assembly places a separate PNG or one cell of a packed sheet in source pixels, and the store derives the displayed size, pivot offset and rotation.",
+        "caption": "The Layered assembly placement controls set the slot, PNG asset, source size, pivot, quarter turn and rig units per pixel, with the complete draw order in the same panel.",
         "steps": [
           "Press **Layered assembly** in the toolbar, then choose the **Slot** and an existing **Artwork**, or **New attachment** with an **Attachment name**.",
           "Choose the **PNG asset**, then type **Source width px** and **Source height px**, the **Pivot X px** and **Pivot Y px**, a **Quarter turn** and **Rig units per pixel**. **Visible cell** off samples the whole source; on adds **Cell X px**, **Cell Y px**, **Cell width px** and **Cell height px** for one page cell.",
@@ -254,7 +254,8 @@
           "The viewer authors regions too. Tick **Edit regions**, then **Draw region** to drag a rectangle on the page or **Adjust region** to drag its handles or type whole pixels, and press **Apply**. **Crop region** trims the sampled pixels without moving the artwork on the stage, and **Rename asset** changes the id in the textures map and in every attachment.",
           "**Import metadata** opens a packed `.atlas.json` file. The table previews each row as **create**, **update**, **invalid** or **unplaced**, and the button names the count, for example **Import 12 regions**. The whole preview is one revision and undo removes it, while a member this build does not model stays in the file untouched.",
           "**Suggest regions** segments the page's own alpha. A proposal carries **Confidence** and **Ambiguity** codes, and **Editable bounds**, **Split**, **Merge** and **Reject** are explicit corrections. **Apply 3 regions** attaches the kept proposals; **Save as declarations** stages them in the project record as unplaced rows and attaches nothing, and the next project save writes `<document>.atlas.json` beside the document.",
-          "**Lock attachment** and **Lock texture** refuse image-side edits until they are unlocked, and a locked texture also names the asset or alias that holds the lock. The refusal leaves the document, the revision and both history stacks as they were."
+          "**Lock attachment** and **Lock texture** refuse image-side edits until they are unlocked, and a locked texture also names the asset or alias that holds the lock. The refusal leaves the document, the revision and both history stacks as they were.",
+          "Check the assembled character before you animate it: in **Animate**, **Pose checks** samples the active clip through the shared pose defect diagnostics, reports seam gaps, detached parts, posed clipping, inverted triangles and torn weights, and hands a finding to **Mesh weights** in **Setup**. The Editor guide section **Pose checks** and the browser check `tests/pose-checks.mjs` cover the navigation."
         ]
       },
       {
