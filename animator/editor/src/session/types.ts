@@ -947,7 +947,7 @@ export type RigAmbiguousRoleHint = {
 };
 
 /** One authored contact or support point and the chain interval it sits on. */
-export type RigContactInterval = {
+export type RigContactChain = {
   point: ObjectRef;
   node: ObjectRef;
   kind: ContactPoint["kind"];
@@ -975,8 +975,8 @@ export type RigSummary = {
   total_chains: number;
   secondary_chains: string[][];
   total_secondary_chains: number;
-  contact_intervals: RigContactInterval[];
-  total_contact_intervals: number;
+  contact_chains: RigContactChain[];
+  total_contact_chains: number;
   role_hints: RigRoleHint[];
   total_role_hints: number;
   ambiguous_role_hints: RigAmbiguousRoleHint[];
@@ -987,6 +987,59 @@ export type RigSummary = {
 };
 
 export type RigSummaryRequest = {
+  limit?: number;
+};
+
+/**
+ * One temporal contact window in clip seconds. An `explicit` entry is an
+ * authored `foot_lock` interval inside the requested clip and carries its
+ * constraint, enabled flag and the contact point ids authored on that node. An
+ * `inferred` entry is a sampled stationary run of one authored contact or
+ * support point and carries that point, its kind and the run's sample count.
+ */
+export type ContactWindowReading = {
+  source: "explicit" | "inferred";
+  constraint?: string;
+  point?: string;
+  node: string;
+  kind?: ContactPoint["kind"];
+  points?: string[];
+  enabled?: boolean;
+  start_s: number;
+  end_s: number;
+  samples?: number;
+};
+
+/** One authored window or point that produced no temporal evidence. */
+export type ContactWindowGap = {
+  constraint?: string;
+  point?: string;
+  node: string;
+  reason: "out_of_clip_range" | "no_evidence";
+};
+
+/**
+ * Bounded temporal contact windows for one requested clip: explicit authored
+ * intervals and inferred stationary contact-point runs, plus unsupported
+ * entries that never became a guessed window. Each list is bounded by the
+ * request limit and reports its complete total.
+ */
+export type ContactWindowsResult = {
+  clip: string;
+  duration_s: number;
+  sample_count: number;
+  max_slide_units: number;
+  windows: ContactWindowReading[];
+  total_windows: number;
+  unsupported: ContactWindowGap[];
+  total_unsupported: number;
+  truncated: boolean;
+};
+
+export type ContactWindowsRequest = {
+  clip: string;
+  sample_count?: number;
+  max_slide_units?: number;
   limit?: number;
 };
 

@@ -136,8 +136,8 @@ describe("standalone rig summary inspection", () => {
         ["root", "pelvis", "thigh.R", "shin.R"],
       ],
       total_secondary_chains: 5,
-      contact_intervals: [],
-      total_contact_intervals: 0,
+      contact_chains: [],
+      total_contact_chains: 0,
       // An annotation always wins over a hint, so the two annotated nodes stay
       // absent here; a single-token id match is a 0.9 hint, a two-token id
       // match a 1.0 one.
@@ -188,8 +188,8 @@ describe("standalone rig summary inspection", () => {
     assert.equal(summary.chains.length, 5);
     assert.equal(summary.secondary_chains.length, 5);
     assert.equal(summary.total_secondary_chains, 5);
-    assert.deepEqual(summary.contact_intervals, []);
-    assert.equal(summary.total_contact_intervals, 0);
+    assert.deepEqual(summary.contact_chains, []);
+    assert.equal(summary.total_contact_chains, 0);
     assert.equal(summary.role_hints.length, 12);
     assert.equal(summary.total_role_hints, 12);
     assert.deepEqual(summary.ambiguous_role_hints, []);
@@ -217,7 +217,7 @@ describe("standalone rig summary inspection", () => {
     assert.equal(bounded.total_role_hints, 10);
     assert.equal(bounded.secondary_chains.length, 2);
     assert.equal(bounded.total_secondary_chains, 5);
-    assert.equal(bounded.total_contact_intervals, 0);
+    assert.equal(bounded.total_contact_chains, 0);
     assert.equal(bounded.total_ambiguous_role_hints, 0);
     assert.equal(bounded.truncated, true);
     assert.deepEqual(bounded.chains, [
@@ -261,7 +261,7 @@ describe("standalone rig summary inspection", () => {
     const summary = await rig();
     assert.equal(summary.total_chains, 6);
     assert.equal(summary.truncated, false);
-    assert.deepEqual(summary.contact_intervals, [
+    assert.deepEqual(summary.contact_chains, [
       {
         point: { kind: "point", point: "heel" },
         node: node("shin.L"),
@@ -277,7 +277,7 @@ describe("standalone rig summary inspection", () => {
         depth: 4,
       },
     ]);
-    assert.equal(summary.total_contact_intervals, 2);
+    assert.equal(summary.total_contact_chains, 2);
     assert.deepEqual(summary.secondary_chains, [
       ["root", "pelvis", "chest", "head"],
       ["root", "pelvis", "chest", "upper_arm.R", "forearm.R"],

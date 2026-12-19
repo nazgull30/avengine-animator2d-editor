@@ -12,28 +12,28 @@ use avengine_animator_document::{
 use std::collections::{BTreeMap, BTreeSet};
 
 use avengine_animator_runtime::{
-    AngleModifierPreset, BalanceError, BreathingRequest, ConstraintEvaluationOrder, ContactPointError,
-    ContactWindow, CrossfadeRequest, CubicEasing, DiscreteTrackPolicy, EventBatch, JointAngleLimit,
-    MeshDeformOverride, MeshTriangleDiagnosticsError, MeshTriangleDiagnosticsReport,
+    AngleModifierPreset, BalanceError, BreathingRequest, ConstraintEvaluationOrder,
+    ContactPointError, ContactWindow, CrossfadeRequest, CubicEasing, DiscreteTrackPolicy,
+    EventBatch, JointAngleLimit, MAX_MOTION_SAMPLES, MIN_MOTION_SAMPLES, MeshDeformOverride,
+    MeshTriangleDiagnosticsError, MeshTriangleDiagnosticsReport,
     MeshTriangleDiagnosticsRequest as RuntimeMeshTriangleRequest, MeshTriangleThresholds, MixError,
     MixLayer, MixRequest as RuntimeMixRequest, MotionDiagnosticsError, MotionDiagnosticsReport,
     MotionDiagnosticsRequest as RuntimeMotionRequest, MotionIssueThresholds, MotionVariantError,
     MotionVariantsRequest, NoiseChannel, PlaybackError, ProceduralError, RetargetError,
-    RetargetRequest, Sample, SampleAngleError, SampleRequest, SegmentStretchTolerance, SupportDrift,
-    SupportPoint, TargetStack, VariantChannelOffsets, WalkCycleBindings, WalkCyclePhases,
-    WalkCycleRequest, advance_events,
-    contact_points_at, crossfade, crossfade_with_mesh_deform, diagnose_mesh_triangles,
-    diagnose_motion, effective_rotation_limits, effective_rotation_limits_at, evaluate_balance,
-    evaluation_order,
+    RetargetRequest, Sample, SampleAngleError, SampleRequest, SegmentStretchTolerance,
+    SupportDrift, SupportPoint, TargetStack, VariantChannelOffsets, WalkCycleBindings,
+    WalkCyclePhases, WalkCycleRequest, advance_events, contact_points_at, contact_points_in,
+    crossfade, crossfade_with_mesh_deform, diagnose_mesh_triangles, diagnose_motion,
+    effective_rotation_limits, effective_rotation_limits_at, evaluate_balance, evaluation_order,
     generate_breathing_clip, generate_motion_variants, generate_walk_cycle_clip,
-    mesh_drawables_with_deform, mix,
-    mix_with_mesh_deform, required_schema_version, retarget_clip, rotation_limit_accepts, sample,
-    sample_angle_modifier, start_events,
+    mesh_drawables_with_deform, mix, mix_with_mesh_deform, required_schema_version, retarget_clip,
+    rotation_limit_accepts, sample, sample_angle_modifier, sample_skeleton, start_events,
 };
 use avengine_animator_schema::{
-    AnimDocument, AssetId, AttachmentId, Clip, ClipId, ContractError, CounterpartResolution,
-    KinematicChain, LayerId, MaskId, NodeId, ObjectRef, PoseId, SkinId, SlotId, SymmetricPair,
-    SymmetryIndex, Transform2d, ValidationError, Vec2, infer_name_suffix_candidates,
+    AnimDocument, AssetId, AttachmentId, Clip, ClipId, ConstraintId, ConstraintKind,
+    ContactPointId, ContractError, CounterpartResolution, KinematicChain, LayerId, MaskId, NodeId,
+    ObjectRef, PoseId, SkinId, SlotId, SymmetricPair, SymmetryIndex, Transform2d, ValidationError,
+    Vec2, infer_name_suffix_candidates,
 };
 use serde::{Deserialize, Serialize};
 use wasm_bindgen::prelude::*;
@@ -49,6 +49,8 @@ const MAX_SYMMETRY_LIMIT: u32 = 256;
 /// Maximum inferred candidate references and suffix pairs accepted per request.
 const MAX_SYMMETRY_CANDIDATES: usize = 256;
 const MAX_SYMMETRY_SUFFIX_PAIRS: usize = 32;
+/// Default uniform sample count for one contact-window inference request.
+const DEFAULT_CONTACT_WINDOW_SAMPLES: u32 = 64;
 
 /// Bounds of one read-only motion-variant preview.
 const MAX_VARIANT_PREVIEW_TIMES: usize = 16;
@@ -250,9 +252,10 @@ struct RigAmbiguousRoleHintWire {
     basis: &'static str,
 }
 
-/// One authored contact or support point and the chain interval it sits on.
+/// One authored contact or support point and the structural root-to-node chain
+/// that carries it.
 #[derive(Serialize)]
-struct RigContactIntervalWire<'a> {
+struct RigContactChainWire<'a> {
     point: ObjectRef,
     node: ObjectRef,
     kind: &'static str,
@@ -272,14 +275,75 @@ struct RigSummarySuccess<'a> {
     total_chains: usize,
     secondary_chains: Vec<KinematicChain>,
     total_secondary_chains: usize,
-    contact_intervals: Vec<RigContactIntervalWire<'a>>,
-    total_contact_intervals: usize,
+    contact_chains: Vec<RigContactChainWire<'a>>,
+    total_contact_chains: usize,
     role_hints: Vec<RigRoleHintWire>,
     total_role_hints: usize,
     ambiguous_role_hints: Vec<RigAmbiguousRoleHintWire>,
     total_ambiguous_role_hints: usize,
     unknown: Vec<ObjectRef>,
     total_unknown: usize,
+    truncated: bool,
+}
+
+/// One `contact_windows_json` request. `clip` is required; `sample_count`
+/// tunes the inference and `limit` bounds each returned list.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ContactWindowsJsonRequest {
+    clip: ClipId,
+    #[serde(default)]
+    sample_count: Option<u32>,
+    #[serde(default)]
+    max_slide_units: Option<f64>,
+    #[serde(default)]
+    limit: Option<u32>,
+}
+
+/// One temporal contact window in clip seconds.
+#[derive(Serialize)]
+struct ContactWindowWire<'a> {
+    source: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    constraint: Option<&'a ConstraintId>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    point: Option<&'a ContactPointId>,
+    node: &'a NodeId,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    kind: Option<&'static str>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    points: Vec<&'a ContactPointId>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    enabled: Option<bool>,
+    start_s: f64,
+    end_s: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    samples: Option<usize>,
+}
+
+/// One authored window or contact point without usable temporal evidence.
+#[derive(Serialize)]
+struct ContactWindowGapWire<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    constraint: Option<&'a ConstraintId>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    point: Option<&'a ContactPointId>,
+    node: &'a NodeId,
+    reason: &'static str,
+}
+
+#[derive(Serialize)]
+struct ContactWindowsSuccess<'a> {
+    ok: bool,
+    revision: u64,
+    clip: &'a ClipId,
+    duration_s: f64,
+    sample_count: u32,
+    max_slide_units: f64,
+    windows: Vec<ContactWindowWire<'a>>,
+    total_windows: usize,
+    unsupported: Vec<ContactWindowGapWire<'a>>,
+    total_unsupported: usize,
     truncated: bool,
 }
 
@@ -990,8 +1054,9 @@ impl AnimatorWasm {
     /// maximal root-to-leaf kinematic chains in depth-first sibling order;
     /// `secondary_chains` lists the chains that carry no authored contact or
     /// support point, so follow-through appendages separate from load-bearing
-    /// limbs; `contact_intervals` lists each authored point with the
-    /// root-to-node interval it terminates; `role_hints` suggests a role, side,
+    /// limbs; `contact_chains` lists each authored point with the structural
+    /// root-to-node chain it terminates, which is rig structure and never a
+    /// clip time interval; `role_hints` suggests a role, side,
     /// rank, basis and fixed confidence for skeleton nodes that carry no
     /// annotation role, and `ambiguous_role_hints` reports nodes whose id or
     /// name fits two different roles instead of choosing one; `unknown` lists
@@ -1153,7 +1218,7 @@ impl AnimatorWasm {
             .iter()
             .map(|node| (node.id.as_str(), node.parent.as_ref().map(NodeId::as_str)))
             .collect();
-        let mut contact_intervals = Vec::new();
+        let mut contact_chains = Vec::new();
         for point in &document.contact_points {
             let mut chain = vec![point.node.as_str()];
             let mut cursor = parents.get(point.node.as_str()).copied().flatten();
@@ -1162,7 +1227,7 @@ impl AnimatorWasm {
                 cursor = parents.get(parent).copied().flatten();
             }
             chain.reverse();
-            contact_intervals.push(RigContactIntervalWire {
+            contact_chains.push(RigContactChainWire {
                 point: ObjectRef::Point {
                     point: point.id.clone(),
                 },
@@ -1174,14 +1239,14 @@ impl AnimatorWasm {
                 chain,
             });
         }
-        let total_contact_intervals = contact_intervals.len();
-        contact_intervals.truncate(limit);
+        let total_contact_chains = contact_chains.len();
+        contact_chains.truncate(limit);
 
         let truncated = total_roles > limit
             || total_symmetric_pairs > limit
             || total_chains > limit
             || total_secondary_chains > limit
-            || total_contact_intervals > limit
+            || total_contact_chains > limit
             || total_role_hints > limit
             || total_ambiguous_role_hints > limit
             || total_unknown > limit;
@@ -1196,8 +1261,8 @@ impl AnimatorWasm {
             total_chains,
             secondary_chains,
             total_secondary_chains,
-            contact_intervals,
-            total_contact_intervals,
+            contact_chains,
+            total_contact_chains,
             role_hints,
             total_role_hints,
             ambiguous_role_hints,
@@ -1207,6 +1272,242 @@ impl AnimatorWasm {
             truncated,
         })
         .expect("rig summary envelope serializes")
+    }
+
+    /// Report bounded temporal contact windows in clip seconds.
+    ///
+    /// The request is `{ clip, sample_count?, max_slide_units?, limit? }`.
+    /// `sample_count` is the uniform grid used for inference (default 64, valid
+    /// `3..=4096`), `max_slide_units` is the finite non-negative radius a point
+    /// may drift while staying in one window (default `0.0`, exact stationarity)
+    /// and `limit` bounds each returned list to `1..=256` (default 64).
+    ///
+    /// Windows come from two existing sources and are never invented: an
+    /// `explicit` window is one authored `foot_lock` interval that lies inside
+    /// the requested clip, and an `inferred` window is a maximal run of at least
+    /// two uniform samples in which one authored contact or support point stays
+    /// within `max_slide_units` of its run anchor, resolved through the shared
+    /// `sample_skeleton` and `contact_points_in` path. A node carrying an
+    /// authored `foot_lock` keeps only its explicit windows, so a contact point
+    /// never double-reports; its ids appear in that window's `points`. Entries
+    /// that cannot produce a window land in `unsupported` with reason
+    /// `out_of_clip_range` or `no_evidence` instead of a guessed interval.
+    /// Read-only: revision and history never change.
+    pub fn contact_windows_json(&self, request_json: &str) -> String {
+        let Some(store) = &self.store else {
+            return not_loaded_json();
+        };
+        let revision = store.revision();
+        let request: ContactWindowsJsonRequest = match serde_json::from_str(request_json) {
+            Ok(request) => request,
+            Err(error) => {
+                return failure_json(
+                    revision,
+                    ErrorCode::ParseError,
+                    format!("parse request: {error}"),
+                    None,
+                );
+            }
+        };
+        let limit = request.limit.unwrap_or(DEFAULT_SYMMETRY_LIMIT);
+        if limit == 0 || limit > MAX_SYMMETRY_LIMIT {
+            return failure_json(
+                revision,
+                ErrorCode::InvalidArgument,
+                format!("limit must be between 1 and {MAX_SYMMETRY_LIMIT}"),
+                None,
+            );
+        }
+        let limit = limit as usize;
+        let sample_count = request
+            .sample_count
+            .unwrap_or(DEFAULT_CONTACT_WINDOW_SAMPLES);
+        if !(MIN_MOTION_SAMPLES..=MAX_MOTION_SAMPLES).contains(&sample_count) {
+            return failure_json(
+                revision,
+                ErrorCode::InvalidArgument,
+                format!(
+                    "sample_count must be between {MIN_MOTION_SAMPLES} and {MAX_MOTION_SAMPLES}"
+                ),
+                None,
+            );
+        }
+        let max_slide_units = request.max_slide_units.unwrap_or(0.0);
+        if !max_slide_units.is_finite() || max_slide_units < 0.0 {
+            return failure_json(
+                revision,
+                ErrorCode::InvalidArgument,
+                "max_slide_units must be finite and non-negative".to_owned(),
+                None,
+            );
+        }
+        let document = store.document();
+        let Some(clip) = document.clips.iter().find(|clip| clip.id == request.clip) else {
+            return failure_json(
+                revision,
+                ErrorCode::UnknownId,
+                format!("unknown clip {:?}", request.clip),
+                None,
+            );
+        };
+        let duration_s = clip.duration_s;
+        let sample_count_usize = sample_count as usize;
+        let step = duration_s / (sample_count_usize as f64 - 1.0);
+        let times: Vec<f64> = (0..sample_count_usize)
+            .map(|index| {
+                if index + 1 == sample_count_usize {
+                    duration_s
+                } else {
+                    step * index as f64
+                }
+            })
+            .collect();
+        let mut sampled_points: Vec<Vec<Vec2>> =
+            vec![Vec::with_capacity(sample_count_usize); document.contact_points.len()];
+        for &time_s in &times {
+            let nodes = match sample_skeleton(document, Some(&request.clip), time_s) {
+                Ok(nodes) => nodes,
+                Err(error) => {
+                    return failure_json(
+                        revision,
+                        ErrorCode::InvalidDocument,
+                        error.to_string(),
+                        None,
+                    );
+                }
+            };
+            let points = match contact_points_in(document, &nodes) {
+                Ok(points) => points,
+                Err(error) => {
+                    return failure_json(revision, ErrorCode::UnknownId, error.to_string(), None);
+                }
+            };
+            for (index, point) in points.iter().enumerate() {
+                sampled_points[index].push(point.world);
+            }
+        }
+        let mut points_by_node: BTreeMap<&str, Vec<&ContactPointId>> = BTreeMap::new();
+        for point in &document.contact_points {
+            points_by_node
+                .entry(point.node.as_str())
+                .or_default()
+                .push(&point.id);
+        }
+        let mut windows: Vec<ContactWindowWire> = Vec::new();
+        let mut unsupported: Vec<ContactWindowGapWire> = Vec::new();
+        let mut covered_nodes: BTreeSet<&str> = BTreeSet::new();
+        for constraint in &document.constraints {
+            let ConstraintKind::FootLock {
+                node,
+                windows: lock_windows,
+                ..
+            } = &constraint.kind
+            else {
+                continue;
+            };
+            covered_nodes.insert(node.as_str());
+            let points = points_by_node
+                .get(node.as_str())
+                .cloned()
+                .unwrap_or_default();
+            for window in lock_windows {
+                if window.start_s > duration_s || window.end_s > duration_s {
+                    unsupported.push(ContactWindowGapWire {
+                        constraint: Some(&constraint.id),
+                        point: None,
+                        node,
+                        reason: "out_of_clip_range",
+                    });
+                    continue;
+                }
+                windows.push(ContactWindowWire {
+                    source: "explicit",
+                    constraint: Some(&constraint.id),
+                    point: None,
+                    node,
+                    kind: None,
+                    points: points.clone(),
+                    enabled: Some(constraint.enabled),
+                    start_s: window.start_s,
+                    end_s: window.end_s,
+                    samples: None,
+                });
+            }
+        }
+        for (index, point) in document.contact_points.iter().enumerate() {
+            if covered_nodes.contains(point.node.as_str()) {
+                continue;
+            }
+            let worlds = &sampled_points[index];
+            let mut start = 0usize;
+            let mut anchor = worlds[0];
+            let mut found = false;
+            for next in 1..worlds.len() {
+                let dx = worlds[next].x - anchor.x;
+                let dy = worlds[next].y - anchor.y;
+                if (dx * dx + dy * dy).sqrt() <= max_slide_units {
+                    continue;
+                }
+                if next - start >= 2 && times[next - 1] > times[start] {
+                    windows.push(ContactWindowWire {
+                        source: "inferred",
+                        constraint: None,
+                        point: Some(&point.id),
+                        node: &point.node,
+                        kind: Some(point.kind.as_str()),
+                        points: Vec::new(),
+                        enabled: None,
+                        start_s: times[start],
+                        end_s: times[next - 1],
+                        samples: Some(next - start),
+                    });
+                    found = true;
+                }
+                start = next;
+                anchor = worlds[next];
+            }
+            if worlds.len() - start >= 2 && times[worlds.len() - 1] > times[start] {
+                windows.push(ContactWindowWire {
+                    source: "inferred",
+                    constraint: None,
+                    point: Some(&point.id),
+                    node: &point.node,
+                    kind: Some(point.kind.as_str()),
+                    points: Vec::new(),
+                    enabled: None,
+                    start_s: times[start],
+                    end_s: times[worlds.len() - 1],
+                    samples: Some(worlds.len() - start),
+                });
+                found = true;
+            }
+            if !found {
+                unsupported.push(ContactWindowGapWire {
+                    constraint: None,
+                    point: Some(&point.id),
+                    node: &point.node,
+                    reason: "no_evidence",
+                });
+            }
+        }
+        let total_windows = windows.len();
+        windows.truncate(limit);
+        let total_unsupported = unsupported.len();
+        unsupported.truncate(limit);
+        serde_json::to_string(&ContactWindowsSuccess {
+            ok: true,
+            revision,
+            clip: &request.clip,
+            duration_s,
+            sample_count,
+            max_slide_units,
+            windows,
+            total_windows,
+            unsupported,
+            total_unsupported,
+            truncated: total_windows > limit || total_unsupported > limit,
+        })
+        .expect("contact windows envelope serializes")
     }
 
     /// Resolve every user-defined contact and support point to document space.
@@ -2137,12 +2438,13 @@ impl AnimatorWasm {
                         let nodes = selected
                             .iter()
                             .filter_map(|id| {
-                                locals.iter().find(|(node, _)| node == id).map(|(id, local)| {
-                                    MotionVariantNodeSample {
+                                locals
+                                    .iter()
+                                    .find(|(node, _)| node == id)
+                                    .map(|(id, local)| MotionVariantNodeSample {
                                         id: id.clone(),
                                         local: *local,
-                                    }
-                                })
+                                    })
                             })
                             .collect();
                         samples.push(MotionVariantTimeSample {

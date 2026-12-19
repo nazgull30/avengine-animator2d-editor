@@ -121,8 +121,8 @@ fn rig_summary_reports_roles_pairs_chains_and_unknown_deterministically() {
     );
     assert_eq!(summary["ambiguous_role_hints"], json!([]));
     assert_eq!(summary["total_ambiguous_role_hints"], 0);
-    assert_eq!(summary["contact_intervals"], json!([]));
-    assert_eq!(summary["total_contact_intervals"], 0);
+    assert_eq!(summary["contact_chains"], json!([]));
+    assert_eq!(summary["total_contact_chains"], 0);
     // Without an authored contact point no chain is load-bearing, so every
     // chain is secondary motion.
     assert_eq!(summary["total_secondary_chains"], 5);
@@ -188,7 +188,7 @@ fn rig_summary_bounds_each_list_and_reports_complete_totals() {
         2
     );
     assert_eq!(bounded["total_secondary_chains"], 5);
-    assert_eq!(bounded["total_contact_intervals"], 0);
+    assert_eq!(bounded["total_contact_chains"], 0);
     assert_eq!(bounded["total_ambiguous_role_hints"], 0);
 }
 
@@ -211,7 +211,7 @@ fn hint(
 }
 
 #[test]
-fn rig_summary_reports_contact_intervals_secondary_chains_and_ambiguous_hints() {
+fn rig_summary_reports_contact_chains_secondary_chains_and_ambiguous_hints() {
     let mut animator = loaded();
     let orbit: Value = serde_json::from_str(ORBIT_JSON).expect("orbit fixture");
     let mut custom = orbit;
@@ -236,9 +236,9 @@ fn rig_summary_reports_contact_intervals_secondary_chains_and_ambiguous_hints() 
     let summary = parse(&animator.rig_summary_json("{}"));
     assert_eq!(summary["truncated"], false);
     // Each point reports the unique root-to-node interval of its chain.
-    assert_eq!(summary["total_contact_intervals"], 2);
+    assert_eq!(summary["total_contact_chains"], 2);
     assert_eq!(
-        summary["contact_intervals"],
+        summary["contact_chains"],
         json!([
             {
                 "point": { "kind": "point", "point": "heel" },
@@ -281,11 +281,13 @@ fn rig_summary_reports_contact_intervals_secondary_chains_and_ambiguous_hints() 
     // The ambiguous node is reported once, never also as a chosen hint.
     assert_eq!(summary["total_role_hints"], 12);
     assert_eq!(summary["role_hints"].as_array().expect("hints").len(), 12);
-    assert!(summary["role_hints"]
-        .as_array()
-        .expect("hints")
-        .iter()
-        .all(|entry| entry["node"] != node("sigil")));
+    assert!(
+        summary["role_hints"]
+            .as_array()
+            .expect("hints")
+            .iter()
+            .all(|entry| entry["node"] != node("sigil"))
+    );
 }
 
 #[test]

@@ -1388,6 +1388,29 @@ scale, mirrored scale, inheritance flags and clip tracks all apply. `clip` and
 `time_s` must be supplied together; omitting both resolves the authored base
 pose, and the document, revision and history stay unchanged.
 
+`animator_inspect { mode: "contact_windows", clip, sample_count?,
+max_slide_units?, limit? }` reports bounded temporal contact windows in clip
+seconds for one requested clip. It reuses only existing metadata and analysis:
+an `explicit` window is one authored `foot_lock` interval that lies inside the
+clip and carries `constraint`, `node`, `enabled` and the authored `points` on
+that node; an `inferred` window is a maximal run of at least two uniform
+samples in which one authored contact or support point stays within
+`max_slide_units` (default `0.0`, exact stationarity) of its run anchor. Points
+are resolved through the same authored `sample_skeleton` and
+`contact_points_in` path as `contact_points`, so no hidden skin or constraint
+is applied. `sample_count` is `3..=4096` and defaults to `64`; `limit` bounds
+`windows` and `unsupported` separately to `1..=256` and defaults to `64`.
+
+A node carrying an authored `foot_lock` keeps only explicit windows, so its
+points never double-report; those point ids appear in the window's `points`.
+An entry that cannot produce a window is listed in `unsupported` as
+`{ constraint?, point?, node, reason }` with `reason` `out_of_clip_range` or
+`no_evidence`, never as a guessed interval. The reply is `{ ok, revision, clip,
+duration_s, sample_count, max_slide_units, windows, total_windows, unsupported,
+total_unsupported, truncated }`; totals stay complete when a list is cut. The
+read is deterministic, preserves every annotation and contact point, and leaves
+the document, revision and history unchanged.
+
 ## Slot blend modes
 
 A slot may combine its source pixels with the framebuffer using `normal`
@@ -1609,12 +1632,13 @@ total:
   contact or support point, so follow-through appendages separate from the
   load-bearing limbs; a rig without contact points therefore reports every
   chain as secondary. `total_secondary_chains` counts them all.
-- `contact_intervals` has one entry per `contact_points` entry in document
-  order: `{ point, node, kind, chain, depth }`, where `chain` is the unique
-  root-to-node interval of that point and `depth` its length minus one.
-  `total_contact_intervals` counts every point. These are rig-structure
-  intervals, not clip time windows: the read never samples and never reads a
-  clip.
+- `contact_chains` has one entry per `contact_points` entry in document order:
+  `{ point, node, kind, chain, depth }`, where `chain` is the unique structural
+  root-to-node chain that carries the point and `depth` its length minus one.
+  `total_contact_chains` counts every point. These are rig-structure chains, not
+  clip time windows: the read never samples and never reads a clip. Temporal
+  windows for one clip are a separate read, described under
+  [Contact and support points over MCP](#contact-and-support-points-over-mcp).
 - `role_hints` suggests `{ node, role, side, rank, basis, confidence }` for
   every skeleton node without an annotation role, in skeleton array order. The
   id is tried before the name (`basis: "id"` or `"name"`), and adjacent tokens
@@ -1658,8 +1682,8 @@ pairs returns:
  "secondary_chains": [["root", "pelvis", "chest", "head"],
                       ["root", "pelvis", "chest", "upper_arm.L", "forearm.L"]],
  "total_secondary_chains": 5,
- "contact_intervals": [],
- "total_contact_intervals": 0,
+ "contact_chains": [],
+ "total_contact_chains": 0,
  "role_hints": [
    {"node": {"kind": "node", "node": "root"}, "role": "root", "side": null,
     "rank": 0, "basis": "id", "confidence": 0.9},
@@ -2897,7 +2921,8 @@ node --test animator/mcp/tests/standalone-rig-from-annotations.mjs # anchor/link
 node --test animator/mcp/tests/standalone-parameter-driver.mjs # parameter driver constraint over real WASM
 node --test animator/mcp/tests/standalone-constraint-order.mjs # constraint order, influence, drivers over real WASM
 node --test animator/mcp/tests/standalone-symmetry.mjs # pairing commands and bounded symmetry inspection over real WASM
-node --test animator/mcp/tests/standalone-rig-summary.mjs # bounded rig summary roles, pairs, chains and unknown nodes over real WASM
+node --test animator/mcp/tests/standalone-rig-summary.mjs # bounded rig summary roles, pairs, contact chains and unknown nodes over real WASM
+node --test animator/mcp/tests/standalone-contact-windows.mjs # explicit, inferred and unsupported contact windows over real WASM
 node --test animator/mcp/tests/standalone-preview-rollback.mjs # documented inspect, preview, commit and rollback round trip
 node --test animator/mcp/tests/standalone-native-preview.mjs # native preview arguments, containment, failures, immutable store and stdio dispatch
 node --test animator/mcp/tests/standalone-export-json.mjs # JSON export reopens with the same sampled poses

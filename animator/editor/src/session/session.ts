@@ -6,6 +6,7 @@ import type {
   BreathingRequest,
   Command,
   ContactPointsEnvelope,
+  ContactWindowsEnvelope,
   CrossfadeRequest,
   ExportEnvelope,
   FailureEnvelope,
@@ -71,6 +72,8 @@ import type {
   ConstraintEvaluationOrder,
   ContactPointsRequest,
   ContactPointsResult,
+  ContactWindowsRequest,
+  ContactWindowsResult,
 } from "./types";
 
 // Companion file only; never included in an AnimDocument or its history.
@@ -465,8 +468,8 @@ export class AnimatorSession {
       total_chains: response.total_chains,
       secondary_chains: response.secondary_chains,
       total_secondary_chains: response.total_secondary_chains,
-      contact_intervals: response.contact_intervals,
-      total_contact_intervals: response.total_contact_intervals,
+      contact_chains: response.contact_chains,
+      total_contact_chains: response.total_contact_chains,
       role_hints: response.role_hints,
       total_role_hints: response.total_role_hints,
       ambiguous_role_hints: response.ambiguous_role_hints,
@@ -475,6 +478,23 @@ export class AnimatorSession {
       total_unknown: response.total_unknown,
       truncated: response.truncated,
     };
+  }
+
+  /**
+   * Bounded temporal contact windows for one clip: authored `foot_lock`
+   * intervals stay explicit and stationary authored contact/support points
+   * become inferred windows, while entries without evidence are reported as
+   * unsupported. Read-only; revision and history never change.
+   */
+  contactWindows(request: ContactWindowsRequest): ContactWindowsResult {
+    const backend = this.alive();
+    const response = parseEnvelope<ContactWindowsEnvelope>(
+      backend.contact_windows_json(JSON.stringify(request)),
+      this.revisionOrZero(),
+    );
+    if (!response.ok) throw fromFailure(response);
+    const { ok: _ok, revision: _revision, ...result } = response;
+    return result;
   }
 
   /** Sample the current document; never mutates the store or revision. */
