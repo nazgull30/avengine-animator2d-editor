@@ -2,8 +2,8 @@
   "format": 1,
   "generator": "scripts/pack-web.mjs",
   "folder": "avengine-animator-web",
-  "version": "1.1.0",
-  "tag": "v1.1.0",
+  "version": "1.2.0",
+  "tag": "v1.2.0",
   "serving": {
     "base": "relative",
     "nested": true,
@@ -131,9 +131,9 @@
       "sha256": "0815d8599e536838b0c6c248150f8c473184b8afd96fd4c03bc979896503ac60"
     },
     {
-      "path": "assets/avengine_animator_wasm_bg-DI6WUpXe.wasm",
-      "bytes": 7081394,
-      "sha256": "0e30cf60c61a8c92f7ff5bef1f48040dd07dba93c28581094268f09739f0c351"
+      "path": "assets/avengine_animator_wasm_bg-DUVqt_WN.wasm",
+      "bytes": 8050227,
+      "sha256": "3436402901eb28990021cd85116be2c9003e8693f2dd303861e415188cd40d18"
     },
     {
       "path": "assets/back-arm-B5MZnVkn.png",
@@ -266,14 +266,14 @@
       "sha256": "91e63c827c62d6d8aae49cf74c7ee465cf70f36f6eb07ed0f820a6067dd46a25"
     },
     {
-      "path": "assets/export-BQH-Fw9u.js",
+      "path": "assets/export-BPOaW3gg.js",
       "bytes": 9145,
-      "sha256": "dc82d6b0f394da6679b6c91a01d19b0de084ee86c06b0671b75058fbe56371f4"
+      "sha256": "c07ce3ddb647bd728a06ac2276f32bfc1a281bb20717f577e0a6e47430386838"
     },
     {
-      "path": "assets/export-BxpmluzA.js",
+      "path": "assets/export-D69HJaEJ.js",
       "bytes": 24837,
-      "sha256": "b7ef827c54151737b1ae18a6302cf18dcb841b1d18cad5a63b74f18405846564"
+      "sha256": "9f0bb2b172e2d0e83175556c42983a8ebd07fb36b78b4e1eabce00c609f81ef2"
     },
     {
       "path": "assets/eyes-open-vw8msII6.png",
@@ -601,14 +601,14 @@
       "sha256": "2677aa0821fe274f4db95db4bde7f0e92450e80f895f9ad1d1696ec0b6200c52"
     },
     {
-      "path": "assets/index-BCbT7kfi.css",
-      "bytes": 87356,
-      "sha256": "950c375e585e3ae8bd3ecbdd998779966299d932e17cd082ef6715b9c1160372"
+      "path": "assets/index-8ZgYaC_k.js",
+      "bytes": 1623094,
+      "sha256": "8d9294ee875f3464c488f5dfa0ccd657e4388d4cb780a8cab6456e7d2882e326"
     },
     {
-      "path": "assets/index-GB_sgfSa.js",
-      "bytes": 1334608,
-      "sha256": "89d6207f41fdbb2b53df43d36c5068266fbe4ed2c72daa5ef4aa1e95d1e5e417"
+      "path": "assets/index-DmqzUAZ3.css",
+      "bytes": 114957,
+      "sha256": "c78c8582924f052bca65c9dcb394fc16787dcaf902e06c0295b650189f312645"
     },
     {
       "path": "assets/leaf-1-C_VV1QzB.png",
@@ -786,9 +786,9 @@
       "sha256": "fdb780b73203bdb22b3cad9ea47e30b014ebf1fe88bdbb648d3a0629d0ded761"
     },
     {
-      "path": "assets/select-DjLIdGow.js",
+      "path": "assets/select-B4TH5tAL.js",
       "bytes": 1414,
-      "sha256": "68e06fe2345ac8e0e964570daa0eda47438c9e84d81f77e1dd7fed48da8a2520"
+      "sha256": "6112e3665a848fc87a326d00f2d27cc6f4164044f38e422b5d1102c70a0f33d8"
     },
     {
       "path": "assets/smoke-puff01-fg-DeJfkyp1.png",
@@ -926,6 +926,11 @@
       "sha256": "6cf9d20d7f9243e2f3750e9fa3f6142e789eaeeb10fedd2b888a89e99fe19e31"
     },
     {
+      "path": "help/atlas-viewer.png",
+      "bytes": 252879,
+      "sha256": "beb46023c6bbe863aa3d1e83c6b6b85e1eaa79cc75260ecc49b100ebb4da1763"
+    },
+    {
       "path": "help/breathing.png",
       "bytes": 42406,
       "sha256": "4e68c918c6c0ae251ae1be84e5a6862971cfc25f6eabd03e5e3be68c8963fb1c"
@@ -947,13 +952,18 @@
     },
     {
       "path": "help/joint.png",
-      "bytes": 85481,
-      "sha256": "363e19948a26f8de1be5b710adea1791f8643b98c11ad68a1b711569da0a5cf9"
+      "bytes": 87928,
+      "sha256": "f281aba11ebce72c53d6980775f229e9172382d963c512e315c9b883ce6ae336"
     },
     {
       "path": "help/key.png",
       "bytes": 27506,
       "sha256": "fc8eb3c6a4bc02d845545036276ac3f56267b3779fb709588d29ce43b47105f0"
+    },
+    {
+      "path": "help/layered-assembly.png",
+      "bytes": 234493,
+      "sha256": "9ef3466075a61d659e2d201c1add2ce2fd855f128b68e3f4291c8c5e47f22ebb"
     },
     {
       "path": "help/mixer.png",
@@ -962,8 +972,8 @@
     },
     {
       "path": "help/orbit.png",
-      "bytes": 265072,
-      "sha256": "0b0cd53ab4d6049e7a243b626d259a5cd603913b9a841f384138f0bd13994c2c"
+      "bytes": 263135,
+      "sha256": "bf253d0e08deb7d20981e9371b5ab7be5ed288495b9c62b099979f5bd86c431a"
     },
     {
       "path": "help/pose.png",
@@ -971,24 +981,29 @@
       "sha256": "0f3235182eeee1e915c4260b4cb59031d21eb41efe5ea304c79807d6280df24c"
     },
     {
+      "path": "help/psd-layers.png",
+      "bytes": 99842,
+      "sha256": "171dc67451cc24c1deb39dcd64f4c142ffad3b7eef6200747b05acf55b37e2e3"
+    },
+    {
       "path": "index.html",
       "bytes": 715,
-      "sha256": "51e91747ba673611f25a88865d9e434a65b26d60c5642eb8ebb5a4bbfc586402"
+      "sha256": "dc7a10d1236eb782300e03308ed2531f17790c46c455a6b831102e5e082040da"
     },
     {
       "path": "webgl2/avengine_animator_wasm_render.js",
       "bytes": 147895,
-      "sha256": "2d3da52a6c3fd711dbd3a4844237edfd47e0bd27aebebfeb14d268783c8c5d5e"
+      "sha256": "81983c1db09174fd8a5e5a274fbd4df1513b8461293c7b4e755f7972941512bf"
     },
     {
       "path": "webgl2/avengine_animator_wasm_render_bg.wasm",
-      "bytes": 6567790,
-      "sha256": "4dbdd9f2e89d2caaf906029ef3a66baaf6774a8140de7fadff4ea45ba3521bbe"
+      "bytes": 6593206,
+      "sha256": "aa3edf690fa6ac63747f891e93d7fc3de39d935ec0595435c66fa05d20d2fb03"
     },
     {
       "path": "webgl2/manifest.json",
       "bytes": 622,
-      "sha256": "e2fb29731b49c3e9a2b0830c44a248b260e5282242123b09e86ae70ca21e0608"
+      "sha256": "3ae49d405d85eaece140e92c8317064918183388956ba9f38d35c59143f0a12c"
     },
     {
       "path": "webgl2/package.json",
@@ -1002,13 +1017,13 @@
     },
     {
       "path": "webgpu/avengine_animator_wasm_render_bg.wasm",
-      "bytes": 2700043,
-      "sha256": "1cd2d6bb986802e04a5a3d72b6a26877685b26f45187a8dbc04a22921660ec19"
+      "bytes": 2724162,
+      "sha256": "b1005663d930a92d0379119aa70d8d0727bebbeb74a23f8db7e8aa8c59122239"
     },
     {
       "path": "webgpu/manifest.json",
       "bytes": 621,
-      "sha256": "45d01976bef3acaf18af66f4706f8dc941fcec638ba093986762bb884f70ab52"
+      "sha256": "927c60d56503888f9cdc661b0b228c8af5964a1ba8304404854febd47607037f"
     },
     {
       "path": "webgpu/package.json",

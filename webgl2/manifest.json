@@ -6,12 +6,12 @@
     {
       "name": "avengine_animator_wasm_render.js",
       "bytes": 147895,
-      "sha256": "2d3da52a6c3fd711dbd3a4844237edfd47e0bd27aebebfeb14d268783c8c5d5e"
+      "sha256": "81983c1db09174fd8a5e5a274fbd4df1513b8461293c7b4e755f7972941512bf"
     },
     {
       "name": "avengine_animator_wasm_render_bg.wasm",
-      "bytes": 6567790,
-      "sha256": "4dbdd9f2e89d2caaf906029ef3a66baaf6774a8140de7fadff4ea45ba3521bbe"
+      "bytes": 6593206,
+      "sha256": "aa3edf690fa6ac63747f891e93d7fc3de39d935ec0595435c66fa05d20d2fb03"
     },
     {
       "name": "package.json",
