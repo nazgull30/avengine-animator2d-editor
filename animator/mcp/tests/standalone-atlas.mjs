@@ -31,6 +31,7 @@ import { decodePng, encodePng } from "../image-labels.mjs";
 const here = dirname(fileURLToPath(import.meta.url));
 const server = join(here, "..", "server.mjs");
 const repoRoot = resolve(here, "../../..");
+const fixtureDir = join(repoRoot, "animator/crates/image/tests/fixtures");
 const spineboyRon = join(repoRoot, "examples/spineboy/animator.ron");
 const spineboySheet = join(repoRoot, "examples/spineboy/parts/spineboy.png");
 
@@ -483,6 +484,51 @@ describe("animator_atlas regions", () => {
     ]);
     const body = envelope(results, 1);
     assert.equal(body.rows.every((row) => row.alpha === undefined), true);
+  });
+
+  test("reads WebP sheets for regions and labelled previews", async () => {
+    await writeFile(join(root, at("lossy.webp")), await readFile(join(fixtureDir, "lossy_alpha.webp")));
+    await writeFile(
+      join(root, at("lossy.json")),
+      JSON.stringify({
+        format: "avengine.texture-atlas",
+        version: 1,
+        image: "lossy.webp",
+        size: { width: 8, height: 8 },
+        padding: 0,
+        regions: [{ asset: "quad", x: 0, y: 0, width: 4, height: 4, source: { width: 4, height: 4 } }],
+      }),
+    );
+    const results = runStdio(root, [
+      [1, "animator_atlas", { operation: "regions", paths: [at("lossy.json")] }],
+      [
+        2,
+        "animator_atlas",
+        {
+          operation: "preview",
+          paths: [at("lossy.json")],
+          regions: [`${at("lossy.json")}#quad`],
+          cell_width: 64,
+          cell_height: 64,
+          columns: 1,
+        },
+      ],
+    ]);
+    const regions = envelope(results, 1);
+    assert.equal(regions.ok, true, JSON.stringify(regions));
+    assert.deepEqual(regions.rows[0].alpha, {
+      covered: 16,
+      opaque: 16,
+      coverage: 1,
+      bbox: [0, 0, 4, 4],
+    });
+    const preview = envelope(results, 2);
+    assert.equal(preview.ok, true, JSON.stringify(preview));
+    assert.equal(preview.returned, 1);
+    assert.deepEqual(preview.cells[0].alpha.bbox, [0, 0, 4, 4]);
+    const image = decodePng(Buffer.from(results.bodies.get(2).content[1].data, "base64"));
+    assert.equal(image.width, preview.sheet.width);
+    assert.equal(image.height, preview.sheet.height);
   });
 });
 

@@ -33,6 +33,7 @@ import { composeProject } from "../project.mjs";
 import { createStandalone } from "../standalone.mjs";
 
 const envelope = (result) => JSON.parse(result.content[0].text);
+const fixtureDir = join(dirname(fileURLToPath(import.meta.url)), "../../crates/image/tests/fixtures");
 
 function chunk(type, data) {
   const head = Buffer.alloc(8);
@@ -64,16 +65,9 @@ function solidPng(width, height, [r, g, b, a]) {
   ]);
 }
 
-/** Build the leading bytes of one VP8X WebP header. */
-function webpHeader(width, height) {
-  const bytes = Buffer.alloc(30);
-  bytes.write("RIFF", 0, "latin1");
-  bytes.write("WEBP", 8, "latin1");
-  bytes.write("VP8X", 12, "latin1");
-  bytes.writeUInt32LE(10, 16);
-  bytes.writeUIntLE(width - 1, 24, 3);
-  bytes.writeUIntLE(height - 1, 27, 3);
-  return bytes;
+/** Read one shared WebP fixture without decoding it in the test. */
+async function webpFixture(name) {
+  return readFile(join(fixtureDir, name));
 }
 
 /** One small document with one slot, one image attachment and a texture map. */
@@ -517,9 +511,9 @@ describe("standalone project assets", () => {
     assert.deepEqual(kind.region, [1, 1, 2, 2]);
   });
 
-  test("reports an unsupported conversion for a missing binding and a WebP asset", async () => {
+  test("lists, binds, replaces and converts a static WebP asset to a contour mesh", async () => {
     await openProject();
-    await writeProjectFile("textures/hero.webp", webpHeader(8, 8));
+    await writeProjectFile("textures/hero.webp", await webpFixture("lossless_alpha.webp"));
     const replaced = envelope(
       await tools.call("animator_assets", {
         action: "replace",
@@ -530,33 +524,77 @@ describe("standalone project assets", () => {
     );
     assert.equal(replaced.ok, true, JSON.stringify(replaced));
     assert.equal(replaced.mime, "image/webp");
+    assert.deepEqual({ width: replaced.width, height: replaced.height }, { width: 4, height: 3 });
     assert.equal(replaced.native_preview, false);
     assert.match(replaced.note, /PNG only/);
     const listed = envelope(await tools.call("animator_assets", { action: "list" }));
     assert.equal(listed.assets[0].native_preview, false);
+    assert.equal(listed.assets[0].mime, "image/webp");
+    assert.deepEqual([listed.assets[0].width, listed.assets[0].height], [4, 3]);
     assert.match(listed.assets[0].note, /PNG only/);
+
+    const bound = envelope(
+      await tools.call("animator_assets", {
+        action: "bind",
+        base_revision: 0,
+        asset: "alt",
+        path: "textures/hero.webp",
+      }),
+    );
+    assert.equal(bound.ok, true, JSON.stringify(bound));
+    assert.equal(bound.mime, "image/webp");
+    assert.equal(bound.native_preview, false);
 
     const converted = envelope(
       await tools.call("animator_assets", {
         action: "convert",
-        base_revision: 0,
+        base_revision: 1,
         slot: "body",
         attachment: "body_image",
+        threshold: 0.4,
+        grid_step: 1,
       }),
     );
-    assert.equal(converted.ok, false);
-    assert.equal(converted.error.code, "unsupported_format");
-    assert.match(converted.error.message, /WebP/);
+    assert.equal(converted.ok, true, JSON.stringify(converted));
+    assert.deepEqual(converted.mask, { width: 4, height: 3 });
+    assert.ok(converted.vertices > 0);
+    const snapshot = envelope(await tools.call("animator_inspect", { mode: "snapshot" }));
+    assert.equal(snapshot.document.skins[0].slots[0].attachments[0].kind.kind, "mesh");
 
     const unbound = envelope(
       await tools.call("animator_assets", {
         action: "convert",
-        base_revision: 0,
+        base_revision: 2,
         slot: "body",
         attachment: "missing",
       }),
     );
     assert.equal(unbound.error.code, "unknown_id");
+  });
+
+  test("refuses invalid static WebP replacements without touching the bound bytes", async () => {
+    await openProject();
+    const before = await readProjectFile("textures/hero.png");
+    for (const [name, code] of [
+      ["animated.webp", "animated"],
+      ["truncated_lossy.webp", "truncated"],
+      ["oversized_header.webp", "dimensions_too_large"],
+      ["oversized_pixels.webp", "dimensions_too_large"],
+    ]) {
+      await writeProjectFile(`source/${name}`, await webpFixture(name));
+      const refused = envelope(
+        await tools.call("animator_assets", {
+          action: "replace",
+          base_revision: 0,
+          asset: "hero",
+          source: `source/${name}`,
+        }),
+      );
+      assert.equal(refused.ok, false, name);
+      assert.equal(refused.error.code, code, name);
+      assert.equal(refused.revision, 0, name);
+    }
+    assert.deepEqual(await readProjectFile("textures/hero.png"), before);
   });
 
   test("answers bridge-only actions with an explicit unsupported operation", async () => {
@@ -719,18 +757,21 @@ describe("standalone project assets", () => {
       return bodies;
     };
 
+    await writeProjectFile("textures/alt.webp", await webpFixture("lossy_alpha.webp"));
     const first = run([
       [1, "animator_project", { operation: "open", path: "animator.json" }],
-      [2, "animator_assets", { action: "bind", base_revision: 0, asset: "alt", path: "textures/alt.png" }],
+      [2, "animator_assets", { action: "bind", base_revision: 0, asset: "alt", path: "textures/alt.webp" }],
       [3, "animator_project", { operation: "save", base_revision: 1, path: "animator.json" }],
     ]);
     assert.equal(first.get(1).ok, true, JSON.stringify(first.get(1)));
     assert.equal(first.get(2).ok, true, JSON.stringify(first.get(2)));
+    assert.equal(first.get(2).mime, "image/webp");
+    assert.equal(first.get(2).native_preview, false);
     assert.equal(first.get(3).ok, true, JSON.stringify(first.get(3)));
 
     const saved = JSON.parse(await readFile(join(root, "animator.json"), "utf8"));
-    assert.deepEqual(saved.textures, { hero: "textures/hero.png", alt: "textures/alt.png" });
-    const altBytes = await readFile(join(root, "textures/alt.png"));
+    assert.deepEqual(saved.textures, { hero: "textures/hero.png", alt: "textures/alt.webp" });
+    const altBytes = await readFile(join(root, "textures/alt.webp"));
 
     const second = run([
       [1, "animator_project", { operation: "open", path: "animator.json" }],
@@ -742,6 +783,10 @@ describe("standalone project assets", () => {
     assert.deepEqual(listed.assets.map((asset) => asset.asset), ["alt", "hero"]);
     assert.equal(listed.assets[0].bound, true);
     assert.equal(listed.assets[0].bytes, altBytes.length);
+    assert.equal(listed.assets[0].mime, "image/webp");
+    assert.deepEqual([listed.assets[0].width, listed.assets[0].height], [8, 8]);
+    assert.equal(listed.assets[0].native_preview, false);
+    assert.match(listed.assets[0].note, /PNG only/);
     assert.equal(listed.assets[0].sha256, createHash("sha256").update(altBytes).digest("hex"));
     assert.equal(listed.assets[1].native_preview, true);
   });

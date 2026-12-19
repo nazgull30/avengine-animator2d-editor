@@ -1,10 +1,10 @@
-// Independent PNG alpha coverage for the standalone asset tool.
+// Standalone PNG and static WebP decoding for the asset and atlas tools.
 //
 // `convert_image_attachment_to_mesh` needs alpha coverage for exactly one
 // attachment's source region. The browser extracts it through a canvas; the
 // standalone server has no browser, so this module decodes declared PNG bytes
-// with `node:zlib` and returns only the coverage grid the command needs. It
-// never paints, imports a bitmap decoder or touches the filesystem.
+// with `node:zlib` and static WebP bytes through the shared committed WASM
+// package, returning only pixels or coverage grids and never paints.
 //
 // The bounds mirror the browser module `animator/editor/src/imageAlpha.ts` and
 // the runtime `AlphaMask`: a side over 8192 pixels, more than 16 777 216
@@ -13,12 +13,25 @@
 // additionally capped at 1 048 576 pixels, the bridge's conversion budget, so
 // one expanded coverage array cannot grow into hundreds of megabytes.
 //
-// Only PNG is decoded. WebP headers are still measured so the asset listing can
-// report dimensions, but an alpha extraction or conversion of WebP bytes is
-// refused with `unsupported_format`: the native preview sidecar reads PNG only,
-// and there is no WebP decoder in Node.
+// PNG is decoded with `node:zlib`; static WebP is decoded through the shared
+// committed WASM package export `decode_webp`, so the standalone MCP server and
+// the editor agree on dimensions, straight-alpha RGBA8 bytes and refusals.
 
+import { readFileSync } from "node:fs";
 import { inflateSync } from "node:zlib";
+
+const WASM_JS = new URL("../crates/wasm/pkg/avengine_animator_wasm.js", import.meta.url);
+const WASM_BIN = new URL("../crates/wasm/pkg/avengine_animator_wasm_bg.wasm", import.meta.url);
+
+let wasm = null;
+try {
+  const glue = await import(WASM_JS.href);
+  glue.initSync({ module: readFileSync(WASM_BIN) });
+  wasm = glue;
+} catch {
+  // Keep plain imports inert when the optional WASM package is not beside the
+  // copied module; WebP decoding then refuses explicitly at call time.
+}
 
 /** Longest accepted side of one image, in pixels. */
 export const MAX_IMAGE_DIMENSION = 8192;
@@ -50,6 +63,42 @@ function bytesOf(input) {
   if (Buffer.isBuffer(input)) return input;
   if (input instanceof Uint8Array) return Buffer.from(input.buffer, input.byteOffset, input.byteLength);
   throw invalidImage("image bytes must be a Buffer or Uint8Array");
+}
+
+/** True when the leading magic identifies a RIFF WebP container. */
+export function isWebp(input) {
+  const bytes = bytesOf(input);
+  return (
+    bytes.length >= 12 &&
+    bytes.toString("latin1", 0, 4) === "RIFF" &&
+    bytes.toString("latin1", 8, 12) === "WEBP"
+  );
+}
+
+/**
+ * Decode one static WebP with the shared WASM package.
+ *
+ * Returns straight-alpha RGBA8 pixels in row-major order as one Buffer and
+ * preserves the stable decoder error codes (`animated`, `truncated`,
+ * `dimensions_too_large`, `input_too_large`, `malformed`, `unsupported`).
+ *
+ * @param {Buffer|Uint8Array} input WebP bytes.
+ * @returns {{width: number, height: number, pixels: Buffer}} Decoded pixels.
+ */
+export function decodeWebp(input) {
+  const bytes = bytesOf(input);
+  if (wasm === null) {
+    throw new ImageAlphaError("unsupported_format", "the shared WASM WebP decoder is unavailable");
+  }
+  try {
+    const decoded = wasm.decode_webp(new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength));
+    return { width: decoded.width, height: decoded.height, pixels: Buffer.from(decoded.rgba) };
+  } catch (error) {
+    throw new ImageAlphaError(
+      typeof error?.code === "string" ? error.code : "invalid_image",
+      error instanceof Error ? error.message : "WebP decode failed",
+    );
+  }
 }
 
 /**
@@ -265,16 +314,16 @@ function alphaAt(image, row, offset) {
 }
 
 /**
- * Alpha coverage of one PNG, or of one region of it.
+ * Alpha coverage of one PNG or static WebP, or of one region of it.
  *
  * `region` is the attachment's document source region
- * (`[x, y, width, height]`), or `null` for the whole image. Header limits and
- * the effective conversion cap are checked before the decoder runs, and the
- * region is checked against the decoded size again, so an oversized region
- * never allocates a coverage grid. `check` runs before and after the decode so
- * a caller can abort a stale conversion; it may throw.
+ * (`[x, y, width, height]`), or `null` for the whole image. Shared header
+ * limits and the effective conversion cap are checked before any coverage
+ * grid allocates, and the region is checked against the decoded size again,
+ * so an oversized region never allocates a grid. `check` runs before and
+ * after the decode so a caller can abort a stale conversion; it may throw.
  *
- * @param {Buffer|Uint8Array} input PNG bytes.
+ * @param {Buffer|Uint8Array} input Image bytes.
  * @param {number[]|null} region Source region in pixels, or null.
  * @param {() => void} [check] Staleness callback; may throw.
  * @param {number} [maxPixels] Effective-region cap, defaulting to the bridge budget.
@@ -283,12 +332,28 @@ function alphaAt(image, row, offset) {
 export function readAlphaMask(input, region, check = () => {}, maxPixels = MAX_CONVERT_COVERAGE) {
   const bytes = bytesOf(input);
   const target = region === null ? null : pixelRegion(region);
+  if (isWebp(bytes)) {
+    const image = decodeWebp(bytes);
+    conversion(target?.width ?? image.width, target?.height ?? image.height, maxPixels);
+    check();
+    const area = target ?? { x: 0, y: 0, width: image.width, height: image.height };
+    if (area.x + area.width > image.width || area.y + area.height > image.height)
+      throw new ImageAlphaError("region_out_of_bounds", "Source region is outside the image");
+    conversion(area.width, area.height, maxPixels);
+    const coverage = new Float32Array(area.width * area.height);
+    for (let y = 0; y < area.height; y += 1) {
+      const sourceY = area.y + y;
+      for (let x = 0; x < area.width; x += 1) {
+        const offset = (sourceY * image.width + area.x + x) * 4;
+        coverage[y * area.width + x] = image.pixels[offset + 3] / 255;
+      }
+    }
+    check();
+    return { width: area.width, height: area.height, coverage };
+  }
   const header = imageHeader(bytes.subarray(0, 30));
   if (header.format !== "png")
-    throw new ImageAlphaError(
-      "unsupported_format",
-      "alpha extraction supports PNG bytes only; convert a WebP asset to PNG first",
-    );
+    throw new ImageAlphaError("unsupported_format", "alpha extraction supports PNG or static WebP bytes");
   conversion(target?.width ?? header.width, target?.height ?? header.height, maxPixels);
   check();
   const image = pngPixels(bytes);

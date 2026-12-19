@@ -108,6 +108,7 @@ import {
   labelGeometry,
   paintChips,
 } from "./image-labels.mjs";
+import { decodeWebp } from "./image-alpha.mjs";
 import {
   ProjectError,
   parseProjectPath,
@@ -1595,8 +1596,9 @@ function pngOrWebpHeader(bytes, path) {
 /**
  * Decode one sheet, bounded by the page header and the record's own size.
  *
- * Only PNG is decoded: alpha coverage and the labelled preview both read the
- * pixels, and no WebP decoder exists in this Node process.
+ * PNG uses the local label decoder; static WebP uses the shared WASM decoder,
+ * so alpha coverage, segmentation and the labelled preview read the same pixels
+ * for both formats.
  */
 async function decodeSheet(root, page, cache) {
   const path = page.sheet;
@@ -1612,13 +1614,6 @@ async function decodeSheet(root, page, cache) {
   }
   const bytes = await readFile(file.path);
   const header = pngOrWebpHeader(bytes, file.relative);
-  if (header.format !== "png") {
-    throw new AtlasError(
-      "unsupported_format",
-      `${file.relative} is WebP; alpha coverage and the labelled preview decode PNG bytes only`,
-      { path: file.relative, mime: "image/webp" },
-    );
-  }
   if (header.width !== page.size.width || header.height !== page.size.height) {
     throw new AtlasError(
       "sheet_size_mismatch",
@@ -1632,7 +1627,7 @@ async function decodeSheet(root, page, cache) {
   }
   let image;
   try {
-    image = decodePng(bytes);
+    image = header.format === "webp" ? decodeWebp(bytes) : decodePng(bytes);
   } catch (error) {
     throw new AtlasError(
       "image_unreadable",
