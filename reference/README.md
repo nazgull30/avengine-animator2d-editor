@@ -31,8 +31,8 @@ UPDATE_REFERENCE_METRICS=1 node --test reference/projects.test.mjs
 | Simple chain | [`reference/chain`](chain/animator.ron) | 5 nodes, 1 chain, 1 skin | Three-link serial chain, cubic/stepped/linear keys, three named poses, one drawing event | No constraints or masks; root stays at the origin |
 | Complex rig | [`reference/marionette`](marionette/animator.ron) | 24 nodes, 9 chains, 1 skin | Two-bone IK on both arms and legs with poles, an edited mask, layers, two clips, three named poses, disabled transform constraint | Mesh deformation and modifier stacks are not exercised |
 | Shape-only fixture | [`reference/gate`](gate/animator.ron) | 5 nodes, 3 chains, 1 skin | Rect and circle attachments with no texture, a linear clip and a stepped clip driving the same joint | Straight-line artwork only; no mesh, mask or constraint |
-| Deforming mesh | [`reference/mesh`](mesh/animator.ron) | 3 nodes, 1 chain, 1 skin | Six-vertex, four-triangle mesh with three weight sets, linear clip and two named poses | The mesh has no texture bytes, so the stage draws the tinted fallback and the video exporter refuses it |
-| Sheared affine | [`reference/shear`](shear/animator.ron) | 3 nodes, 1 chain, 1 skin | Keyed X/Y shear on a torso, a child arm and a weighted mesh, with a skewed sprite rect | No texture bytes, so the parity frame compares white geometry only |
+| Deforming mesh | [`reference/mesh`](mesh/animator.ron) | 3 nodes, 1 chain, 1 skin | Six-vertex, four-triangle mesh with three weight sets, linear clip and two named poses | The mesh has no texture bytes, so the stage draws the placeholder silhouette and the video exporter refuses it |
+| Sheared affine | [`reference/shear`](shear/animator.ron) | 3 nodes, 1 chain, 1 skin | Keyed X/Y shear on a torso, a child arm and a weighted mesh, with a skewed sprite rect | No texture bytes, so the parity frame compares placeholder geometry only |
 | Textured mesh (example) | [`examples/fabric`](../examples/fabric/animator.ron) | 5 nodes, 1 chain, 1 skin | Weighted cloth bound to its generated pattern PNG, two clips, exported as PNG and WebM | Original generated texture only; no masks, constraints or modifiers |
 
 Together the six reference documents plus the `fabric` example cover a chain
@@ -126,8 +126,8 @@ image is stored in the report and no image is read by a person.
 `0`, `12` and `24` at 24 fps, the `0 s`, `0.5 s` and `1 s` turn poses that the
 browser/native parity case of the same name renders at the same timestamps. Its
 weighted mesh names an asset with no texture bytes, so the stage and both
-exporters draw the shared white fallback over the skewed rect and the child arm,
-and the three frames differ only through the keyed X/Y torso shear and the arm
+exporters draw the shared placeholder silhouette over the skewed rect and the
+child arm, and the three frames differ only through the keyed X/Y torso shear and
 rotation. The document authors no mesh or attachment keys, so the exported
 pixels prove the skinned result of the bone tracks rather than keyed vertices;
 the parity capture and the committed native baseline agree with these frames at
@@ -153,7 +153,7 @@ Tolerances are per product and deliberately small:
 
 | Product | Coverage | Grid L1 | Bounding box | Mean colour | Cell colour (mean / peak) | Why |
 | --- | --- | --- | --- | --- | --- | --- |
-| stage | 0.4% | 1% of coverage | exact | 2 levels | 2 / 12 levels | Same SwiftShader rasteriser, same fitted zoom |
+| stage | 0.4% | 1% of coverage | exact | 2 levels | 2 / 12 levels | Same SwiftShader rasteriser and fitted zoom; follows the recording Chromium build, see below |
 | PNG sequence | 0.4% | 1% of coverage | exact | 2 levels | 2 / 12 levels | Lossless RGBA at a fixed preset |
 | WebM | 4% | 8% of coverage | 2 px | 12 levels | 10 / 40 levels | VP8 quantises 8x8 blocks and re-scales colour |
 
@@ -163,16 +163,30 @@ outside the same bounds. A loose cross-product link additionally requires the
 PNG and WebM of one reel frame to show the same artwork within 18% of coverage
 and 40 colour levels; those bounds are looser than any per-product tolerance
 because a decoded WebM probe may present a neighbouring reel frame, the video
-path fits its own camera and passes through limited-range YUV. The stage
-capture is repeated after seeking away and back and must reproduce identically.
+path fits its own camera and passes through the browser's YUV conversion. The
+stage capture is repeated after seeking away and back and must reproduce
+identically.
 
-Measured on the committed snapshot: the full run behind the other projects
-reproduced its 33 frames with zero drift on every metric, and its widest
-cross-product pair is `fabric#25` at 9.5% coverage and 17 colour levels, inside
-the documented bounds. A filtered run of `shear` reproduces its nine frames with
-zero drift on every metric, its worst cross-product pair is `png:shear#1` at
-0.35% coverage and two colour levels, and its WebM probe 13 presents the media
-time `0.500 s` the parity capture uses.
+Measured on the committed snapshot: a full run brings every frame inside the
+documented tolerances, its widest cross-product coverage pair is `fabric#25` at
+8.5%, and its widest mean-colour pair is `fabric#25` at 17 levels, both inside
+the documented bounds. A filtered run of `shear` reproduces its WebM probes 13
+and 23 with zero mean drift and probe 13 presents the media time `0.500 s` the
+parity capture uses.
+
+The stage numbers are tied to the Chromium build that recorded them, like the
+WebM colour model below. Both browsers present the same fitted 760x395 stage
+through the WebGL2 SwiftShader backend, expose no WebGPU adapter and publish
+the same view, yet Chromium 160 no longer paints a pixel whose centre sits
+inside a triangle by less than about 0.03 px. Three stage frames land on that
+boundary: `stage:chain@24` moves from row 173 to 174 (edge at device y
+173.472), `stage:marionette@18` from row 48 to 49 (48.476) and `stage:shear@0`
+loses its bottom row 244 (244.521), 424 pixels across the panel. Sampling the
+same documents and clips from the committed WebAssembly package at the
+published view reproduces the same world bounds to within 1e-4 units, so the
+poses and the fitted zoom did not move: the stage, and the few PNG coverage
+levels beside it, follow the rasteriser rather than the artwork. They were
+re-recorded on the newer build with the tolerances unchanged.
 
 Regenerate the snapshot after an intended pose or renderer change:
 
@@ -188,6 +202,14 @@ Limitations of this pass:
 - `mesh` still has no texture bytes, so the video exporter refuses it and its
   mesh pixels are covered on the stage only. Textured mesh export is covered by
   `fabric` instead.
+- The WebM snapshot is tied to the browser encoder's colour model, which is a
+  browser property rather than a constant of this editor. Chromium 131 encoded
+  BT.601 limited-range YUV; Chromium 160 encodes BT.709 full-range YUV and
+  reports it, the writer declares that reported model, and `<video>` playback
+  reproduces the drawn colours within two levels (`tests/video-alpha.mjs`). A
+  refreshed `video:*` snapshot therefore follows an encoder change, not a pose
+  or renderer change: confirm the declared model with `video-alpha.mjs` and
+  refresh only the `REFERENCE_PIXELS_SAMPLES` that export WebM.
 - A transparent WebM used to seek badly: its alpha frames were `BlockGroup`
   elements without `ReferenceBlock`, so Chromium read every frame as a random
   access point and a seek presented one frozen picture. The writer now marks
@@ -201,10 +223,9 @@ Limitations of this pass:
   default alpha and background settings, and 24 fps. Changing any of them is a
   deliberate regeneration.
 - Timing, audio and codec metadata are out of scope; this pass judges pixels.
-- `reference/mesh` no longer presents a stage canvas in the current editor build,
-  so a run over every project stops before its first sample. `shear` and the
-  other projects re-verify through `REFERENCE_PIXELS_SAMPLES` until that fixture
-  draws again.
+- The stage capture waits for the pane layout to settle, then records the fit of
+  that settled canvas. A stage pane size change re-frames artwork and is a
+  deliberate regeneration even when the document and the clip are unchanged.
 
 ## Browser renderer baselines
 

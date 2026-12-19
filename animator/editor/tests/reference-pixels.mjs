@@ -292,6 +292,27 @@ try {
       const tool = button(label);
       if ((await tool.getAttribute("aria-pressed")) === "true") await tool.click();
     }
+    // The stage camera is fitted once per pane size, and the workspace settles
+    // its panels shortly after a project open. Capturing before the canvas
+    // backing store stops changing would record a transient fit, so wait for the
+    // layout to settle and then hold until three frames present the same size.
+    await page.waitForTimeout(500);
+    await page.evaluate(async () => {
+      const sizeOf = () => {
+        const stage = document.querySelector("canvas");
+        return stage
+          ? `${stage.clientWidth}x${stage.clientHeight}:${stage.width}x${stage.height}`
+          : "none";
+      };
+      let last = "";
+      let stable = 0;
+      for (let frame = 0; frame < 120 && stable < 3; frame += 1) {
+        await new Promise((resolve) => requestAnimationFrame(resolve));
+        const size = sizeOf();
+        stable = size === last ? stable + 1 : 0;
+        last = size;
+      }
+    });
   };
 
   const setFrame = async (frame) => {

@@ -12,7 +12,7 @@ use avengine_animator_render::{
     BatchKey, BatchTexture, DrawKind, Frame, FramePlan, GpuAtlas, HostBatches,
     MESH_VERTEX_ATTRIBUTES, MESH_VERTEX_BYTES, MESH_WGSL, MeshUniforms, PreparedFrame,
     Presentation, QuadInstance, RenderResources, SPRITE_WGSL, SpriteUniforms, TargetFormat,
-    TextureColorSpace, TextureImage, blend_state,
+    TextureColorSpace, TextureImage, batch_texture_inputs, blend_state, placeholder_texel,
 };
 use avengine_animator_schema::{AnimDocument, BlendMode};
 #[cfg(feature = "webgl")]
@@ -644,7 +644,7 @@ impl BrowserRenderer {
     }
 
     /// Textured batches the last [`BrowserRenderer::draw`] drew on the host's
-    /// white texel because their asset was never uploaded.
+    /// placeholder texel because their asset was never uploaded.
     ///
     /// A missing artwork file is reported here instead of failing the frame, so
     /// a placeholder silhouette is visible in the receipt rather than silent.
@@ -1635,7 +1635,7 @@ impl HostPipelines {
             )
         });
         let white = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("animator browser host white texel"),
+            label: Some("animator browser host placeholder texel"),
             size: wgpu::Extent3d {
                 width: 1,
                 height: 1,
@@ -1655,7 +1655,7 @@ impl HostPipelines {
                 origin: wgpu::Origin3d::ZERO,
                 aspect: wgpu::TextureAspect::All,
             },
-            &[255, 255, 255, 255],
+            &placeholder_texel(format),
             wgpu::TexelCopyBufferLayout {
                 offset: 0,
                 bytes_per_row: Some(4),
@@ -1743,30 +1743,47 @@ impl HostBatches for BatchHost<'_> {
         dark: [f32; 4],
     ) {
         self.batches.set(self.batches.get() + 1);
-        let (view, texture_px) = match &key.texture {
+        let (view, inputs) = match &key.texture {
             Some(asset) => match self.resources.batch_texture(asset) {
-                BatchTexture::Resident(texture) => (texture.view(), texture.size()),
+                BatchTexture::Resident(texture) => (
+                    texture.view(),
+                    batch_texture_inputs(key.region, Some(texture.size())),
+                ),
                 // A document may name artwork this host never received: bind
-                // the host's own white texel and count the batch instead of
+                // the host's own placeholder texel and count the batch instead of
                 // trapping the whole frame.
                 BatchTexture::Missing(_) => {
                     self.missing.set(self.missing.get() + 1);
-                    (&self.pipelines.white, [1, 1])
+                    (
+                        &self.pipelines.white,
+                        batch_texture_inputs(key.region, None),
+                    )
                 }
             },
-            None => (&self.pipelines.white, [1, 1]),
+            None => (
+                &self.pipelines.white,
+                batch_texture_inputs(key.region, None),
+            ),
         };
         let uniforms = match kind {
-            DrawKind::InstancedQuads => SpriteUniforms::new(self.target_px, key.region, texture_px)
-                .expect("valid sprite uniform")
-                .to_le_bytes()
-                .to_vec(),
-            DrawKind::Triangles => {
-                MeshUniforms::new(self.target_px, key.region, texture_px, tint, dark)
-                    .expect("valid mesh uniform")
-                    .to_le_bytes()
-                    .to_vec()
-            }
+            DrawKind::InstancedQuads => SpriteUniforms::new(
+                self.target_px,
+                inputs.region,
+                inputs.texture_px,
+            )
+            .expect("valid sprite uniform")
+            .to_le_bytes()
+            .to_vec(),
+            DrawKind::Triangles => MeshUniforms::new(
+                self.target_px,
+                inputs.region,
+                inputs.texture_px,
+                tint,
+                dark,
+            )
+            .expect("valid mesh uniform")
+            .to_le_bytes()
+            .to_vec(),
         };
         let pipeline = match kind {
             DrawKind::InstancedQuads => &self.pipelines.sprite[blend_index(key.blend)],

@@ -50,6 +50,21 @@ pub const UNIT_QUAD_VERTICES: [[f32; 2]; 4] = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0
 /// Triangle list over [`UNIT_QUAD_VERTICES`], uploaded as `Uint32` indices.
 pub const UNIT_QUAD_INDICES: [u32; 6] = [0, 1, 2, 0, 2, 3];
 
+/// One placeholder texel in the channel order `format` stores.
+///
+/// A canvas surface may be `Bgra8Unorm` while every offscreen target is
+/// `Rgba8Unorm`. The shader samples the placeholder texture through the same
+/// declared format, so its bytes must be written in that format's order or the
+/// silhouette would appear with red and blue swapped on one host.
+#[must_use]
+pub const fn placeholder_texel(format: TextureFormat) -> [u8; 4] {
+    let [r, g, b, a] = crate::PLACEHOLDER_RGBA8;
+    match format {
+        TextureFormat::Bgra8Unorm => [b, g, r, a],
+        _ => [r, g, b, a],
+    }
+}
+
 /// Colour target the host renders into.
 ///
 /// Only the format is needed here. The host keeps the texture, its size, its

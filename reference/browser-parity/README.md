@@ -87,26 +87,34 @@ native side, Chromium's WebGPU for the WebGPU capture, and ANGLE/SwiftShader
 frames; the same tolerances rejected all 7 declared neighbouring frames and all
 7 panned-camera controls.
 
+The fixture was re-recorded on that machine after the shared placeholder texel
+changed from opaque white to the editor's silhouette blue `#89b6ff`. Only the
+mean and cell colours of the two untextured cases moved; coverage, painted
+extent and the occupancy grid stayed identical, so the native geometry did not
+change. `shear` keeps its colour bound, and both sides now report the same
+placeholder blue `[137, 182, 255]` on every frame.
+
 Worst difference per case across its three frames, identical for both backends:
 
 | Case | Coverage (px) | Grid L1 (px) | Mean colour (levels, worst channel) | Tolerance |
 | --- | --- | --- | --- | --- |
-| `sprites` | 45 of ~22 000 | 85 | 1 | coverage 2%, grid 2%, mean 6, cell 2/16 |
-| `tint` | 22 of ~15 000 | 57 | 0 | coverage 2%, grid 2%, mean 6, cell 2/16 |
-| `meshes` | 3 of ~66 000 | 7 | 0 | coverage 2%, grid 2%, mean 8, cell 4/64 |
-| `mask` | 6 of ~18 600 | 16 | 0 | coverage 6%, bbox 4, grid 6%, geometry only |
-| `motion` | 9 of ~24 000 | 27 | 0 | coverage 3%, grid 3%, mean 8, cell 3/24 |
-| `orbit` | 6 of ~31 000 | 16 | 0 | coverage 2%, grid 2%, mean 6, cell 2/16 |
-| `shear` | 0 of ~20 500 | 0 | 0 | coverage 2%, grid 2%, geometry only |
+| `sprites` | 27 of ~22 000 | 27 | 1 | coverage 2%, grid 2%, mean 6, cell 2/16 |
+| `tint` | 15 of ~15 000 | 17 | 1 | coverage 2%, grid 2%, mean 6, cell 2/16 |
+| `meshes` | 0 of ~66 000 | 0 | 0 | coverage 2%, grid 2%, mean 8, cell 4/64 |
+| `mask` | 0 of ~18 600 | 0 | 0 | coverage 6%, bbox 4, grid 6%, colour ignored |
+| `motion` | 4 of ~24 000 | 16 | 0 | coverage 3%, grid 3%, mean 8, cell 3/24 |
+| `orbit` | 0 of ~31 000 | 0 | 0 | coverage 2%, grid 2%, mean 6, cell 2/16 |
+| `shear` | 0 of ~20 500 | 0 | 0 | coverage 3%, grid 3%, mean 8, cell 3/24 |
 
-The small coverage drift is anti-aliased and texture-sampling edges; the tint
-case stays inside one colour level because the multiplier reaches the GPU in
-both products. The mask and shear cases paint white placeholder shapes, so they compare
-geometry only. The shear case matches its native coverage exactly on both
+The remaining coverage drift is anti-aliased and texture-sampling edges; the
+tint case stays inside one colour level because the multiplier reaches the GPU
+in both products. The mask case compares geometry only (`colour: false`) and
+matches it exactly. The shear case matches its native coverage exactly on both
 backends, which is the expected result for one shared skewed-triangle path, and
-its declared neighbouring frame and pan control are still rejected. The orbit case samples the shipped portable parts at three
-distinct stepped poses and compares colour as well as geometry, so the white
-envelope fallback that predated the artwork would fail its colour bound.
+its declared neighbouring frame and pan control are still rejected. The orbit
+case samples the shipped portable parts at three distinct stepped poses and
+compares colour as well as geometry, so the placeholder envelope fallback that
+predated the artwork would fail its colour bound.
 
 ## Limitations
 
