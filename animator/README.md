@@ -156,8 +156,9 @@ the root [AGENTS.md](../AGENTS.md) and the module notes in the
    [Texture references](#texture-references)) that names a document-relative
    PNG/WebP path per asset; the schema validates those paths but never loads
    them. After reopening, bind the local PNG/WebP files again under **Images**
-   in Setup. Each image may be up to 8,192 pixels wide or tall, with at most
-   16,777,216 pixels in total.
+   in Setup. Header validation and the shared WebP decoder allow up to 8,192
+   pixels wide or tall, with at most 16,777,216 pixels in total; the renderer
+   separately uploads textures at most 2,048 pixels per side.
    Bindings are local and outside undo history, and downloads never
    overwrite the original file.
 
@@ -776,6 +777,15 @@ references only.
   round trips all carry it unchanged.
 - Consumers resolve paths against the document root and must never read an
   absolute path or fetch the reference over a network.
+- Consumers that decode WebP use the shared `avengine-animator-image` decoder:
+  static lossy VP8, lossless VP8L and extended VP8X are accepted with or without
+  alpha and return straight-alpha RGBA8; animated WebP is refused. The same
+  8192 px per side, 16,777,216 pixel and 32 MiB input limits apply before
+  allocation, with stable errors `empty`, `input_too_large`,
+  `dimensions_too_large`, `animated`, `truncated`, `malformed` and `unsupported`.
+  Renderer uploads are a separate contract: `MAX_TEXTURE_DIMENSION` accepts
+  2,048 pixels per side, so a texture the decoder accepts above that bound still
+  fails upload.
 
 ### Object annotations
 
