@@ -35,10 +35,12 @@
 //   the attachments that draw them (with an `unused` marker when nothing
 //   does), and the attachments selected by `slot`, `bone` or `attachment` to
 //   the regions they draw (with an `unresolved` marker when no loaded record
-//   holds a match). A match is by asset id, or by the record's declared
-//   source path as an alias, and two regions that share one page rectangle
-//   stay distinct through their stable region ids and a shared-rectangle
-//   count.
+//   holds a match). A match needs both an identity (the region's asset id, or
+//   the record's declared source path as an alias) and geometry: an
+//   attachment that declares a rectangle draws only the region at exactly
+//   that page rectangle, so one sheet's 40 rectangles never all match its 78
+//   attachments. Two regions that share one page rectangle stay distinct
+//   through their stable region ids and a shared-rectangle count.
 //
 // Paths are never guessed. Every atlas record and every sheet is resolved
 // through the shared project guards in `project.mjs` (relative paths only,
@@ -1456,15 +1458,24 @@ function rigUsages(document) {
 }
 
 /**
- * How one attachment refers to one atlas region: by asset id or by alias path.
+ * How one attachment refers to one atlas region: alias identity plus geometry.
  *
- * `asset` is the direct case. `path` is the alias case: the record names the
- * region's original source file while the rig names an asset id, so the
- * declared document texture path or the record's own `path` member bridges the
- * two. An undeclared path and a geometric attachment never match.
+ * Identity alone is not a match, because one sheet is sampled by every
+ * attachment that names it while each attachment draws one packed rectangle:
+ * testing the alias alone pairs all of them with all regions, a product whose
+ * size is attachments times rectangles. When the attachment declares a
+ * `region`, only the region at exactly that page rectangle matches; without
+ * one the attachment covers the whole page, so the alias alone decides.
  */
 function regionMatch(region, usage, texturePaths) {
   if (usage.asset === null) return null;
+  const identity = regionIdentity(region, usage, texturePaths);
+  if (identity === null) return null;
+  return regionRectMatches(region, usage.region) ? identity : null;
+}
+
+/** `asset` or `path` identity between one region and one attachment, or null. */
+function regionIdentity(region, usage, texturePaths) {
   if (region.asset === usage.asset) return "asset";
   const declared = texturePaths.get(usage.asset) ?? null;
   const regionPath = region.path === null ? null : comparablePath(region.path);
@@ -1474,6 +1485,17 @@ function regionMatch(region, usage, texturePaths) {
   }
   if (declared !== null && comparablePath(region.asset) === declared) return "path";
   return null;
+}
+
+/** Whether a declared attachment rectangle is the region's own page cell. */
+function regionRectMatches(region, rect) {
+  if (rect === null) return true;
+  return (
+    region.x === rect[0] &&
+    region.y === rect[1] &&
+    region.width === rect[2] &&
+    region.height === rect[3]
+  );
 }
 
 /** How many loaded regions occupy exactly one page rectangle. */
@@ -1525,7 +1547,8 @@ function linkUsageSide(usage) {
  * selected attachment reports the regions it draws, or one `unresolved` row
  * when none of the loaded records holds a match. Both directions accept the
  * same region filters, page from the same integer `cursor`, and never write a
- * revision.
+ * revision. Both directions call one predicate, so the forward and reverse
+ * walks report the same set of region-to-attachment edges.
  */
 async function linksCall(root, request, inner) {
   const pages = await loadPages(root, request.paths);

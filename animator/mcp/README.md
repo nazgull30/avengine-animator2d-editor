@@ -3627,7 +3627,11 @@ same rectangle; only the asset id tells them apart.
    is `<skin>/<slot>#<attachment>`, because an attachment id may repeat across
    slot groups, and the record's declared `path` bridges a region whose asset
    id differs from the rig's (`match: "path"`), after the document's own
-   `textures` declaration. Without `slot`, `bone` or `attachment` the traversal
+   `textures` declaration. Identity is only half of a match: when the usage
+   declares a `region`, only the loaded region at exactly that page rectangle
+   is drawn, so one sheet's 40 rectangles never all answer to each of its 78
+   attachments; a usage without a `region` covers the whole page and matches
+   by identity alone. Without `slot`, `bone` or `attachment` the traversal
    starts at regions and each selected region reports every attachment that
    draws it, or one `unused: true` row when nothing does; with one of those
    filters it starts at usages and each selected attachment reports the
