@@ -143,6 +143,16 @@ export const PROJECT_TOOL_NAMES = Object.freeze(['animator_project']);
  */
 export const PSD_TOOL_NAMES = Object.freeze(['animator_psd']);
 
+/**
+ * Additive automatic-rig tool served by the standalone owner.
+ *
+ * `animator_rig` turns confirmed or inferred landmarks into one editable rig
+ * plan through the shared document planner: a read-only preview, or the same
+ * plan committed as one revisioned, undoable batch. It has no browser
+ * counterpart and writes nothing on a preview, a refusal or a stale revision.
+ */
+export const RIG_TOOL_NAMES = Object.freeze(['animator_rig']);
+
 /** The tool names inherited from the previous server, in advertised order. */
 export const LEGACY_TOOL_NAMES = Object.freeze([...STANDALONE_TOOL_NAMES]);
 

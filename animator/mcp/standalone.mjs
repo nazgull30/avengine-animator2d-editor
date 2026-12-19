@@ -48,6 +48,21 @@ const WASM_BIN = new URL("../crates/wasm/pkg/avengine_animator_wasm_bg.wasm", im
 /// Largest integer a JavaScript `number` represents exactly.
 const MAX_JS_SAFE_INTEGER = 9_007_199_254_740_991;
 
+/// Bounds on one `animator_rig` request. A preview echoes exactly the requested
+/// anchors, links, bindings and constraints, so these lengths keep one reply
+/// small and the accepted surface honest.
+export const RIG_LIMITS = Object.freeze({
+  anchors: 128,
+  links: 256,
+  slots: 32,
+  constraints: 32,
+  locked: 128,
+  selection: 128,
+});
+
+/// The two `animator_rig` operations: read-only plan, or the same plan committed.
+const RIG_OPERATIONS = Object.freeze(["preview", "apply"]);
+
 /// Standalone tool names, in the order the Rust server advertises them.
 export const STANDALONE_TOOL_NAMES = [
   "animator_open",
@@ -2867,6 +2882,193 @@ export async function createStandalone() {
     );
   }
 
+  // --- animator_rig --------------------------------------------------------
+
+  /// One `animator_rig` call: a read-only plan, or that plan committed as one
+  /// revisioned and undoable batch. Only the two landmark rig exports are used,
+  /// so hierarchy, pivots, lengths, slot bindings, optional IK, partial chains
+  /// and locked manual corrections all come from the shared document planner.
+  function toolRig(args) {
+    if (!isLoaded()) return toolText(NOT_LOADED(), true);
+    let parsed;
+    try {
+      parsed = parseRigArguments(args);
+    } catch (error) {
+      if (!(error instanceof ArgumentError)) throw error;
+      return toolText(
+        commandFailure(revision(), simpleError("parse_error", `parse arguments: ${error.message}`)),
+        true,
+      );
+    }
+
+    const current = revision();
+    if (parsed.operation === "apply") {
+      if (parsed.base_revision === undefined) {
+        return toolText(
+          commandFailure(current, simpleError("invalid_argument", "apply requires base_revision")),
+          true,
+        );
+      }
+      if (parsed.base_revision !== current) {
+        return toolText(
+          commandFailure(current, {
+            code: "stale_revision",
+            message: `base_revision ${parsed.base_revision} does not match current revision ${current}`,
+            expected: parsed.base_revision,
+            actual: current,
+          }),
+          true,
+        );
+      }
+    }
+
+    // The adapter borrows the document for a preview and executes the whole plan
+    // as one batch for an apply, so a refusal writes nothing and a success is
+    // exactly one undo step. Inferred links are the adapter's own: an omitted or
+    // empty `links` list is resolved from the shared joint-role vocabulary.
+    const raw =
+      parsed.operation === "preview"
+        ? animator.rig_from_landmarks_preview_json(JSON.stringify(parsed.request))
+        : animator.rig_from_landmarks_apply_json(
+            JSON.stringify({ base_revision: parsed.base_revision, ...parsed.request }),
+          );
+    const envelope = parseTree(raw);
+    const errorNode = booleanValue(field(envelope, "ok")) === true ? null : field(envelope, "error");
+    if (errorNode !== null && stringValue(field(errorNode, "code")) === "parse_error") {
+      const detail = wasmParseDetail(stringValue(field(errorNode, "message")) ?? "");
+      return toolText(
+        commandFailure(current, simpleError("parse_error", `parse arguments: ${detail}`)),
+        true,
+      );
+    }
+    return toolText(emitTree(envelope), booleanValue(field(envelope, "ok")) !== true);
+  }
+
+  /// Parse one `animator_rig` argument object into the planner request.
+  ///
+  /// Nested members are re-keyed in sorted order before they reach the adapter,
+  /// so a request with several invalid members reports the same first failure a
+  /// reference server would.
+  function parseRigArguments(args) {
+    const object = requireObject(args, "RigArgs");
+    rejectUnknownFields(object, [
+      "operation",
+      "base_revision",
+      "anchors",
+      "links",
+      "slots",
+      "constraints",
+      "locked",
+      "selection",
+    ]);
+    const operation = expectVariant(requireField(object, "operation"), RIG_OPERATIONS);
+    const request = { anchors: parseRigAnchors(requireField(object, "anchors")) };
+    if (Object.hasOwn(object, "links")) request.links = parseRigLinks(object.links);
+    if (Object.hasOwn(object, "slots")) request.slots = parseRigSlots(object.slots);
+    if (Object.hasOwn(object, "constraints")) request.constraints = parseRigConstraints(object.constraints);
+    if (Object.hasOwn(object, "locked")) request.locked = parseRigIds(object.locked, RIG_LIMITS.locked, "locked");
+    // An empty selection is refused by the planner with its own
+    // `invalid_argument`, so omission (every chain) stays distinct from a
+    // selection that names nothing.
+    if (Object.hasOwn(object, "selection")) {
+      request.selection = parseRigIds(object.selection, RIG_LIMITS.selection, "selection");
+    }
+    return {
+      operation,
+      ...(Object.hasOwn(object, "base_revision")
+        ? { base_revision: expectU64(object.base_revision, "base_revision") }
+        : {}),
+      request,
+    };
+  }
+
+  /// One landmark anchor: `{ id, x, y, rotation_rad?, scale? }` in document space.
+  function parseRigAnchors(value) {
+    const listed = expectArray(value);
+    if (listed.length === 0) throw new ArgumentError("anchors must have at least one entry");
+    if (listed.length > RIG_LIMITS.anchors) {
+      throw new ArgumentError(`anchors must have at most ${RIG_LIMITS.anchors} entries`);
+    }
+    return listed.map((entry) => {
+      const anchor = sortMemberKeys(requireObject(entry, "RigAnchor"));
+      rejectUnknownFields(anchor, ["id", "x", "y", "rotation_rad", "scale"]);
+      let scale;
+      if (Object.hasOwn(anchor, "scale")) {
+        scale = sortMemberKeys(requireObject(anchor.scale, "Vec2"));
+        rejectUnknownFields(scale, ["x", "y"]);
+        expectF64(requireField(scale, "x"));
+        expectF64(requireField(scale, "y"));
+      }
+      return {
+        id: expectString(requireField(anchor, "id")),
+        x: expectF64(requireField(anchor, "x")),
+        y: expectF64(requireField(anchor, "y")),
+        ...(Object.hasOwn(anchor, "rotation_rad")
+          ? { rotation_rad: expectF64(anchor.rotation_rad) }
+          : {}),
+        ...(scale === undefined ? {} : { scale }),
+      };
+    });
+  }
+
+  /// Confirmed `{ parent, child }` links; an omitted or empty list is inferred.
+  function parseRigLinks(value) {
+    const listed = expectArray(value);
+    if (listed.length > RIG_LIMITS.links) {
+      throw new ArgumentError(`links must have at most ${RIG_LIMITS.links} entries`);
+    }
+    return listed.map((entry) => {
+      const link = sortMemberKeys(requireObject(entry, "RigLink"));
+      rejectUnknownFields(link, ["parent", "child"]);
+      return {
+        parent: expectString(requireField(link, "parent")),
+        child: expectString(requireField(link, "child")),
+      };
+    });
+  }
+
+  /// Artwork slot bindings to write in the same batch.
+  function parseRigSlots(value) {
+    const listed = expectArray(value);
+    if (listed.length > RIG_LIMITS.slots) {
+      throw new ArgumentError(`slots must have at most ${RIG_LIMITS.slots} entries`);
+    }
+    return listed.map((entry) => {
+      const binding = sortMemberKeys(requireObject(entry, "RigSlotBinding"));
+      rejectUnknownFields(binding, ["slot", "bone"]);
+      return {
+        slot: expectString(requireField(binding, "slot")),
+        bone: expectString(requireField(binding, "bone")),
+      };
+    });
+  }
+
+  /// Optional IK and other constraints, exactly the `animator_apply` kind shape.
+  function parseRigConstraints(value) {
+    const listed = expectArray(value);
+    if (listed.length > RIG_LIMITS.constraints) {
+      throw new ArgumentError(`constraints must have at most ${RIG_LIMITS.constraints} entries`);
+    }
+    return listed.map((entry) => {
+      const constraint = sortMemberKeys(requireObject(entry, "RigConstraint"));
+      rejectUnknownFields(constraint, ["id", "name", "enabled", "blend", "kind"]);
+      expectString(requireField(constraint, "id"));
+      const kind = requireObject(requireField(constraint, "kind"), "ConstraintKind");
+      expectString(requireField(sortMemberKeys(kind), "kind"));
+      if (Object.hasOwn(constraint, "name")) expectString(constraint.name);
+      if (Object.hasOwn(constraint, "enabled")) expectBoolean(constraint.enabled);
+      if (Object.hasOwn(constraint, "blend")) expectF64(constraint.blend);
+      return constraint;
+    });
+  }
+
+  /// Node ids: `{ locked }` or `{ selection }`, bounded.
+  function parseRigIds(value, bound, member) {
+    const listed = expectArray(value);
+    if (listed.length > bound) throw new ArgumentError(`${member} must have at most ${bound} entries`);
+    return listed.map(expectString);
+  }
+
   // --- dispatch ------------------------------------------------------------
 
   const handlers = {
@@ -2882,6 +3084,7 @@ export async function createStandalone() {
     animator_variants: toolVariants,
     animator_motion: toolMotion,
     animator_checkpoint: toolCheckpoint,
+    animator_rig: toolRig,
   };
 
   return {

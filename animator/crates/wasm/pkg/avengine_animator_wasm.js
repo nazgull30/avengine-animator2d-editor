@@ -707,6 +707,61 @@ export class Animator {
         return ret;
     }
     /**
+     * Apply one landmark rig as one atomic, revision-checked, undoable batch.
+     *
+     * The request is the preview request plus a required `base_revision`.
+     * Only nodes inside `selection` (every node when it is empty), their slot
+     * bindings and constraints that name only selected nodes are written,
+     * through the existing `AddNode`, `SetNodePose`, `SetSlotBone` and
+     * `AddConstraint`/`UpdateConstraint` commands joined into one batch. A
+     * `stale_revision` refusal leaves the document, revision and history
+     * untouched; locked nodes are preserved and reported in the echoed plan.
+     * @param {string} request_json
+     * @returns {string}
+     */
+    rig_from_landmarks_apply_json(request_json) {
+        let deferred2_0;
+        let deferred2_1;
+        try {
+            const ptr0 = passStringToWasm0(request_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            const len0 = WASM_VECTOR_LEN;
+            const ret = wasm.animator_rig_from_landmarks_apply_json(this.__wbg_ptr, ptr0, len0);
+            deferred2_0 = ret[0];
+            deferred2_1 = ret[1];
+            return getStringFromWasm0(ret[0], ret[1]);
+        } finally {
+            wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+        }
+    }
+    /**
+     * Preview one opt-in auto-rig from confirmed or inferred landmarks.
+     *
+     * The request is `{ anchors, links?, slots?, constraints?, locked?,
+     * selection? }`. `anchors` are `{ id, x, y, rotation_rad?, scale? }` in
+     * document space; with no `links`, parent links are inferred from the
+     * shared joint-role vocabulary and the document's single root. The reply
+     * is `{ ok, revision, plan }` where `plan` carries parent-first nodes with
+     * their pivots, rest transforms, lengths, create/update/preserve action and
+     * selection, plus slot bindings, constraints and omissions. Read-only: the
+     * document, revision and both history stacks never change.
+     * @param {string} request_json
+     * @returns {string}
+     */
+    rig_from_landmarks_preview_json(request_json) {
+        let deferred2_0;
+        let deferred2_1;
+        try {
+            const ptr0 = passStringToWasm0(request_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            const len0 = WASM_VECTOR_LEN;
+            const ret = wasm.animator_rig_from_landmarks_preview_json(this.__wbg_ptr, ptr0, len0);
+            deferred2_0 = ret[0];
+            deferred2_1 = ret[1];
+            return getStringFromWasm0(ret[0], ret[1]);
+        } finally {
+            wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+        }
+    }
+    /**
      * Propose one landmark per assembled layer, read-only and opt-in.
      *
      * The request is `{ hints?, max_distance?, tie_epsilon?, limit? }`. Layers

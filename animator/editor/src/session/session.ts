@@ -32,6 +32,7 @@ import type {
   EffectiveRotationLimitsEnvelope,
   MoveKeyframeCommand,
   LandmarkProposalsEnvelope,
+  RigFromLandmarksEnvelope,
   RigSummaryEnvelope,
   MoveKeyframeTarget,
   MutationEnvelope,
@@ -68,6 +69,8 @@ import type {
   EffectiveRotationLimitsRequest,
   LandmarkProposals,
   LandmarkProposalsRequest,
+  RigFromLandmarksRequest,
+  RigFromLandmarksResult,
   RigSummary,
   RigSummaryRequest,
   ExportFormat,
@@ -519,6 +522,49 @@ export class AnimatorSession {
       total_rejected_hints: response.total_rejected_hints,
       truncated: response.truncated,
     };
+  }
+
+  /**
+   * Read-only auto-rig preview from confirmed or inferred landmarks.
+   *
+   * `anchors` are the confirmed landmarks in document space and optional
+   * `links` confirm their parents; without links the planner infers parent
+   * chains from the shared joint-role vocabulary and joins each chain to the
+   * document's single root. The reply is the exact parent-first plan an apply
+   * would commit: pivots, rest transforms, lengths, create/update/preserve
+   * actions, per-chain selection, slot bindings, constraints and omissions.
+   * The document, revision and both history stacks never change.
+   */
+  rigFromLandmarksPreview(
+    request: RigFromLandmarksRequest,
+  ): RigFromLandmarksResult {
+    const backend = this.alive();
+    const response = parseEnvelope<RigFromLandmarksEnvelope>(
+      backend.rig_from_landmarks_preview_json(JSON.stringify(request)),
+      this.revisionOrZero(),
+    );
+    if (!response.ok) throw fromFailure(response);
+    return { revision: response.revision, plan: response.plan };
+  }
+
+  /**
+   * Apply one landmark auto-rig as one atomic, revision-checked, undoable batch.
+   *
+   * The request must carry `base_revision`; a stale revision leaves the
+   * document, revision and history untouched. Locked joints are preserved and
+   * reported in the echoed plan, and an explicitly empty `selection` is refused
+   * instead of widening to every chain.
+   */
+  rigFromLandmarksApply(
+    request: RigFromLandmarksRequest,
+  ): RigFromLandmarksResult {
+    const backend = this.alive();
+    const response = parseEnvelope<RigFromLandmarksEnvelope>(
+      backend.rig_from_landmarks_apply_json(JSON.stringify(request)),
+      this.revisionOrZero(),
+    );
+    if (!response.ok) throw fromFailure(response);
+    return { revision: response.revision, plan: response.plan };
   }
 
   /**

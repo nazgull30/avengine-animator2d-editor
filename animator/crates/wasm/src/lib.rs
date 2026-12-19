@@ -7,7 +7,7 @@
 //! the JS API and browser build command.
 
 use avengine_animator_document::{
-    CommandError, DocumentStore, ErrorCode, FailureResponse, SuccessResponse,
+    Command, CommandError, DocumentStore, ErrorCode, FailureResponse, SuccessResponse,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -44,6 +44,7 @@ use wasm_bindgen::prelude::*;
 
 pub mod rig_landmark_adapter;
 pub mod rig_landmarks;
+pub mod rig_from_landmarks;
 mod rig_roles;
 
 /// Maximum integer exactly representable by a JS `number`.
@@ -380,6 +381,14 @@ struct LandmarkProposalSuccess {
     rejected_hints: Vec<LandmarkRejectedWire>,
     total_rejected_hints: usize,
     truncated: bool,
+}
+
+/// Read-only landmark auto-rig plan returned by preview and echoed by apply.
+#[derive(Serialize)]
+struct RigFromLandmarksPlanSuccess {
+    ok: bool,
+    revision: u64,
+    plan: avengine_animator_document::rig_from_landmarks::RigPlan,
 }
 
 /// One `contact_windows_json` request. `clip` is required; `sample_count`
@@ -1643,6 +1652,94 @@ impl AnimatorWasm {
             truncated,
         })
         .expect("landmark proposal envelope serializes")
+    }
+
+    /// Preview one opt-in auto-rig from confirmed or inferred landmarks.
+    ///
+    /// The request is `{ anchors, links?, slots?, constraints?, locked?,
+    /// selection? }`. `anchors` are `{ id, x, y, rotation_rad?, scale? }` in
+    /// document space; with no `links`, parent links are inferred from the
+    /// shared joint-role vocabulary and the document's single root. The reply
+    /// is `{ ok, revision, plan }` where `plan` carries parent-first nodes with
+    /// their pivots, rest transforms, lengths, create/update/preserve action and
+    /// selection, plus slot bindings, constraints and omissions. Read-only: the
+    /// document, revision and both history stacks never change.
+    pub fn rig_from_landmarks_preview_json(&self, request_json: &str) -> String {
+        let Some(store) = &self.store else {
+            return not_loaded_json();
+        };
+        let revision = store.revision();
+        let request: rig_from_landmarks::RigFromLandmarksWire =
+            match serde_json::from_str(request_json) {
+                Ok(request) => request,
+                Err(error) => {
+                    return failure_json(
+                        revision,
+                        ErrorCode::ParseError,
+                        format!("parse request: {error}"),
+                        None,
+                    );
+                }
+            };
+        match rig_from_landmarks::plan_request(store.document(), request) {
+            Ok(plan) => serde_json::to_string(&RigFromLandmarksPlanSuccess {
+                ok: true,
+                revision,
+                plan,
+            })
+            .expect("landmark rig preview envelope serializes"),
+            Err(error) => failure_json(revision, error.code, error.message, None),
+        }
+    }
+
+    /// Apply one landmark rig as one atomic, revision-checked, undoable batch.
+    ///
+    /// The request is the preview request plus a required `base_revision`.
+    /// Only nodes inside `selection` (every node when it is empty), their slot
+    /// bindings and constraints that name only selected nodes are written,
+    /// through the existing `AddNode`, `SetNodePose`, `SetSlotBone` and
+    /// `AddConstraint`/`UpdateConstraint` commands joined into one batch. A
+    /// `stale_revision` refusal leaves the document, revision and history
+    /// untouched; locked nodes are preserved and reported in the echoed plan.
+    pub fn rig_from_landmarks_apply_json(&mut self, request_json: &str) -> String {
+        let Some(store) = &mut self.store else {
+            return not_loaded_json();
+        };
+        let revision = store.revision();
+        let request: rig_from_landmarks::RigFromLandmarksWire =
+            match serde_json::from_str(request_json) {
+                Ok(request) => request,
+                Err(error) => {
+                    return failure_json(
+                        revision,
+                        ErrorCode::ParseError,
+                        format!("parse request: {error}"),
+                        None,
+                    );
+                }
+            };
+        let Some(base_revision) = request.base_revision else {
+            return failure_json(
+                revision,
+                ErrorCode::InvalidArgument,
+                "base_revision is required for an apply".to_owned(),
+                None,
+            );
+        };
+        let plan = match rig_from_landmarks::plan_request(store.document(), request) {
+            Ok(plan) => plan,
+            Err(error) => return failure_json(revision, error.code, error.message, None),
+        };
+        let commands = plan.commands();
+        match store.apply(base_revision, Command::Batch { commands }) {
+            Ok(revision) => serde_json::to_string(&RigFromLandmarksPlanSuccess {
+                ok: true,
+                revision,
+                plan,
+            })
+            .expect("landmark rig apply envelope serializes"),
+            Err(error) => failure_json(revision, error.code, error.message, None),
+        }
     }
 
     /// Report bounded temporal contact windows in clip seconds.

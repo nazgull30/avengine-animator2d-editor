@@ -1,0 +1,137 @@
+{
+  "schema": "landmark-rig-fixture/1",
+  "name": "symmetric-humanoid",
+  "notes": [
+    "Fifteen landmarks over a symmetric humanoid, every link an exact Pythagorean step so pivots and lengths are integers.",
+    "The landmarks join the existing root of rig_v2.json; the base already owns root, body, arm, forearm and ik_target, so no anchor id may collide with them.",
+    "Two existing artwork slots are rebound onto generated bones: the torso takes the body slot and the left arm takes the arm slot.",
+    "One optional two-bone inverse kinematic chain is requested over the generated left arm, aimed at the base document's existing ik_target node."
+  ],
+  "base": "animator/crates/schema/tests/fixtures/rig_v2.json",
+  "anchors": [
+    { "id": "torso", "x": 0, "y": 40 },
+    { "id": "chest", "x": 0, "y": 20 },
+    { "id": "head", "x": 0, "y": 0 },
+    { "id": "arm_l", "x": 16, "y": 32 },
+    { "id": "forearm_l", "x": 40, "y": 32 },
+    { "id": "hand_l", "x": 52, "y": 32 },
+    { "id": "arm_r", "x": -16, "y": 32 },
+    { "id": "forearm_r", "x": -40, "y": 32 },
+    { "id": "hand_r", "x": -52, "y": 32 },
+    { "id": "leg_l", "x": 16, "y": 52 },
+    { "id": "shin_l", "x": 16, "y": 76 },
+    { "id": "foot_l", "x": 28, "y": 76 },
+    { "id": "leg_r", "x": -16, "y": 52 },
+    { "id": "shin_r", "x": -16, "y": 76 },
+    { "id": "foot_r", "x": -28, "y": 76 }
+  ],
+  "links": [
+    { "parent": "root", "child": "torso" },
+    { "parent": "torso", "child": "chest" },
+    { "parent": "chest", "child": "head" },
+    { "parent": "chest", "child": "arm_l" },
+    { "parent": "arm_l", "child": "forearm_l" },
+    { "parent": "forearm_l", "child": "hand_l" },
+    { "parent": "chest", "child": "arm_r" },
+    { "parent": "arm_r", "child": "forearm_r" },
+    { "parent": "forearm_r", "child": "hand_r" },
+    { "parent": "torso", "child": "leg_l" },
+    { "parent": "leg_l", "child": "shin_l" },
+    { "parent": "shin_l", "child": "foot_l" },
+    { "parent": "torso", "child": "leg_r" },
+    { "parent": "leg_r", "child": "shin_r" },
+    { "parent": "shin_r", "child": "foot_r" }
+  ],
+  "expected": {
+    "create_order": [
+      "torso",
+      "chest",
+      "head",
+      "arm_l",
+      "forearm_l",
+      "hand_l",
+      "arm_r",
+      "forearm_r",
+      "hand_r",
+      "leg_l",
+      "shin_l",
+      "foot_l",
+      "leg_r",
+      "shin_r",
+      "foot_r"
+    ],
+    "parents": {
+      "torso": "root",
+      "chest": "torso",
+      "head": "chest",
+      "arm_l": "chest",
+      "forearm_l": "arm_l",
+      "hand_l": "forearm_l",
+      "arm_r": "chest",
+      "forearm_r": "arm_r",
+      "hand_r": "forearm_r",
+      "leg_l": "torso",
+      "shin_l": "leg_l",
+      "foot_l": "shin_l",
+      "leg_r": "torso",
+      "shin_r": "leg_r",
+      "foot_r": "shin_r"
+    },
+    "pivots": {
+      "torso": { "x": 0, "y": 40 },
+      "chest": { "x": 0, "y": 20 },
+      "head": { "x": 0, "y": 0 },
+      "arm_l": { "x": 16, "y": 32 },
+      "forearm_l": { "x": 40, "y": 32 },
+      "hand_l": { "x": 52, "y": 32 },
+      "arm_r": { "x": -16, "y": 32 },
+      "forearm_r": { "x": -40, "y": 32 },
+      "hand_r": { "x": -52, "y": 32 },
+      "leg_l": { "x": 16, "y": 52 },
+      "shin_l": { "x": 16, "y": 76 },
+      "foot_l": { "x": 28, "y": 76 },
+      "leg_r": { "x": -16, "y": 52 },
+      "shin_r": { "x": -16, "y": 76 },
+      "foot_r": { "x": -28, "y": 76 }
+    },
+    "lengths": {
+      "torso": 40,
+      "chest": 20,
+      "head": 20,
+      "arm_l": 20,
+      "forearm_l": 24,
+      "hand_l": 12,
+      "arm_r": 20,
+      "forearm_r": 24,
+      "hand_r": 12,
+      "leg_l": 20,
+      "shin_l": 24,
+      "foot_l": 12,
+      "leg_r": 20,
+      "shin_r": 24,
+      "foot_r": 12
+    },
+    "slots": [
+      { "slot": "body_slot", "bone": "torso" },
+      { "slot": "arm_slot", "bone": "arm_l" }
+    ],
+    "constraints": [
+      {
+        "id": "arm_l_ik",
+        "name": "Left Arm IK",
+        "enabled": true,
+        "blend": 1.0,
+        "kind": {
+          "kind": "two_bone_ik",
+          "root": "arm_l",
+          "mid": "forearm_l",
+          "tip": "hand_l",
+          "target": "ik_target",
+          "pole": null
+        }
+      }
+    ],
+    "absent": [],
+    "dropped_constraints": []
+  }
+}

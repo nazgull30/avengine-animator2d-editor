@@ -147,6 +147,8 @@ Every call below returns a JSON string; `JSON.parse` it. On success:
 | `rig_summary_json(request)` | `{ ok: true, revision, roles, total_roles, symmetric_pairs, total_symmetric_pairs, chains, total_chains, secondary_chains, total_secondary_chains, contact_chains, total_contact_chains, role_hints, total_role_hints, ambiguous_role_hints, total_ambiguous_role_hints, unknown, total_unknown, truncated }` for the bounded deterministic rig summary; read-only |
 | `rig_landmark_proposals_json(request)` | `{ ok: true, revision, proposals, total_proposals, ambiguous, total_ambiguous, missing, total_missing, rejected_hints, total_rejected_hints, truncated }` for one deterministic, opt-in layer-to-landmark proposal per assembled slot; read-only |
 | `contact_windows_json(request)` | `{ ok: true, revision, clip, duration_s, sample_count, max_slide_units, windows, total_windows, unsupported, total_unsupported, truncated }` for bounded explicit `foot_lock` and inferred stationary contact-point windows in clip seconds; read-only, `unknown_id` for an unknown clip and `invalid_argument` for out-of-range `sample_count`, `max_slide_units` or `limit` |
+| `rig_from_landmarks_preview_json(request)` | `{ ok: true, revision, plan }` with parent-first planned nodes, slot bindings, constraints and omissions from confirmed or inferred landmarks; read-only |
+| `rig_from_landmarks_apply_json(request)` | `{ ok: true, revision, plan }` after one atomic, revision-checked batch of `add_node`, `set_node_pose`, `set_slot_bone` and constraint commands; `stale_revision` leaves the store untouched |
 | `contact_points_json(request)` | `{ ok: true, revision, clip?, time_s?, points }` resolving every authored contact and support point to document-space `world` positions; read-only, `invalid_argument` when only one of `clip`/`time_s` is supplied |
 | `balance_json(request)` | `{ ok: true, revision, clip?, pose?, skin, time_s, report }` evaluating the shared runtime balance report on that sampled pose; read-only, `balance_error` carries the runtime error `kind` and message |
 | `apply_command_json(request)` | `{ ok: true, revision }` |
@@ -239,6 +241,22 @@ Every call below returns a JSON string; `JSON.parse` it. On success:
   with one root bone therefore reports missing layers instead of inventing a
   rig. Each list keeps its complete total under one shared `truncated` flag, and
   the call never mutates the document, revision or history.
+- `rig_from_landmarks_preview_json` takes `{ anchors, links?, slots?,
+  constraints?, locked?, selection? }` and returns the read-only plan a
+  landmark auto-rig would produce. Anchors are `{ id, x, y, rotation_rad?,
+  scale? }` in document space. When `links` is absent, parents are inferred
+  from the shared joint-role vocabulary: hands chain through forearms and
+  upper arms into the chest, feet through shins and thighs into the pelvis,
+  and every chain ends at the document's single root. `locked` adds node ids
+  to preserve beside the document's own `locked_bones`.
+- `rig_from_landmarks_apply_json` takes the same request plus a required
+  `base_revision` and writes exactly the selected chains in one revision.
+  An omitted `selection` applies every chain; an explicitly empty list is
+  `invalid_argument`. Locked joints are preserved and reported in `omissions`
+  with reason `locked`, landmarks that a partial run does not create drop
+  their IK with `missing_landmark`, and bindings or constraints outside the
+  selection are skipped with `unselected`, so unrelated slots and IK stay
+  untouched.
 - `contact_windows_json` takes `{ clip, sample_count?, max_slide_units?,
   limit? }` and reports bounded temporal contact windows in clip seconds.
   `explicit` windows mirror authored `foot_lock` intervals inside the clip and

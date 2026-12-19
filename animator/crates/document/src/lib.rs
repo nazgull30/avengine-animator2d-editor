@@ -29,6 +29,7 @@ pub mod mesh_weight_smoothing;
 pub mod mesh_weights;
 pub mod points;
 pub mod proposal;
+pub mod rig_from_landmarks;
 mod slot_binding;
 mod skeleton_edit;
 pub mod symmetry;
@@ -1253,6 +1254,14 @@ pub enum Command {
     /// `draw_order` values change, so attachment records, skin entries, clip
     /// tracks and slot range masks keep their exact bytes.
     SetSlotDrawOrder { order: Vec<SlotId> },
+    /// Rebind one existing slot's drawn artwork to another existing joint.
+    ///
+    /// Only the slot's `bone` changes, so the slot, its layer, draw order,
+    /// tint, default attachment and every skin or clip record stay byte for
+    /// byte unchanged. An unknown slot or bone is `unknown_id`; a locked bone
+    /// is refused by the shared lock guard like any other write to it. The
+    /// command is version-neutral.
+    SetSlotBone { slot: SlotId, bone: NodeId },
     /// Create one joint under an existing parent as one atomic revision.
     ///
     /// `id` is the caller's stable identity and must be new. `parent` must
@@ -2986,6 +2995,16 @@ pub(crate) fn apply_command_unlocked(
         } => crate::slot_binding::set_attachment_slot(document, &slot, &attachment, &target_slot),
         Command::SetSlotDrawOrder { order } => {
             crate::slot_binding::set_slot_draw_order(document, &order)
+        }
+        Command::SetSlotBone { slot, bone } => {
+            check_node_exists(document, &bone)?;
+            let entry = document
+                .slots
+                .iter_mut()
+                .find(|entry| entry.id == slot)
+                .ok_or_else(|| CommandError::unknown_id("slot", slot.as_str()))?;
+            entry.bone = bone;
+            Ok(())
         }
         Command::AddNode {
             id,
