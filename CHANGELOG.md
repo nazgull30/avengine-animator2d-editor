@@ -7,6 +7,15 @@ number.
 
 ## [Unreleased]
 
+### Added
+
+- A measured walk-cycle gait check over the MCP surface: the same relative swing
+  request on three proportion variants of one biped, authored annotation roles
+  used as bindings, planted stance windows authored on the IK targets the reply
+  reports, loop closure, editable keys, and the lock, role and unsupported-rig
+  refusals. The MCP guide quotes the measured stride, speed, slide and support
+  numbers.
+
 ### Fixed
 
 - The tank example opens. A drawable whose bone scale collapses it to no area,

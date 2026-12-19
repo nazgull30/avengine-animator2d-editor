@@ -488,6 +488,45 @@ Stable error codes match the document store: `stale_revision`,
   with default `""` in both requests, and `bindings.torso` is an optional
   nullable node id. Every other listed request field is required.
 
+### Gait authoring on a walk cycle
+
+`walk_cycle` keys limb rotations and one torso bob; it never plants a foot and
+it never infers a joint from a node name. The supported planting route is the
+one the reply already names: author the stance and swing on the IK target node
+`animator_reach` returns for each leg, then read the explicit stance windows back
+with `animator_analyze` (`contact_windows`) or with `mode: "report"`, where the
+`support`, `loop` and `ground_penetration` checks are measured from the supplied
+windows and ground plane.
+
+`tests/standalone-walk-cycle-gait.mjs` measures that route on three proportion
+variants of one biped, with the same relative style request on each
+(`leg_swing_rad` 0.4, `arm_swing_rad` 0.3, stride and lift as a fraction of leg
+length, `torso_bob_units.y` 0.08). The numbers below are from that run:
+
+| proportion | leg length | stride | arm travel | peak speed | stance slide | loop gap | single support |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| standard | 2.40 | 0.800 | 0.591 | 10.410 | 0 | 0 | 0.82 |
+| tall | 3.60 | 1.200 | 0.887 | 15.615 | 0 | 0 | 0.82 |
+| stubby | 1.70 | 0.567 | 0.414 | 7.374 | 0 | 0 | 0.82 |
+
+Stride, lift, arm travel and peak speed scale with the authored limb lengths to
+within 1e-9 (1e-6 for the sampled speed), so one relative request needs no
+per-rig stride tuning. Every planted stance window reports `max_slide_units` 0,
+the loop gap is 0 on the sampled seam, and the report returns no `support`,
+`loop` or `ground_penetration` finding. A stance key moved 0.2 units off the
+plant point is reported instead of absorbed: the contact window exceeds its
+tolerance and the report emits a `support` finding.
+
+Authored annotation roles are read with `animator_select`
+(`kinds: ["annotation"], role: "left_leg"`) and passed as explicit bindings; the
+generator still refuses an unknown, duplicate or unbound node with
+`procedural_error` `unknown_binding_node`, `duplicate_binding` or
+`torso_bob_without_binding`. A rig with no authored role answers an empty
+annotation page, so a caller reports the missing role instead of guessing an id.
+Mapping a role label to a binding automatically is still caller work. A locked
+bone refuses the insertion with `invalid_argument` and keeps the revision and
+document; unlocking and re-sending the same request is the supported path.
+
 ## Storyboarding a clip
 
 `animator_storyboard` plans one clip's contact sheet and returns it with the
@@ -3059,6 +3098,7 @@ node --test animator/mcp/tests/standalone-symmetry.mjs # pairing commands and bo
 node --test animator/mcp/tests/standalone-rig-summary.mjs # bounded rig summary roles, pairs, contact chains and unknown nodes over real WASM
 node --test animator/mcp/tests/standalone-contact-windows.mjs # explicit, inferred and unsupported contact windows over real WASM
 node --test animator/mcp/tests/standalone-motion-report.mjs # aggregated report checks, absent evidence, refusals and measured bytes over real WASM
+node --test animator/mcp/tests/standalone-walk-cycle-gait.mjs # walk-cycle gait: authored roles, planted feet, proportions, style, locks, undo and unsupported rigs
 node --test animator/mcp/tests/standalone-preview-rollback.mjs # documented inspect, preview, commit and rollback round trip
 node --test animator/mcp/tests/standalone-native-preview.mjs # native preview arguments, containment, failures, immutable store and stdio dispatch
 node --test animator/mcp/tests/standalone-storyboard.mjs # storyboard frames, budgets, event/issue sampling and handle expiry
