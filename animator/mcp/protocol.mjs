@@ -153,6 +153,17 @@ export const PSD_TOOL_NAMES = Object.freeze(['animator_psd']);
  */
 export const RIG_TOOL_NAMES = Object.freeze(['animator_rig']);
 
+/**
+ * Additive mesh weight workflow tool served by the standalone owner.
+ *
+ * `animator_mesh` resolves one selected part and its node ids from the private
+ * document, then commits a rigid bind, a contour conversion with chain
+ * weights, hand corrections, normalization or persistent locks. A workflow is
+ * one revision and one undo step, and an image sprite that only follows its
+ * slot bone is never converted. It has no browser counterpart.
+ */
+export const MESH_TOOL_NAMES = Object.freeze(['animator_mesh']);
+
 /** The tool names inherited from the previous server, in advertised order. */
 export const LEGACY_TOOL_NAMES = Object.freeze([...STANDALONE_TOOL_NAMES]);
 

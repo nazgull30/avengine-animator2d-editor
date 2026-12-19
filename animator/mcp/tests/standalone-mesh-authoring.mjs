@@ -22,9 +22,9 @@
 //     `assign_automatic_mesh_weights`, `normalize_mesh_weights`,
 //     `smooth_mesh_weights`, `prune_mesh_weights` or `set_mesh_weight_locks`;
 //     `WeightBrush` only paints per-vertex weights and reads existing locks.
-//   MCP: `animator_assets` action `convert` is the only mesh creation path, and
-//     it is contour-only; there is no rigid conversion action and no weight
-//     authoring helper beyond raw `animator_apply` commands.
+//   MCP: `animator_mesh` now offers the rigid bind and the contour plus chain
+//     workflow, but mesh creation is still contour-only: there is no rigid
+//     rectangle conversion action, so a rect part cannot become a mesh here.
 //
 // The last test records the absent rigid conversion command and fails the day it
 // appears, so this note and the surface stay in step.

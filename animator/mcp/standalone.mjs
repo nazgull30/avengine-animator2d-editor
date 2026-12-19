@@ -63,6 +63,40 @@ export const RIG_LIMITS = Object.freeze({
 /// The two `animator_rig` operations: read-only plan, or the same plan committed.
 const RIG_OPERATIONS = Object.freeze(["preview", "apply"]);
 
+/// Bounds on one `animator_mesh` workflow request. Every list is closed at
+/// the same integer space the advertised schema uses, so one call cannot ask
+/// the server to walk an unbounded selection.
+export const MESH_LIMITS = Object.freeze({
+  vertices: 65_536,
+  chain: 32,
+  bones: 256,
+  locks: 256,
+  cells: 65_536,
+  iterations: 4_294_967_295,
+});
+
+/// The six `animator_mesh` workflows. Each one commits at most one revision,
+/// so the matching undo restores the whole stage.
+const MESH_OPERATIONS = Object.freeze([
+  "rigid",
+  "contour",
+  "paint",
+  "correct",
+  "normalize",
+  "locks",
+]);
+
+/// Members every workflow shares, and the extra members one workflow opens.
+const MESH_COMMON_FIELDS = Object.freeze(["operation", "base_revision", "slot", "attachment"]);
+const MESH_OPERATION_FIELDS = Object.freeze({
+  rigid: ["bone"],
+  contour: ["alpha", "chain"],
+  paint: ["vertices", "bone_influences"],
+  correct: ["mode", "vertices", "iterations", "strength", "prune_threshold", "threshold"],
+  normalize: ["vertices"],
+  locks: ["locks"],
+});
+
 /// Standalone tool names, in the order the Rust server advertises them.
 export const STANDALONE_TOOL_NAMES = [
   "animator_open",
@@ -3069,6 +3103,586 @@ export async function createStandalone() {
     return listed.map(expectString);
   }
 
+  // --- animator_mesh -------------------------------------------------------
+
+  /// One `animator_mesh` workflow on one selected part. The helper resolves
+  /// the part and node ids from the private snapshot, then forwards the same
+  /// revisioned commands `animator_apply` would take, as one atomic batch. A
+  /// rigid image attachment is never converted, so a sprite that only follows
+  /// its slot bone stays a sprite.
+  function toolMesh(args) {
+    if (!isLoaded()) return toolText(NOT_LOADED(), true);
+    let parsed;
+    try {
+      parsed = parseMeshArguments(args);
+    } catch (error) {
+      if (!(error instanceof ArgumentError)) throw error;
+      return toolText(
+        commandFailure(revision(), simpleError("parse_error", `parse arguments: ${error.message}`)),
+        true,
+      );
+    }
+
+    const current = revision();
+    if (parsed.base_revision !== current) {
+      return toolText(
+        commandFailure(current, {
+          code: "stale_revision",
+          message: `base_revision ${parsed.base_revision} does not match current revision ${current}` ,
+          expected: parsed.base_revision,
+          actual: current,
+        }),
+        true,
+      );
+    }
+
+    const located = locateMeshAttachment(meshDocument(), parsed.slot, parsed.attachment);
+    if (located.error !== undefined) {
+      return toolText(commandFailure(current, simpleError(located.error.code, located.error.message)), true);
+    }
+    const info = meshInfoOf(located.attachment);
+    if (info.kind === "linked_mesh") {
+      return toolText(
+        commandFailure(
+          current,
+          simpleError(
+            "invalid_argument",
+            `attachment ${parsed.attachment} is a linked_mesh; edit its concrete source ${info.source}` ,
+          ),
+        ),
+        true,
+      );
+    }
+
+    switch (parsed.operation) {
+      case "rigid":
+        return meshRigid(parsed, current, info);
+      case "contour":
+        return meshContour(parsed, current, info);
+      case "paint":
+        return meshPaint(parsed, current, info);
+      case "correct":
+        return meshCorrect(parsed, current, info);
+      case "normalize":
+        return meshNormalize(parsed, current, info);
+      default:
+        return meshLocks(parsed, current, info);
+    }
+  }
+
+  /// Bind the selected part rigidly. A mesh gets one weight of 1 on `bone` for
+  /// every vertex; an image attachment is already rigid on its slot bone, so it
+  /// is returned unchanged without spending a revision.
+  function meshRigid(parsed, current, info) {
+    if (info.kind === "image") return meshSuccess(parsed, current, false, info);
+    if (info.kind !== "mesh") return meshUnsupported(parsed, current);
+    if (parsed.bone === undefined) {
+      return toolText(
+        commandFailure(current, simpleError("invalid_argument", "rigid requires bone")),
+        true,
+      );
+    }
+    const vertices = meshRange(info.vertices);
+    if (vertices.length === 0) {
+      return toolText(
+        commandFailure(current, simpleError("invalid_argument", "the mesh has no vertices to bind")),
+        true,
+      );
+    }
+    return meshApply(parsed, current, [
+      {
+        type: "set_mesh_vertex_weights",
+        slot: parsed.slot,
+        attachment: parsed.attachment,
+        vertices,
+        bone_influences: [{ bone: parsed.bone, weights: vertices.map(() => 1) }],
+      },
+    ]);
+  }
+
+  /// Convert an image part to a contour mesh and, when `chain` is given, weight
+  /// the new vertices across it in the same revision. The vertex count comes
+  /// from a scratch store running the same conversion, so the batch can name
+  /// every index without a first write. A mesh already selected is left as is
+  /// unless a chain asks for weights.
+  function meshContour(parsed, current, info) {
+    let vertexCount = info.vertices;
+    const commands = [];
+    if (info.kind === "image") {
+      if (parsed.alpha === undefined) {
+        return toolText(
+          commandFailure(
+            current,
+            simpleError("invalid_argument", "contour on an image requires alpha"),
+          ),
+          true,
+        );
+      }
+      const convert = {
+        type: "convert_image_attachment_to_mesh",
+        slot: parsed.slot,
+        attachment: parsed.attachment,
+        alpha: parsed.alpha,
+      };
+      commands.push(convert);
+      if (parsed.chain !== undefined) {
+        try {
+          vertexCount = meshConvertedVertexCount(convert, parsed);
+        } catch (error) {
+          return toolText(
+            commandFailure(
+              current,
+              simpleError(
+                "invalid_argument",
+                error instanceof Error ? error.message : "the contour conversion was refused",
+              ),
+            ),
+            true,
+          );
+        }
+      }
+    } else if (info.kind === "mesh") {
+      if (parsed.alpha !== undefined) {
+        return toolText(
+          commandFailure(
+            current,
+            simpleError("invalid_argument", "alpha only applies when converting an image"),
+          ),
+          true,
+        );
+      }
+    } else {
+      return meshUnsupported(parsed, current);
+    }
+
+    if (parsed.chain !== undefined) {
+      const vertices = meshRange(vertexCount);
+      commands.push({
+        type: "assign_automatic_mesh_weights",
+        slot: parsed.slot,
+        attachment: parsed.attachment,
+        chain: parsed.chain,
+        vertices,
+        locks: parsed.chain.map(() => vertices.map(() => null)),
+      });
+    }
+    if (commands.length === 0) return meshSuccess(parsed, current, false, info);
+    return meshApply(parsed, current, commands);
+  }
+
+  /// Replace the named vertices with hand-authored weights. Persistent locks
+  /// are enforced by the store inside the same batch, so a conflicting paint
+  /// is refused and spends no revision.
+  function meshPaint(parsed, current, info) {
+    if (info.kind !== "mesh") return meshUnsupported(parsed, current);
+    return meshApply(parsed, current, [
+      {
+        type: "set_mesh_vertex_weights",
+        slot: parsed.slot,
+        attachment: parsed.attachment,
+        vertices: parsed.vertices,
+        bone_influences: parsed.bone_influences,
+      },
+    ]);
+  }
+
+  /// Smooth or prune the selected vertices and normalize the same selection in
+  /// one revision. Persistent locks stay pinned on both commands.
+  function meshCorrect(parsed, current, info) {
+    if (info.kind !== "mesh") return meshUnsupported(parsed, current);
+    if (info.bones.length === 0) {
+      return toolText(
+        commandFailure(current, simpleError("invalid_argument", "the mesh has no weights to correct")),
+        true,
+      );
+    }
+    const vertices = parsed.vertices ?? meshRange(info.vertices);
+    const locks = info.bones.map(() => vertices.map(() => false));
+    const correction =
+      parsed.mode === "prune"
+        ? {
+            type: "prune_mesh_weights",
+            slot: parsed.slot,
+            attachment: parsed.attachment,
+            vertices,
+            locks,
+            threshold: parsed.threshold,
+          }
+        : {
+            type: "smooth_mesh_weights",
+            slot: parsed.slot,
+            attachment: parsed.attachment,
+            vertices,
+            locks,
+            iterations: parsed.iterations,
+            strength: parsed.strength,
+            prune_threshold: parsed.prune_threshold,
+          };
+    return meshApply(parsed, current, [
+      correction,
+      {
+        type: "normalize_mesh_weights",
+        slot: parsed.slot,
+        attachment: parsed.attachment,
+        vertices,
+        locks,
+      },
+    ]);
+  }
+
+  /// Normalize one selection while every persistent lock stays bit-exact.
+  function meshNormalize(parsed, current, info) {
+    if (info.kind !== "mesh") return meshUnsupported(parsed, current);
+    if (info.bones.length === 0) {
+      return toolText(
+        commandFailure(current, simpleError("invalid_argument", "the mesh has no weights to normalize")),
+        true,
+      );
+    }
+    const vertices = parsed.vertices ?? meshRange(info.vertices);
+    return meshApply(parsed, current, [
+      {
+        type: "normalize_mesh_weights",
+        slot: parsed.slot,
+        attachment: parsed.attachment,
+        vertices,
+        locks: info.bones.map(() => vertices.map(() => false)),
+      },
+    ]);
+  }
+
+  /// Replace the persistent lock set, or clear it with an empty list.
+  function meshLocks(parsed, current, info) {
+    if (info.kind !== "mesh") return meshUnsupported(parsed, current);
+    return meshApply(parsed, current, [
+      {
+        type: "set_mesh_weight_locks",
+        slot: parsed.slot,
+        attachment: parsed.attachment,
+        locks: parsed.locks ?? [],
+      },
+    ]);
+  }
+
+  function meshUnsupported(parsed, current) {
+    return toolText(
+      commandFailure(
+        current,
+        simpleError(
+          "invalid_argument",
+          `attachment ${parsed.attachment} is not an image or mesh attachment` ,
+        ),
+      ),
+      true,
+    );
+  }
+
+  /// Commit one workflow as a single command or one atomic batch and re-read
+  /// the selected part for a bounded summary. A refusal returns the store
+  /// envelope unchanged, so the revision and history stay where they were.
+  function meshApply(parsed, current, commands) {
+    const payload = {
+      base_revision: parsed.base_revision,
+      command:
+        commands.length === 1 ? commands[0] : { type: "batch", commands },
+    };
+    const envelope = parseTree(animator.apply_command_json(JSON.stringify(payload)));
+    if (booleanValue(field(envelope, "ok")) !== true) return toolText(emitTree(envelope), true);
+    const appliedRevision = numberValue(field(envelope, "revision")) ?? current;
+    const located = locateMeshAttachment(meshDocument(), parsed.slot, parsed.attachment);
+    if (located.error !== undefined) {
+      return toolText(
+        failureEnvelope(
+          appliedRevision,
+          simpleError("internal_error", "the committed mesh could not be read back"),
+        ),
+        true,
+      );
+    }
+    return meshSuccess(parsed, appliedRevision, true, meshInfoOf(located.attachment));
+  }
+
+  /// The successful `animator_mesh` envelope: workspace identity, the stage
+  /// result and bounded counts, never the weight payload itself.
+  function meshSuccess(parsed, appliedRevision, changed, info) {
+    return toolText(
+      emitTree(
+        sortedTree(
+          object([
+            ["ok", bool(true)],
+            ["revision", num(appliedRevision)],
+            ["operation", rawStr(parsed.operation)],
+            ["changed", bool(changed)],
+            ["slot", rawStr(parsed.slot)],
+            ["attachment", rawStr(parsed.attachment)],
+            ["kind", rawStr(info.kind)],
+            ["vertex_count", num(info.vertices)],
+            ["triangle_count", num(info.triangles)],
+            ["bones", array(info.bones.map(rawStr))],
+            ["locked_cells", num(info.lockedCells)],
+          ]),
+        ),
+      ),
+      false,
+    );
+  }
+
+  /// Parse one `animator_mesh` argument object. Common members are shared and
+  /// each operation closes its own extra members, so a field from another
+  /// workflow is a parse error rather than silently ignored.
+  function parseMeshArguments(args) {
+    const object = requireObject(args, "MeshArgs");
+    const operation = expectVariant(requireField(object, "operation"), MESH_OPERATIONS);
+    rejectUnknownFields(object, [...MESH_COMMON_FIELDS, ...MESH_OPERATION_FIELDS[operation]]);
+    const slot = expectString(requireField(object, "slot"));
+    if (slot.length === 0) throw new ArgumentError("slot must not be empty");
+    const attachment = expectString(requireField(object, "attachment"));
+    if (attachment.length === 0) throw new ArgumentError("attachment must not be empty");
+    const parsed = {
+      operation,
+      slot,
+      attachment,
+      base_revision: expectU64(requireField(object, "base_revision")),
+    };
+
+    switch (operation) {
+      case "rigid":
+        parsed.bone = meshId(requireField(object, "bone"), "bone");
+        break;
+      case "contour":
+        if (Object.hasOwn(object, "alpha")) parsed.alpha = parseMeshAlpha(object.alpha);
+        if (Object.hasOwn(object, "chain")) parsed.chain = parseMeshChain(object.chain);
+        break;
+      case "paint":
+        parsed.vertices = parseMeshVertices(requireField(object, "vertices"));
+        parsed.bone_influences = parseMeshBoneInfluences(
+          requireField(object, "bone_influences"),
+          parsed.vertices.length,
+        );
+        break;
+      case "correct":
+        parsed.mode = Object.hasOwn(object, "mode")
+          ? expectVariant(object.mode, ["smooth", "prune"])
+          : "smooth";
+        if (Object.hasOwn(object, "vertices")) parsed.vertices = parseMeshVertices(object.vertices);
+        parsed.iterations =
+          object.iterations === undefined
+            ? 1
+            : meshInteger(object.iterations, 0, MESH_LIMITS.iterations, "iterations");
+        parsed.strength =
+          object.strength === undefined ? 0.5 : meshUnit(object.strength, "strength");
+        parsed.prune_threshold =
+          object.prune_threshold === undefined
+            ? 0
+            : meshUnit(object.prune_threshold, "prune_threshold");
+        parsed.threshold =
+          object.threshold === undefined ? 0.1 : meshUnit(object.threshold, "threshold");
+        break;
+      case "normalize":
+        if (Object.hasOwn(object, "vertices")) parsed.vertices = parseMeshVertices(object.vertices);
+        break;
+      default:
+        if (Object.hasOwn(object, "locks")) parsed.locks = parseMeshLocks(object.locks);
+        break;
+    }
+    return parsed;
+  }
+
+  /// Row-major alpha coverage for a contour conversion. The mask itself stays
+  /// the caller's; only its bounds and cell count are checked here.
+  function parseMeshAlpha(value) {
+    const alpha = sortMemberKeys(requireObject(value, "AlphaCoverage"));
+    rejectUnknownFields(alpha, ["width", "height", "threshold", "grid_step", "coverage"]);
+    const width = meshInteger(requireField(alpha, "width"), 1, 65_535, "alpha.width");
+    const height = meshInteger(requireField(alpha, "height"), 1, 65_535, "alpha.height");
+    if (width * height > MESH_LIMITS.cells) {
+      throw new ArgumentError(`alpha.width * alpha.height must be at most ${MESH_LIMITS.cells}`);
+    }
+    const coverage = expectArray(requireField(alpha, "coverage"));
+    if (coverage.length !== width * height) {
+      throw new ArgumentError(`alpha.coverage must have ${width * height} entries`);
+    }
+    const parsed = { width, height, coverage: coverage.map((cell) => meshUnit(cell, "alpha.coverage")) };
+    if (Object.hasOwn(alpha, "threshold")) parsed.threshold = meshUnit(alpha.threshold, "alpha.threshold");
+    if (Object.hasOwn(alpha, "grid_step")) {
+      parsed.grid_step = meshInteger(alpha.grid_step, 1, 65_535, "alpha.grid_step");
+    }
+    return parsed;
+  }
+
+  /// A bounded bone chain, in proximal to distal order.
+  function parseMeshChain(value) {
+    const listed = expectArray(value);
+    if (listed.length === 0) throw new ArgumentError("chain must have at least one entry");
+    if (listed.length > MESH_LIMITS.chain) {
+      throw new ArgumentError(`chain must have at most ${MESH_LIMITS.chain} entries`);
+    }
+    return listed.map((entry) => meshId(entry, "chain entry"));
+  }
+
+  /// Distinct `u16` mesh vertex indices.
+  function parseMeshVertices(value) {
+    const listed = expectArray(value);
+    if (listed.length === 0) throw new ArgumentError("vertices must have at least one entry");
+    if (listed.length > MESH_LIMITS.vertices) {
+      throw new ArgumentError(`vertices must have at most ${MESH_LIMITS.vertices} entries`);
+    }
+    const seen = new Set();
+    return listed.map((entry) => {
+      const index = meshInteger(entry, 0, 65_535, "vertex");
+      if (seen.has(index)) throw new ArgumentError(`duplicate vertex ${index}`);
+      seen.add(index);
+      return index;
+    });
+  }
+
+  /// Weight rows parallel to the painted vertices.
+  function parseMeshBoneInfluences(value, count) {
+    const listed = expectArray(value);
+    if (listed.length === 0) throw new ArgumentError("bone_influences must have at least one entry");
+    if (listed.length > MESH_LIMITS.bones) {
+      throw new ArgumentError(`bone_influences must have at most ${MESH_LIMITS.bones} entries`);
+    }
+    const seen = new Set();
+    return listed.map((entry) => {
+      const row = sortMemberKeys(requireObject(entry, "BoneInfluence"));
+      rejectUnknownFields(row, ["bone", "weights"]);
+      const bone = meshId(requireField(row, "bone"), "bone");
+      if (seen.has(bone)) throw new ArgumentError(`duplicate bone ${bone}`);
+      seen.add(bone);
+      const weights = expectArray(requireField(row, "weights"));
+      if (weights.length !== count) {
+        throw new ArgumentError(`bone ${bone} has ${weights.length} weights for ${count} vertices`);
+      }
+      return { bone, weights: weights.map((weight) => meshUnit(weight, `weight for ${bone}`)) };
+    });
+  }
+
+  /// Persistent `{ bone, vertices }` locks.
+  function parseMeshLocks(value) {
+    const listed = expectArray(value);
+    if (listed.length > MESH_LIMITS.locks) {
+      throw new ArgumentError(`locks must have at most ${MESH_LIMITS.locks} entries`);
+    }
+    const seen = new Set();
+    return listed.map((entry) => {
+      const lock = sortMemberKeys(requireObject(entry, "MeshWeightLock"));
+      rejectUnknownFields(lock, ["bone", "vertices"]);
+      const bone = meshId(requireField(lock, "bone"), "bone");
+      if (seen.has(bone)) throw new ArgumentError(`duplicate lock bone ${bone}`);
+      seen.add(bone);
+      return { bone, vertices: parseMeshVertices(requireField(lock, "vertices")) };
+    });
+  }
+
+  function meshId(value, member) {
+    const id = expectString(value);
+    if (id.length === 0) throw new ArgumentError(`${member} must not be empty`);
+    return id;
+  }
+
+  function meshInteger(value, min, max, member) {
+    if (typeof value !== "number" || !Number.isInteger(value) || value < min || value > max) {
+      throw new ArgumentError(`${member} must be an integer in ${min}..=${max}`);
+    }
+    return value;
+  }
+
+  function meshUnit(value, member) {
+    if (typeof value !== "number" || !Number.isFinite(value) || value < 0 || value > 1) {
+      throw new ArgumentError(`${member} must be a number in 0..=1`);
+    }
+    return value;
+  }
+
+  function meshRange(count) {
+    return Array.from({ length: count }, (_, index) => index);
+  }
+
+  /// The plain document snapshot the workflow reads its indices and node ids
+  /// from. Only the selected attachment is walked, never the whole mesh payload.
+  function meshDocument() {
+    return plainValue(field(parseTree(animator.snapshot_json()), "document"));
+  }
+
+  function locateMeshAttachment(document, slotId, attachmentId) {
+    const matches = [];
+    for (const skin of document.skins ?? []) {
+      for (const slot of skin.slots ?? []) {
+        if (slot.slot !== slotId) continue;
+        for (const attachment of slot.attachments ?? []) {
+          if (attachment.id === attachmentId) matches.push(attachment);
+        }
+      }
+    }
+    if (matches.length === 0) {
+      return {
+        error: { code: "unknown_id", message: `unknown attachment ${attachmentId} in slot ${slotId}` },
+      };
+    }
+    if (matches.length > 1) {
+      return {
+        error: {
+          code: "invalid_argument",
+          message: `attachment ${attachmentId} is not unique in slot ${slotId}` ,
+        },
+      };
+    }
+    return { attachment: matches[0] };
+  }
+
+  function meshInfoOf(attachment) {
+    const kind = attachment?.kind;
+    if (kind === null || typeof kind !== "object") {
+      return { kind: "unknown", vertices: 0, triangles: 0, bones: [], lockedCells: 0 };
+    }
+    if (kind.kind === "mesh") {
+      const influences = Array.isArray(kind.bone_influences) ? kind.bone_influences : [];
+      const locks = Array.isArray(kind.bone_weight_locks) ? kind.bone_weight_locks : [];
+      return {
+        kind: "mesh",
+        vertices: Array.isArray(kind.vertices) ? kind.vertices.length : 0,
+        triangles: Array.isArray(kind.triangles) ? kind.triangles.length : 0,
+        bones: influences.map((row) => row.bone),
+        lockedCells: locks.reduce((count, row) => count + (Array.isArray(row.vertices) ? row.vertices.length : 0), 0),
+      };
+    }
+    if (kind.kind === "linked_mesh") {
+      return { kind: "linked_mesh", source: kind.source, vertices: 0, triangles: 0, bones: [], lockedCells: 0 };
+    }
+    return { kind: kind.kind ?? "unknown", vertices: 0, triangles: 0, bones: [], lockedCells: 0 };
+  }
+
+  /// Count the vertices a conversion would produce by running exactly that
+  /// command on a scratch store loaded from the live snapshot. The live store,
+  /// its revision and its history are only read.
+  function meshConvertedVertexCount(convert, parsed) {
+    const shadow = new glue.Animator();
+    try {
+      const loaded = parseTree(shadow.load_json(JSON.stringify(meshDocument())));
+      if (booleanValue(field(loaded, "ok")) !== true) {
+        throw new Error("the scratch store could not load the live document");
+      }
+      const applied = parseTree(
+        shadow.apply_command_json(JSON.stringify({ base_revision: 0, command: convert })),
+      );
+      if (booleanValue(field(applied, "ok")) !== true) {
+        throw new Error(plainValue(field(applied, "error"))?.message ?? "the contour conversion was refused");
+      }
+      const located = locateMeshAttachment(
+        plainValue(field(parseTree(shadow.snapshot_json()), "document")),
+        parsed.slot,
+        parsed.attachment,
+      );
+      if (located.error !== undefined) {
+        throw new Error("the converted attachment could not be read back");
+      }
+      return meshInfoOf(located.attachment).vertices;
+    } finally {
+      shadow.free();
+    }
+  }
+
   // --- dispatch ------------------------------------------------------------
 
   const handlers = {
@@ -3085,6 +3699,7 @@ export async function createStandalone() {
     animator_motion: toolMotion,
     animator_checkpoint: toolCheckpoint,
     animator_rig: toolRig,
+    animator_mesh: toolMesh,
   };
 
   return {
