@@ -600,7 +600,7 @@ describe("animator_compare tool", () => {
 
 test("the additive tool keeps the legacy advertised names untouched", () => {
   const tools = JSON.parse(readFileSync(new URL("../tools.json", import.meta.url), "utf8"));
-  assert.ok(Array.isArray(tools) && tools.length > 0, "tools.json must advertise every tool");
+  assert.equal(tools.length, 26);
   const names = tools.map((tool) => tool.name);
   assert.deepEqual(COMPARISON_TOOL_NAMES, ["animator_compare"]);
   assert.equal(names[names.indexOf("animator_storyboard") + 1], "animator_compare");

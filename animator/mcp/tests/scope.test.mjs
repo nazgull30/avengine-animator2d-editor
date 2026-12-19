@@ -268,6 +268,23 @@ describe("strict scoped editing", () => {
     assert.equal(single.ok, true);
   });
 
+  test("read-only preview owners stay available under strict editing", async () => {
+    const owner = stubOwner();
+    const tools = composeScope(owner, { mode: "standalone", env: strictEnv() });
+    for (const [name, args] of [
+      ["animator_native_preview", { times_s: [0], project: "." }],
+      ["animator_storyboard", { clip: "wave", times_s: [0] }],
+      ["animator_compare", { sides: [{ clip: "wave" }, { clip: "idle" }] }],
+    ]) {
+      const body = bodyOf(await tools.call(name, args));
+      assert.equal(body.ok, true, `${name} renders without writing`);
+    }
+    assert.deepEqual(
+      owner.calls.map(([name]) => name),
+      ["animator_native_preview", "animator_storyboard", "animator_compare"],
+    );
+  });
+
   test("only the first load of an empty store passes an open", async () => {
     const empty = composeScope(stubOwner({ noDocument: true }), {
       mode: "standalone",

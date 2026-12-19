@@ -1,6 +1,8 @@
-# `animator_assets` (connected editor only)
+# `animator_assets`
 
-The [input schema](assets.schema.json) applies only to the connected bridge. The editor routes the exact tool name through its authenticated, serialized request path; `await assets.call(request.arguments)` returns a `BridgeToolResult` directly. Its single text item is JSON (`{error}` on `isError`). Do not pass an upload through document commands or log chunks. There is no filesystem, URL or standalone mode.
+The [input schema](assets.schema.json) is shared with the standalone project server. In a standalone session the same tool name serves `list`, `bind`, `replace`, `unbind` and `convert` over guarded project files instead of the browser registry: `list` reports declared `document.textures` entries and their file state, `bind` declares an existing document-relative PNG/WebP path, `replace` swaps the bytes of a bound asset while holding every explicit mesh or linked-mesh region, and `convert` extracts alpha from the bound PNG with `node:zlib` and commits the same `convert_image_attachment_to_mesh` command. Standalone calls take `base_revision` rather than `revision`/`state`, need `AVENGINE_ANIMATOR_MCP_PROJECT_ROOT`, read PNG for conversion and native preview, and answer `export`, `import`, `reference`, `clear_reference` and the transfer actions with `unsupported_operation`. The rest of this page describes the connected bridge; the [MCP guide](../../../mcp/README.md#project-assets-without-a-browser) covers the standalone path.
+
+The [input schema](assets.schema.json) applies to the connected bridge. The editor routes the exact tool name through its authenticated, serialized request path; `await assets.call(request.arguments)` returns a `BridgeToolResult` directly. Its single text item is JSON (`{error}` on `isError`). Do not pass an upload through document commands or log chunks. There is no filesystem, URL or standalone mode.
 
 ## Host wiring
 
