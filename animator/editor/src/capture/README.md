@@ -70,8 +70,10 @@ try {
 
 One session owns one device and one texture set, so a seek costs one encode,
 one record and one readback — not a new adapter, document parse or upload. A
-document edit replaces the text through `session.reload(source)`; the device and
-its uploaded textures for unchanged ids are the only state a session keeps.
+document edit replaces the text through `session.reload(source)`; a local image
+binding that changes without touching the document text reloads the same host
+through its asset owner and publish generation. The device and its uploaded
+textures for unchanged ids are the only state a session keeps.
 
 ## Shared editor entry
 
@@ -185,8 +187,9 @@ tools can switch to:
 - `createPreviewHandler(host)` owns one offscreen device, resolves omitted
   clip/skin defaults from the host, fits artwork when no camera is given and
   returns the `onPreview` PNG plus layout and receipts. A document edit reloads
-  the text on that same device before the next seek, so a request never sees a
-  stale pose. Requests that ask for bones or diagnostic overlays are rejected
+  the text on that same device before the next seek, and a changed asset owner or
+  publish generation reloads local image textures at an unchanged revision, so a
+  request never sees a stale pose or stale binding. Requests that ask for bones or diagnostic overlays are rejected
   as unsupported rather than silently rendered without them, so the canvas path
   stays authoritative for those until overlay integration.
 - `createScreenshotHandler(host)` seeks the requested playhead, fits when no
@@ -196,7 +199,8 @@ tools can switch to:
   rendered; without one the clean capture is returned untouched.
 
 Both handlers take the document from a host (`source`, `revision`, `current`)
-and never write it. The editor's `Connection` wires them when the Rust renderer
+and never write it. A source also carries the asset owner and publish generation,
+so a capture reloads when only local image bindings change. The editor's `Connection` wires them when the Rust renderer
 is selected: `onPreview` captures the named timestamps on the offscreen
 renderer, and `animator_screenshot` captures the current playhead, selected clip
 and skin through the stage's own camera. A screenshot that asks for `bones` or

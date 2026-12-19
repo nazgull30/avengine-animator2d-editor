@@ -18,6 +18,7 @@ document file: the caller sends the exact document JSON the private store holds.
 | `times_s` | 1..=12 finite nonnegative seconds |
 | `cell_width`, `cell_height` | 64..=512 pixels |
 | `columns` | 1..=6 |
+| `framing` | `clip` (default) or `document` |
 | sheet | at most 12 * 512 * 512 pixels |
 | PNG response | at most 32 MiB |
 
@@ -25,6 +26,11 @@ Texture paths come from the document and are resolved under one canonical
 project root. Absolute paths, `..` escapes and symlinks that resolve outside the
 root are refused before any file is read. Decoding accepts 8-bit RGB/RGBA PNG
 and expands palette, alpha and 16-bit inputs like the parity host.
+
+The camera is fitted over the requested samples by default. `framing: "document"`
+fits one camera over the phase grid of every clip instead (five phases per clip,
+at most six clips), so two requests on one document — the rows of a comparison
+sheet — place the same world landmark on the same pixel.
 
 The host selects the backend with `AVENGINE_ANIMATOR_NATIVE_PREVIEW_BACKEND`
 (`metal` default, or `primary`, `vulkan`, `dx12`, `gl`). The renderer still owns

@@ -121,6 +121,8 @@ export function useConnection() {
           try {
             return {
               ron: editor.session.exportRon().document,
+              assetOwner: editor.images,
+              assetGeneration: editor.images.generation,
               assets: {
                 ids: () => editor.images.ids(),
                 file: (id) => editor.images.blob(id),

@@ -19,7 +19,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-import { createSession, ADDITIVE_BRIDGE_TOOL_NAMES, BRIDGE_ONLY_TOOL_NAMES, LEGACY_TOOL_NAMES, CHECKPOINT_TOOL_NAMES, REACH_TOOL_NAMES, STANDALONE_ONLY_TOOL_NAMES, STANDALONE_TOOL_NAMES, STORYBOARD_TOOL_NAMES, TARGET_TOOL_NAMES, VARIANT_TOOL_NAMES } from '../protocol.mjs';
+import { createSession, ADDITIVE_BRIDGE_TOOL_NAMES, BRIDGE_ONLY_TOOL_NAMES, LEGACY_TOOL_NAMES, CHECKPOINT_TOOL_NAMES, REACH_TOOL_NAMES, STANDALONE_ONLY_TOOL_NAMES, STANDALONE_TOOL_NAMES, STORYBOARD_TOOL_NAMES, COMPARISON_TOOL_NAMES, TARGET_TOOL_NAMES, VARIANT_TOOL_NAMES } from '../protocol.mjs';
 import { previewTimesIfValid, validPreviewSuccessText } from '../bridge-validators.mjs';
 
 const tools = JSON.parse(readFileSync(new URL('../tools.json', import.meta.url), 'utf8'));
@@ -38,6 +38,7 @@ const legacyTools = tools.filter(
     !VARIANT_TOOL_NAMES.includes(tool.name) &&
     !STANDALONE_ONLY_TOOL_NAMES.includes(tool.name) &&
     !STORYBOARD_TOOL_NAMES.includes(tool.name) &&
+    !COMPARISON_TOOL_NAMES.includes(tool.name) &&
     !ADDITIVE_BRIDGE_TOOL_NAMES.includes(tool.name),
 );
 const KEYS = { text: ['text', 'string'], image: ['data', 'string'] };
@@ -99,9 +100,9 @@ function initializeRequest(id) {
   };
 }
 
-test('declares twenty-two tools: nine legacy, two additive, one checkpoint, one reach, one variant, one standalone-only, one storyboard and six bridge-only last', () => {
+test('declares twenty-three tools: nine legacy, two additive, one checkpoint, one reach, one variant, one standalone-only, one storyboard, one comparison and six bridge-only last', () => {
   assert.ok(Array.isArray(tools), 'tools.json must be a JSON array');
-  assert.equal(tools.length, 22);
+  assert.equal(tools.length, 23);
   const names = tools.map((tool) => tool.name);
   assert.deepEqual(names, [
     ...STANDALONE_TOOL_NAMES,
@@ -111,6 +112,7 @@ test('declares twenty-two tools: nine legacy, two additive, one checkpoint, one 
     ...VARIANT_TOOL_NAMES,
     ...STANDALONE_ONLY_TOOL_NAMES,
     ...STORYBOARD_TOOL_NAMES,
+    ...COMPARISON_TOOL_NAMES,
     ...BRIDGE_ONLY_TOOL_NAMES,
   ]);
   assert.deepEqual(legacyTools.map((tool) => tool.name), [...LEGACY_TOOL_NAMES]);
@@ -1135,7 +1137,18 @@ test('the symmetric pair commands and inspect symmetry mode stay closed and comp
     'rig',
     'contact_windows',
     'clip_notes',
+    'clip_keys',
   ]);
+  assert.deepEqual(inspect.inputSchema.properties.channels, {
+    description: 'clip_keys channels; default all four.',
+    items: {
+      enum: ['translation', 'rotation', 'scale', 'shear'],
+    },
+    maxItems: 4,
+    minItems: 1,
+    type: 'array',
+    uniqueItems: true,
+  });
   assert.equal(
     inspect.inputSchema.properties.cursor.type,
     'string',
@@ -1420,30 +1433,38 @@ test('the advertised list stays inside its size budget', () => {
   // one-time step: the legacy list measures 40028 B inside 40 KiB (40960 B)
   // and the bridge list 62468 B inside 62 KiB (63488 B). The animated mask key
   // commands and the `clip_mask` target operations add their own arms to both
-  // projections, so the bridge ceiling takes another 2 KiB step to 64 KiB
-  // (65536 B); the legacy list still fits below 40 KiB.
-  // The aggregated `animator_analyze` report mode adds one closed, opt-in
-  // `report` member object with six properties and one enum value, 347 B after
-  // the other report families were compacted; the legacy list therefore takes
-  // another 2 KiB step to 42 KiB (43008 B) instead of dropping a definition.
-  const legacyKiB = 42; // 43008 B; the aggregated analyze report mode adds its closed member object
+  // (65536 B); the legacy list still fits below 40 KiB. The additive
+  // 0433b5e reads and the bounded analyze issues page plus the opt-in
+  // correction delta raise both projections; the aggregated
+  // `animator_analyze` report mode then adds one closed, opt-in `report`
+  // member object with six properties and one enum value next to the bounded
+  // issues page on the same tool, so the merged lists measure 41791 B in the
+  // legacy projection and 66153 B in the bridge projection. Both stay inside
+  // the 41 KiB (41984 B) and 65 KiB (66560 B) steps the two read-only analyze
+  // surfaces already needed instead of dropping either definition.
+  //
+  // The anticipation and follow-through generator kinds then add their two
+  // closed request arms to the `animator_generate` definition, 941 B measured
+  // on the legacy projection and 926 B on the bridge one, so the composed
+  // lists measure 42732 B and 67094 B. Each ceiling takes one measured 1 KiB
+  // step, to 42 KiB (43008 B) and 66 KiB (67584 B), instead of dropping a
+  // kind or a definition.
+  const legacyKiB = 42; // 43008 B; four animator_generate request kinds widen it
   const checkpointKiB = 2; // 2048 B, 191 B of headroom over 1857 B
   const reachKiB = 2; // 2048 B, 953 B of headroom over 1095 B
   const variantKiB = 2; // 2048 B, 381 B of headroom over 1667 B
   const storyboardKiB = 4; // 4096 B, the storyboard planner is a compact closed schema
+  const comparisonKiB = 4; // 4096 B, the comparison planner is a compact closed schema
   const nativeKiB = 2; // 2048 B, the native preview is a compact closed schema
-  // The anticipation and follow-through generator kinds add their two closed
-  // request arms to the `animator_generate` definition, 926 B measured on the
-  // bridge projection, so the bridge ceiling takes a measured 2 KiB step to
-  // 66 KiB (67584 B) instead of dropping a kind or a definition.
-  const bridgeKiB = 66; // 67584 B; four animator_generate request kinds widen it
+  const bridgeKiB = 66; // 67584 B; the generator kinds and the added planners widen it
   const bridgeSurface = tools.filter((tool) => !STANDALONE_ONLY_TOOL_NAMES.includes(tool.name));
   const bridgeTools = bridgeSurface.filter(
     (tool) =>
       !CHECKPOINT_TOOL_NAMES.includes(tool.name) &&
       !REACH_TOOL_NAMES.includes(tool.name) &&
       !VARIANT_TOOL_NAMES.includes(tool.name) &&
-      !STORYBOARD_TOOL_NAMES.includes(tool.name),
+      !STORYBOARD_TOOL_NAMES.includes(tool.name) &&
+      !COMPARISON_TOOL_NAMES.includes(tool.name),
   );
   const bridge = JSON.stringify(bridgeTools);
   const bridgeWithCheckpoint = JSON.stringify(
@@ -1451,16 +1472,27 @@ test('the advertised list stays inside its size budget', () => {
       (tool) =>
         !REACH_TOOL_NAMES.includes(tool.name) &&
         !VARIANT_TOOL_NAMES.includes(tool.name) &&
-        !STORYBOARD_TOOL_NAMES.includes(tool.name),
+        !STORYBOARD_TOOL_NAMES.includes(tool.name) &&
+        !COMPARISON_TOOL_NAMES.includes(tool.name),
     ),
   );
   const bridgeWithReach = JSON.stringify(
     bridgeSurface.filter(
-      (tool) => !VARIANT_TOOL_NAMES.includes(tool.name) && !STORYBOARD_TOOL_NAMES.includes(tool.name),
+      (tool) =>
+        !VARIANT_TOOL_NAMES.includes(tool.name) &&
+        !STORYBOARD_TOOL_NAMES.includes(tool.name) &&
+        !COMPARISON_TOOL_NAMES.includes(tool.name),
     ),
   );
   const bridgeWithVariant = JSON.stringify(
-    bridgeSurface.filter((tool) => !STORYBOARD_TOOL_NAMES.includes(tool.name)),
+    bridgeSurface.filter(
+      (tool) =>
+        !STORYBOARD_TOOL_NAMES.includes(tool.name) &&
+        !COMPARISON_TOOL_NAMES.includes(tool.name),
+    ),
+  );
+  const bridgeWithStoryboard = JSON.stringify(
+    bridgeSurface.filter((tool) => !COMPARISON_TOOL_NAMES.includes(tool.name)),
   );
   const bridgeWithAll = JSON.stringify(bridgeSurface);
   assert.ok(
@@ -1505,10 +1537,18 @@ test('the advertised list stays inside its size budget', () => {
   const storyboard = JSON.stringify(
     tools.filter((tool) => STORYBOARD_TOOL_NAMES.includes(tool.name)),
   );
-  assert.equal(bridgeWithAll.length - bridgeWithVariant.length, storyboard.length - 1);
+  assert.equal(bridgeWithStoryboard.length - bridgeWithVariant.length, storyboard.length - 1);
   assert.ok(
-    bridgeWithAll.length - bridgeWithVariant.length < storyboardKiB * 1024,
-    `the storyboard increment grew to ${bridgeWithAll.length - bridgeWithVariant.length} B`,
+    bridgeWithStoryboard.length - bridgeWithVariant.length < storyboardKiB * 1024,
+    `the storyboard increment grew to ${bridgeWithStoryboard.length - bridgeWithVariant.length} B`,
+  );
+  const comparison = JSON.stringify(
+    tools.filter((tool) => COMPARISON_TOOL_NAMES.includes(tool.name)),
+  );
+  assert.equal(bridgeWithAll.length - bridgeWithStoryboard.length, comparison.length - 1);
+  assert.ok(
+    bridgeWithAll.length - bridgeWithStoryboard.length < comparisonKiB * 1024,
+    `the comparison increment grew to ${bridgeWithAll.length - bridgeWithStoryboard.length} B`,
   );
 });
 test('animator_analyze advertises motion and mesh triangle targets', () => {
@@ -1525,8 +1565,19 @@ test('animator_analyze advertises motion and mesh triangle targets', () => {
   assert.deepEqual(thresholds.properties.min_area_ratio, { type: 'number' });
   assert.deepEqual(thresholds.properties.min_area_units2, { type: ['number', 'null'] });
   // The mesh target reuses the same read-only sample budget and mode switch;
-  // the aggregated report mode adds one closed, opt-in member object.
-  assert.deepEqual(analyze.inputSchema.properties.mode.enum, ['summary', 'full', 'report']);
+  // the bounded issues page and the aggregated report mode are two closed
+  // surfaces on one tool.
+  assert.deepEqual(analyze.inputSchema.properties.mode.enum, [
+    'summary',
+    'full',
+    'issues',
+    'report',
+  ]);
+  assert.deepEqual(analyze.inputSchema.properties.limit, {
+    maximum: 64,
+    minimum: 1,
+    type: 'integer',
+  });
   const report = analyze.inputSchema.properties.report;
   assert.equal(report.type, 'object');
   assert.equal(report.additionalProperties, false);
@@ -1565,6 +1616,7 @@ test('animator_native_preview is standalone-only, compact and bounded', () => {
     'cell_width',
     'cell_height',
     'columns',
+    'framing',
   ]);
   assert.equal(native.inputSchema.properties.cell_width.minimum, 64);
   assert.equal(native.inputSchema.properties.cell_width.maximum, 512);
@@ -1585,9 +1637,9 @@ test('animator_native_preview is standalone-only, compact and bounded', () => {
 test('session tool names follow the mode and reject the hidden bridge tools', async () => {
   const call = async () => ({ content: [{ type: 'text', text: '{}' }] });
   const standalone = createSession({ tools, call, bridge: false });
-  assert.deepEqual(standalone.toolNames(), [...STANDALONE_TOOL_NAMES, ...TARGET_TOOL_NAMES, ...CHECKPOINT_TOOL_NAMES, ...REACH_TOOL_NAMES, ...VARIANT_TOOL_NAMES, ...STANDALONE_ONLY_TOOL_NAMES, ...STORYBOARD_TOOL_NAMES]);
+  assert.deepEqual(standalone.toolNames(), [...STANDALONE_TOOL_NAMES, ...TARGET_TOOL_NAMES, ...CHECKPOINT_TOOL_NAMES, ...REACH_TOOL_NAMES, ...VARIANT_TOOL_NAMES, ...STANDALONE_ONLY_TOOL_NAMES, ...STORYBOARD_TOOL_NAMES, ...COMPARISON_TOOL_NAMES]);
   const bridge = createSession({ tools, call, bridge: true });
-  assert.deepEqual(bridge.toolNames(), [...STANDALONE_TOOL_NAMES, ...TARGET_TOOL_NAMES, ...CHECKPOINT_TOOL_NAMES, ...REACH_TOOL_NAMES, ...VARIANT_TOOL_NAMES, ...STORYBOARD_TOOL_NAMES, ...BRIDGE_ONLY_TOOL_NAMES]);
+  assert.deepEqual(bridge.toolNames(), [...STANDALONE_TOOL_NAMES, ...TARGET_TOOL_NAMES, ...CHECKPOINT_TOOL_NAMES, ...REACH_TOOL_NAMES, ...VARIANT_TOOL_NAMES, ...STORYBOARD_TOOL_NAMES, ...COMPARISON_TOOL_NAMES, ...BRIDGE_ONLY_TOOL_NAMES]);
 
   for (const name of BRIDGE_ONLY_TOOL_NAMES) {
     const response = await standalone.handleLine(

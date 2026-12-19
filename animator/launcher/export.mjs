@@ -648,9 +648,10 @@ export function isExportTool(tool) {
 
 /**
  * Tools whose successful MCP result carries one `image/png` content item.
- * The previews and the stage screenshot are produced by a renderer, so the CLI
- * is the only agent-side place that may look at them; the storyboard planner
- * returns the same image item from whichever preview it forwarded to. Without
+ * The previews, the stage screenshot and the storyboard or comparison planner
+ * are produced by a renderer, so the CLI
+ * is the only agent-side place that may look at them; the planners
+ * return the same image item from whichever preview they forwarded to. Without
  * `--out` the CLI keeps its old behaviour and prints only the text envelope, so
  * a capture is never dumped into a terminal or a model context as base64.
  */
@@ -658,6 +659,7 @@ export const PNG_TOOLS = Object.freeze([
   "animator_preview",
   "animator_screenshot",
   "animator_storyboard",
+  "animator_compare",
 ]);
 
 /** Base64 bound for one PNG block, mirrored from the bridge contract. */

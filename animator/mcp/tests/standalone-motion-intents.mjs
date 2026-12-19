@@ -12,8 +12,10 @@
 //   3. pinning holds an authored contact point inside a bounded drift;
 //   4. mirroring swaps one symmetric node pair as one atomic patch;
 //   5. anticipation and follow-through generate editable clips from the runtime;
-//   6. preview writes nothing, a locked key or contact window refuses the edit,
-//      and one undo restores the exact document.
+//   6. a composed preview writes nothing, a protected key refuses the whole
+//      batch and one undo restores the exact pre-batch document;
+//   7. a locked key or contact window refuses the edit and one undo restores
+//      the exact document.
 //
 // Run with: node --test animator/mcp/tests/standalone-motion-intents.mjs
 
@@ -375,6 +377,95 @@ describe("standalone intent-based motion edits", () => {
         .find((clip) => clip.id === "retime")
         .transform_tracks[0].translation.map((key) => key.time_s),
       [0.0, 0.5, 1.4, 2.0],
+    );
+  });
+
+  test("a composed preview writes nothing and one undo restores the whole batch", async () => {
+    const locked = await apply(0, {
+      command: {
+        type: "set_locked_keys",
+        keys: [
+          {
+            clip: "retime",
+            node: "root",
+            channel: "translation",
+            time_s: 1.0,
+          },
+        ],
+      },
+    });
+    assert.deepEqual(locked, { ok: true, revision: 1 });
+    const prepared = await snapshot();
+    const anchor = await sampleLocal("noisy", 0.5, "root");
+
+    const composed = [
+      { type: "filter_clip_motion", clip: "noisy", anchor_times: [0.5] },
+      { type: "simplify_clip_motion", clip: "redundant", tolerance: 1e-6 },
+      {
+        type: "move_keyframe",
+        clip: "retime",
+        node: "root",
+        channel: "translation",
+        from_time_s: 0.5,
+        to_time_s: 0.7,
+      },
+    ];
+    const preview = await apply(1, { commands: composed, preview: true });
+    assert.equal(preview.ok, true);
+    assert.equal(preview.revision, 1);
+    assert.equal(preview.preview, true);
+    assert.ok(preview.change_count > 0);
+    assert.deepEqual(await snapshot(), prepared, "a composed preview must write nothing");
+
+    const protectedStep = {
+      type: "move_keyframe",
+      clip: "retime",
+      node: "root",
+      channel: "translation",
+      from_time_s: 1.0,
+      to_time_s: 1.4,
+    };
+    const refused = failureOf(
+      await tools.call("animator_apply", {
+        base_revision: 1,
+        commands: [...composed, protectedStep],
+      }),
+    );
+    assert.equal(refused.ok, false);
+    assert.equal(refused.revision, 1);
+    assert.match(refused.error.message, /locked/);
+    assert.deepEqual(await snapshot(), prepared, "a refused composed batch writes nothing");
+
+    const committed = envelopeOf(
+      await tools.call("animator_apply", { base_revision: 1, commands: composed }),
+    );
+    assert.equal(committed.revision, 2);
+    assert.deepEqual(
+      committed.metrics.map((metric) => metric.type),
+      ["filter_clip_motion", "simplify_clip_motion"],
+    );
+    const reduction = committed.metrics.find((metric) => metric.type === "simplify_clip_motion");
+    assert.ok(reduction.max_error <= 1e-6, `bounded deviation ${reduction.max_error}`);
+    assert.deepEqual(
+      await sampleLocal("noisy", 0.5, "root"),
+      anchor,
+      "the anchored key must stay bit-exact",
+    );
+    const after = await snapshot();
+    assert.deepEqual(
+      after.document.clips
+        .find((clip) => clip.id === "retime")
+        .transform_tracks[0].translation.map((key) => key.time_s),
+      [0.0, 0.7, 1.0, 2.0],
+      "the protected key keeps its authored time",
+    );
+
+    const undone = envelopeOf(await tools.call("animator_undo", { base_revision: 2 }));
+    assert.deepEqual(undone, { ok: true, revision: 3 });
+    assert.deepEqual(
+      (await snapshot()).document,
+      prepared.document,
+      "one undo restores the exact pre-batch document",
     );
   });
 

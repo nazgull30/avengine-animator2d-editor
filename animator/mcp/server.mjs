@@ -45,6 +45,7 @@ import { TargetsError, patchTargets, selectTargets } from './targets.mjs';
 import { composeScope } from './scope.mjs';
 import { composeNativePreview } from './native-preview.mjs';
 import { composeStoryboard } from './storyboard.mjs';
+import { composeComparison } from './comparison.mjs';
 
 /** Advertised tool definitions, with mode-only entries last. */
 export const tools = JSON.parse(readFileSync(new URL('./tools.json', import.meta.url), 'utf8'));
@@ -528,6 +529,10 @@ export async function main({
     // metadata through the tools underneath, then forwards the resolved times
     // and layout to whichever preview tool this mode already owns.
     owner = composeStoryboard(owner, { mode });
+    // The comparison planner sits above both preview owners too: it reads each
+    // side's clip timeline through the tools underneath, then forwards one
+    // synchronized plan per row to whichever preview tool this mode owns.
+    owner = composeComparison(owner, { mode });
     const session = createSession({
       tools,
       call: (name, args) => owner.call(name, args),

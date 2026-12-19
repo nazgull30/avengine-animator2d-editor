@@ -48,6 +48,28 @@ function render(value, maxChars) {
 }
 
 /**
+ * Whether two values are equal by value, without walking a budget.
+ *
+ * Used when a diff bound stops the walk, so the remaining subtree is still
+ * compared as one value. A stopped scan therefore reports that something inside
+ * the subtree differs rather than answering "no changes" for a region it never
+ * examined.
+ */
+function sameSubtree(first, second) {
+  if (Object.is(first, second)) return true;
+  if (first === null || second === null) return false;
+  if (typeof first !== "object" || typeof second !== "object") return false;
+  if (Array.isArray(first) !== Array.isArray(second)) return false;
+  if (Array.isArray(first)) {
+    if (first.length !== second.length) return false;
+    return first.every((entry, index) => sameSubtree(entry, second[index]));
+  }
+  const keys = Object.keys(first);
+  if (keys.length !== Object.keys(second).length) return false;
+  return keys.every((key) => Object.hasOwn(second, key) && sameSubtree(first[key], second[key]));
+}
+
+/**
  * The address value of one array item, or `null` when it is not addressable.
  *
  * Only own scalar fields count: a nested object or an absent field never
@@ -121,11 +143,24 @@ export function diffDocuments(before, after, limits = {}) {
     changes.push(entry);
   }
 
+  /** Record one difference whose inner detail a bound left unexamined. */
+  function recordCoarse(path, beforeValue, afterValue) {
+    record(path, "changed", beforeValue, afterValue);
+    const entry = changes[changes.length - 1];
+    if (entry !== undefined && entry.path === path) entry.detail = "coarse";
+  }
+
   /** Visit one pair; `path` is the JSON Pointer of the value being compared. */
   function visit(beforeValue, afterValue, path, depth) {
     visited += 1;
     if (visited > options.max_nodes) {
+      // A bound, not a difference. The remaining subtree is compared as one
+      // value instead of being walked, so a large document still reports the
+      // difference a stopped scan would otherwise hide, at coarse detail.
       truncated = true;
+      if (!sameSubtree(beforeValue, afterValue)) {
+        recordCoarse(path, beforeValue, afterValue);
+      }
       return;
     }
     if (Object.is(beforeValue, afterValue)) return;
@@ -144,9 +179,12 @@ export function diffDocuments(before, after, limits = {}) {
       return;
     }
     if (depth >= options.max_depth) {
-      // A bound, not a difference: the subtree is left unexamined and the
-      // answer says so instead of pretending the value is unchanged.
+      // The same bound rule as the node budget: the subtree is left unexamined
+      // at path detail but its equality is still checked and reported coarsely.
       truncated = true;
+      if (beforeKind === "object" && !sameSubtree(beforeValue, afterValue)) {
+        recordCoarse(path, beforeValue, afterValue);
+      }
       return;
     }
     if (Array.isArray(beforeValue)) {
@@ -214,11 +252,30 @@ export const COMPARE_LIMITS = Object.freeze({
   max_node_ids: 32,
   max_clips: 16,
   max_clip_nodes: 32,
+  max_clip_channels: 8,
+  max_clip_details: 8,
 });
 
 /** Decode one JSON Pointer segment (RFC 6901). */
 function pointerValue(segment) {
   return segment.replace(/~1/g, "/").replace(/~0/g, "~");
+}
+
+/** Bounded channel label of one changed path inside a clip. */
+function channelOf(segments) {
+  const kind = segments[2];
+  if (kind === "transform_tracks") {
+    const channel = segments[4];
+    return ["translation", "rotation", "scale", "shear"].includes(channel)
+      ? `transform:${channel}`
+      : "transform";
+  }
+  if (kind === "attachment_tracks") return "attachment";
+  if (kind === "draw_order_tracks") return "draw_order";
+  if (kind === "influence_tracks") return "influence";
+  if (kind === "mesh_deform_tracks") return "mesh_deform";
+  if (kind === "events") return "events";
+  return "clip";
 }
 
 /** One finite time from a pointer segment, or `null`. */
@@ -268,12 +325,22 @@ export function summarizeDocumentDiff(diff, limits = {}) {
       truncated = true;
       return null;
     }
-    const summary = { clip, first: null, last: null, count: 0, nodes: [], nodeSeen: new Set() };
+    const summary = {
+      clip,
+      first: null,
+      last: null,
+      count: 0,
+      nodes: [],
+      nodeSeen: new Set(),
+      channels: [],
+      channelSeen: new Set(),
+      detail: [],
+    };
     clips.set(clip, summary);
     return summary;
   };
 
-  for (const change of diff.changes) {
+  for (const [index, change] of diff.changes.entries()) {
     const segments = change.path.split("/").slice(1).map(pointerValue);
     if (segments[0] === "skeleton" && segments[1] === "nodes" && segments[2]) addNode(segments[2]);
     if (segments[0] === "poses" && segments[2] === "nodes" && segments[3]) addNode(segments[3]);
@@ -281,6 +348,21 @@ export function summarizeDocumentDiff(diff, limits = {}) {
     const summary = clipAt(segments[1]);
     if (summary === null) continue;
     summary.count += 1;
+    if (summary.detail.length < options.max_clip_details) {
+      summary.detail.push(index);
+    } else {
+      truncated = true;
+    }
+    const channel = channelOf(segments);
+    if (!summary.channelSeen.has(channel)) {
+      if (summary.channels.length >= options.max_clip_channels) {
+        truncated = true;
+      } else {
+        summary.channelSeen.add(channel);
+        summary.channels.push(channel);
+      }
+    }
+
 
     let node = null;
     let time = null;
@@ -321,7 +403,9 @@ export function summarizeDocumentDiff(diff, limits = {}) {
       first_time_s: summary.first,
       last_time_s: summary.last,
       change_count: summary.count,
+      channels: summary.channels,
       node_ids: summary.nodes,
+      detail: summary.detail,
     })),
     truncated,
   };

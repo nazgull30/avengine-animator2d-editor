@@ -8,9 +8,9 @@
 use std::path::{Path, PathBuf};
 
 use avengine_animator_native_preview::{
-    PreviewError, PreviewRequest, decode_png, preview, preview_with_backends,
+    PreviewError, PreviewRequest, decode_png, fitted_camera, preview, preview_with_backends,
 };
-use avengine_animator_schema::AnimDocument;
+use avengine_animator_schema::{AnimDocument, ClipId};
 
 fn repo() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -38,6 +38,7 @@ fn request(root: &Path, document: String, clip: &str, times: &[f64], cells: u32)
         cell_width: cells,
         cell_height: cells,
         columns: times.len().min(4) as u32,
+        framing: None,
     }
 }
 
@@ -211,4 +212,65 @@ fn an_empty_backend_reports_unavailability() {
     let error = preview_with_backends(&request, wgpu::Backends::empty()).expect_err("no backend");
     assert!(matches!(error, PreviewError::Unavailable(_)), "{error:?}");
     assert_eq!(error.code(), "native_preview_unavailable");
+}
+
+#[test]
+fn document_framing_holds_one_camera_across_clips() {
+    let (root, document) = project("examples/orbit");
+    let parsed = AnimDocument::from_json(&document).expect("parse document json");
+    let skin = parsed.default_skin.clone();
+    let times = [0.0, 1.0, 2.0];
+    let wave_id = ClipId::from("wave");
+    let reach_id = ClipId::from("clip-e0b08d383cd261bab5f937e19870dcb5");
+
+    // Fitting each clip on its own samples gives the two rows different
+    // cameras, which is what made one side of the sheet look larger.
+    let wave_row = request(&root, document.clone(), "wave", &times, 128);
+    let reach_row = request(
+        &root,
+        document.clone(),
+        "clip-e0b08d383cd261bab5f937e19870dcb5",
+        &times,
+        128,
+    );
+    let wave_clip = fitted_camera(&parsed, &times, Some(&wave_id), &skin, &wave_row).expect("wave");
+    let reach_clip =
+        fitted_camera(&parsed, &times, Some(&reach_id), &skin, &reach_row).expect("reach");
+    assert_ne!(
+        wave_clip.zoom(),
+        reach_clip.zoom(),
+        "per-clip framing is expected to differ before the shared camera"
+    );
+
+    // The shared landmark set is the document's own phase grid, so both clips
+    // resolve to one camera and one scale.
+    let mut wave_row = wave_row;
+    wave_row.framing = Some("document".to_owned());
+    let mut reach_row = reach_row;
+    reach_row.framing = Some("document".to_owned());
+    let wave_shared =
+        fitted_camera(&parsed, &times, Some(&wave_id), &skin, &wave_row).expect("wave shared");
+    let reach_shared =
+        fitted_camera(&parsed, &times, Some(&reach_id), &skin, &reach_row).expect("reach shared");
+    assert_eq!(wave_shared, reach_shared, "one camera for both rows");
+
+    // The requested times no longer move a document-framed camera.
+    let mut other_times = wave_row.clone();
+    other_times.times_s = vec![0.0];
+    let elsewhere =
+        fitted_camera(&parsed, &other_times.times_s, Some(&wave_id), &skin, &other_times)
+            .expect("other times");
+    assert_eq!(elsewhere, wave_shared, "the landmark set ignores requested times");
+}
+
+#[test]
+fn an_unknown_framing_is_refused() {
+    let (root, document) = project("examples/fabric");
+    let mut request = request(&root, document, "breeze", &[0.3], 128);
+    request.framing = Some("documented".to_owned());
+    let error = preview_with_backends(&request, wgpu::Backends::empty()).expect_err("framing");
+    assert!(
+        matches!(&error, PreviewError::InvalidRequest(message) if message.contains("framing")),
+        "{error:?}"
+    );
 }
