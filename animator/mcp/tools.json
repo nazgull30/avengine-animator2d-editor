@@ -5529,6 +5529,126 @@
     }
   },
   {
+    "name": "animator_motion",
+    "description": "Discover, preview or apply one parametric motion template or expressive pose preset on the loaded rig. catalogue lists the closed template and preset tables plus which templates this rig supports; preview returns the resolved clip identity, every absolute key time and the channels it would key without writing; apply writes one new tagged clip, or one full pose, as a single revision and one undo step, and refuses an existing clip id.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "operation"
+      ],
+      "properties": {
+        "operation": {
+          "type": "string",
+          "enum": [
+            "catalogue",
+            "preview",
+            "apply"
+          ],
+          "description": "catalogue writes nothing, preview returns the plan, apply writes it."
+        },
+        "base_revision": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Required by apply; a stale revision is refused before any write."
+        },
+        "template": {
+          "type": "string",
+          "description": "Parametric template id such as action_chop; mutually exclusive with preset."
+        },
+        "preset": {
+          "type": "string",
+          "description": "Expressive pose preset id such as strike_deep; mutually exclusive with template."
+        },
+        "amplitude": {
+          "type": "number",
+          "minimum": 0.25,
+          "maximum": 2
+        },
+        "bend": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 2
+        },
+        "controls": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "clip": {
+              "type": "string"
+            },
+            "name": {
+              "type": "string"
+            },
+            "looping": {
+              "type": "boolean"
+            },
+            "style": {
+              "type": "string",
+              "enum": [
+                "soft",
+                "snappy",
+                "heavy"
+              ]
+            },
+            "amplitude": {
+              "type": "number",
+              "minimum": 0.25,
+              "maximum": 2
+            },
+            "bend": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 2
+            },
+            "travel": {
+              "type": "number"
+            },
+            "timing": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "duration_s": {
+                  "type": "number",
+                  "exclusiveMinimum": 0
+                },
+                "tempo": {
+                  "type": "number",
+                  "exclusiveMinimum": 0
+                },
+                "offset_s": {
+                  "type": "number"
+                }
+              }
+            },
+            "phases": {
+              "type": "array",
+              "minItems": 2,
+              "maxItems": 32,
+              "items": {
+                "type": "object",
+                "required": [
+                  "at",
+                  "preset"
+                ],
+                "properties": {
+                  "at": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 1
+                  },
+                  "preset": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  {
     "name": "animator_storyboard",
     "description": "Plan one clip's storyboard: a range sampled at equal intervals, explicit times, clip events, motion issue peaks or representative motion frames, returned as one bounded contact sheet whose cells carry painted frame-number and timestamp labels, with a compact revision-bound frame map. Representative sampling keeps evenly timed context and spends the rest of the cell budget on extreme poses, timing breaks, contact transitions, the loop seam and motion-report findings. Reuses the live preview renderer, waits inside a configurable image budget and never writes the document. Pass handle with detail to crop, strip or ghost captured cells without rendering again.",
     "inputSchema": {
