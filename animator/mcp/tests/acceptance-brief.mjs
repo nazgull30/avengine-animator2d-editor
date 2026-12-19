@@ -9,18 +9,20 @@
 // answer bytes.
 //
 // The brief is concrete: a snappy 1.15x tempo wave, then a generated walk loop
-// with alternating legs, a half-cycle arm offset and a quarter-cycle torso bob
-// on the humanoid reference rig. The walk is read back frame by frame through
-// `animator_sample`, so opposing arm swing, foot lift, planted-foot drift and
-// footfall timing are measured rather than assumed. The repair scene uses the
-// committed flawed motion-quality fixture, whose `sliding_plant` clip carries
-// one measured foot slide.
+// whose `phases` object is omitted, so the generator's documented defaults have
+// to author the alternating paired walk on the humanoid reference rig. The same
+// loop is also generated with the default object spelled out, so the omitted
+// form and the explicit one are read side by side. Both are read back frame by
+// frame through `animator_sample`, so opposing arm swing, foot lift, the
+// planted-foot window, ground speed and footfall timing are measured rather than
+// assumed. The repair scene uses the committed flawed motion-quality fixture,
+// whose `sliding_plant` clip carries one measured foot slide.
 //
 // Covered, in order, across four server processes:
 //
 //   1. cold run: parametric brief discovery, a preview that writes nothing, the
-//      briefed wave clip, a generated walk clip, the aggregated report and one
-//      atomic project save;
+//      briefed wave clip, the default walk and its explicit-phase twin, the
+//      aggregated report and one atomic project save;
 //   2. cold reopen: the saved file loads from disk with the saved SHA-256, its
 //      clips are the ones the earlier session wrote, and two native storyboards
 //      render the authored motion into sheets under `runs/acceptance/sheets/`;
@@ -85,7 +87,15 @@ const WAVE_BRIEF = Object.freeze({
   },
 });
 
-/** The generated loop the brief continues into: one second, offset torso bob. */
+/**
+ * The generated loop the brief continues into: one second with a torso bob.
+ *
+ * `phases` is omitted on purpose. The generator's documented default is
+ * `leg = 0.5`, `arm = 0.5`, `torso = 0.25`, so a plain paired walk alternates
+ * its legs and counter-swings its arms without a phase argument. The explicit
+ * object is still exercised beside it (`WALK_EXPLICIT_REQUEST`), so both paths
+ * are read on the same rig in the same run.
+ */
 const WALK_REQUEST = Object.freeze({
   clip: "walk_brief",
   name: "Walk Brief",
@@ -103,15 +113,31 @@ const WALK_REQUEST = Object.freeze({
   lift_units: 1.5,
   torso_bob_units: { x: 0.0, y: 0.15 },
   easing: { control1: { x: 0.37, y: 0.0 }, control2: { x: 0.63, y: 1.0 } },
+});
+
+/**
+ * The explicit twin of the same loop: the documented default object spelled
+ * out. It must author the identical walk, which is what makes the omitted
+ * form safe to rely on.
+ */
+const WALK_EXPLICIT_REQUEST = Object.freeze({
+  ...WALK_REQUEST,
+  clip: "walk_explicit",
+  name: "Walk Explicit",
   phases: {
-    // Opposite legs are a request parameter, not a generator default: the loop
-    // only alternates when the right leg is offset by half a cycle. The same
-    // offset is what makes the phase-shifted arms swing against each other.
     leg_phase_offset_cycles: 0.5,
     arm_phase_offset_cycles: 0.5,
     torso_phase_offset_cycles: 0.25,
   },
 });
+
+/**
+ * Times the explicit twin is compared at: the loop start, the two passing
+ * quarters and the opposite stance. Together they land on both feet's lowest
+ * frames and on both arm extremes, so an equal reading there means the omitted
+ * object and the spelled-out one authored the same walk.
+ */
+const WALK_EXPLICIT_COMPARE_TIMES = Object.freeze([0, 0.25, 0.5, 0.75]);
 
 /** 24 fps grid the walk loop is sampled on for the gait reading. */
 const WALK_FPS = 24;
@@ -120,7 +146,7 @@ const WALK_FRAME_COUNT = 24;
  * Every second frame over the whole cycle. The sampler reply carries the whole
  * filtered store, so a one-frame grid would spend the text budget the scene
  * is held to; two frames still resolve each foot's lowest sampled frame, the
- * stance travel and the seam at the closing frame.
+ * planted window and the seam at the closing frame.
  */
 const WALK_SAMPLE_STEP = 2;
 const WALK_FRAME_TIMES = Array.from(
@@ -168,8 +194,11 @@ const LIMITS = Object.freeze({
   cold_start_ms: 20_000,
   first_call_ms: 20_000,
   warm_call_ms: 30_000,
-  tool_calls: 60,
-  text_bytes: 400_000,
+  // The reopen scene reads two walks now, so the byte ceiling carries the
+  // default walk, its explicit-phase twin and both sheets. It is a regression
+  // catcher, not a budget.
+  tool_calls: 70,
+  text_bytes: 500_000,
   image_bytes: 400_000,
 });
 
@@ -326,10 +355,11 @@ function sheetOf(answer) {
  * Read the generated walk back from `animator_sample` alone.
  *
  * The reading answers the acceptance questions about the clip the brief
- * produced: do the arms swing against each other, how high does each foot
- * lift, does a planted foot hold still in the locomotion frame, when do the
- * footfalls land and how much shorter than the requested lift is the measured
- * swing. Nothing here imports the generator, the motion repair or the
+ * produced: do the arms swing against each other, how high does each foot lift,
+ * how long is the planted window, how fast does the ground move under it, does
+ * the planted foot hold still in the locomotion frame, when do the footfalls
+ * land, and do the omitted phases author the same walk as the documented
+ * explicit object. Nothing here imports the generator, the motion repair or the
  * storyboard planner: every number is sampler output over the same standalone
  * surface a host uses.
  */
@@ -368,20 +398,42 @@ async function measureWalk(session) {
     const heights = points.map(point => point.y);
     const floor = Math.min(...heights);
     const ceiling = Math.max(...heights);
-    const band = floor + Math.max(0.01, (ceiling - floor) * 0.02);
-    const stance = points.filter(point => point.y <= band);
-    const first = stance[0];
-    const last = stance[stance.length - 1];
-    const span = last.time_s - first.time_s;
-    // A stance foot travels with the cycle, so the locomotion frame is the one
+    const lift = ceiling - floor;
+    // A foot is planted while it stays within a quarter of its own lift of the
+    // lowest sample. A percentage of the lift is the stable band: the clamp on
+    // an over-reached stance keeps the ankle near the floor for a quarter of
+    // the cycle, and a tighter band fell between one and two samples on the
+    // two-frame grid, which read a zero-length stance and a zero stride.
+    const band = floor + Math.max(0.01, lift * 0.25);
+    const contact = points.filter(point => point.y <= band);
+    // A contact window that straddles the loop seam is one window, so the
+    // samples after the seam are unwrapped into the previous cycle.
+    const straddles =
+      Math.max(...contact.map(point => point.time_s)) -
+        Math.min(...contact.map(point => point.time_s)) >
+      WALK_REQUEST.duration_s / 2;
+    const window = contact
+      .map(point => ({
+        ...point,
+        window_s:
+          straddles && point.time_s > WALK_REQUEST.duration_s / 2
+            ? point.time_s - WALK_REQUEST.duration_s
+            : point.time_s,
+      }))
+      .sort((left, right) => left.window_s - right.window_s);
+    const first = window[0];
+    const last = window[window.length - 1];
+    const span = straddles ? last.window_s - first.window_s : last.time_s - first.time_s;
+    // A planted foot travels with the cycle, so the locomotion frame is the one
     // where `x + speed * time` stays constant: that is the ground the foot is
     // planted on, not the moving rig root.
     const speed = span > 0 ? -(last.x - first.x) / span : 0;
-    const ground = stance.map(point => point.x + speed * point.time_s);
+    const ground = window.map(point => point.x + speed * point.window_s);
     return {
       lowest_frame: Math.round(points[heights.indexOf(floor)].time_s * WALK_FPS),
-      lift: Math.round((ceiling - floor) * 100) / 100,
-      stance_frames: stance.length,
+      lift: Math.round(lift * 100) / 100,
+      stance_frames: window.length,
+      contact_s: Math.round(span * 1000) / 1000,
       speed: Math.round(speed * 100) / 100,
       stride: Math.round(speed * WALK_REQUEST.duration_s * 100) / 100,
       planted_drift: Math.round((Math.max(...ground) - Math.min(...ground)) * 100) / 100,
@@ -411,6 +463,48 @@ async function measureWalk(session) {
     Math.abs(seamStart.x - seamEnd.x),
     Math.abs(seamStart.y - seamEnd.y),
   );
+
+  // The same loop with the documented default object spelled out. Comparing the
+  // two sampled tracks is what shows the omitted form is safe to rely on:
+  // identical world transforms at the loop start, both passing quarters and the
+  // opposite stance.
+  const explicitTracks = new Map(nodes.map(id => [id, []]));
+  for (const time of WALK_EXPLICIT_COMPARE_TIMES) {
+    const answer = await session.ok("animator_sample", {
+      clip: WALK_EXPLICIT_REQUEST.clip,
+      skin: SKIN,
+      time_s: time,
+      nodes,
+    });
+    for (const entry of answer.body.sample.nodes) {
+      explicitTracks.get(entry.id).push({
+        time_s: time,
+        x: entry.world.tx,
+        y: entry.world.ty,
+        rotation: entry.local.rotation_rad,
+      });
+    }
+  }
+  const pointAt = (store, id, time) =>
+    store.get(id).find(point => Math.abs(point.time_s - time) < 1e-9);
+  let phaseSamples = 0;
+  let phaseMismatches = 0;
+  for (const time of WALK_EXPLICIT_COMPARE_TIMES) {
+    for (const id of nodes) {
+      const omitted = pointAt(tracks, id, time);
+      const explicit = pointAt(explicitTracks, id, time);
+      if (!omitted || !explicit) continue;
+      phaseSamples += 1;
+      if (
+        Math.abs(omitted.x - explicit.x) > 1e-6 ||
+        Math.abs(omitted.y - explicit.y) > 1e-6 ||
+        Math.abs(omitted.rotation - explicit.rotation) > 1e-6
+      ) {
+        phaseMismatches += 1;
+      }
+    }
+  }
+  const phaseExpected = nodes.length * WALK_EXPLICIT_COMPARE_TIMES.length;
 
   const verdict = ok => (ok ? "matches the request" : "differs from the request");
   const near = (actual, expected, slack) => Math.abs(actual - expected) <= slack;
@@ -469,6 +563,12 @@ async function measureWalk(session) {
       expected: "under 0.5",
       verdict: verdict(seamGap < 0.5),
     },
+    {
+      reading: "omitted phases vs explicit defaults",
+      measured: `${phaseSamples - phaseMismatches} of ${phaseSamples} node samples equal`,
+      expected: `${phaseExpected} equal samples`,
+      verdict: verdict(phaseMismatches === 0 && phaseSamples === phaseExpected),
+    },
   ];
   return {
     clip: WALK_REQUEST.clip,
@@ -486,6 +586,13 @@ async function measureWalk(session) {
     },
     feet: { left: leftFoot, right: rightFoot },
     seam_position_gap: Math.round(seamGap * 1000) / 1000,
+    phases: {
+      omitted: "documented default leg 0.5, arm 0.5, torso 0.25",
+      clips: [WALK_REQUEST.clip, WALK_EXPLICIT_REQUEST.clip],
+      compare_times_s: [...WALK_EXPLICIT_COMPARE_TIMES],
+      samples: phaseSamples,
+      mismatches: phaseMismatches,
+    },
     readings,
   };
 }
@@ -529,21 +636,17 @@ projects sit next to this file, so an independent reviewer reads one page.
 ## What the run did
 
 One concrete brief on the humanoid reference rig: a snappy 1.15x tempo wave
-(\`wave_brief\`), then a one-second generated walk loop with a half-cycle arm
-offset and a quarter-cycle torso bob (\`walk_brief\`). The repair scene uses the
-committed flawed motion-quality fixture, whose \`sliding_plant\` clip carries one
-measured foot slide.
+(\`wave_brief\`), then a one-second generated walk loop with its \`phases\` object
+omitted (\`walk_brief\`), so the generator's documented defaults of \`leg = 0.5\`,
+\`arm = 0.5\` and \`torso = 0.25\` have to author the alternating paired walk. The
+same request with those offsets spelled out is generated beside it as
+\`walk_explicit\`, so the omit path and the explicit path are read on the same rig
+in the same run. The repair scene uses the committed flawed motion-quality
+fixture, whose \`sliding_plant\` clip carries one measured foot slide.
 
 1. cold session: brief catalogue, a preview that writes nothing, the briefed
-   clip, the generated loop, the aggregated report and one atomic save;
-2. cold reopen: the saved bytes and SHA-256 return, the clips are the authored
-   ones, the walk is read back frame by frame through the sampler and two native
-   storyboards render the sheets below;
-3. cold repair: the measured defect, one bounded scoped repair, a bone lock that
-   refuses the same repair, two undos that restore the repaired and then the
-   original document exactly, and one save;
-4. cold reopen of the repaired file: the saved bytes match and the reported foot
-   slide is gone.
+   clip, the default walk and its explicit-phase twin, the aggregated report and
+   one atomic save;
 
 ## Cost, split
 
@@ -578,17 +681,36 @@ production reading, not an edit: the generator is untouched.
 | --- | --- | --- | --- |
 ${gait.readings.map(row => `| ${row.reading} | ${row.measured} | ${row.expected} | ${row.verdict} |`).join("\n")}
 
-| Foot | Lowest frame | Lift units | Stance frames | Speed units/s | Stride units | Planted drift units |
-| --- | --- | --- | --- | --- | --- | --- |
-| left | ${gait.feet.left.lowest_frame} | ${gait.feet.left.lift} | ${gait.feet.left.stance_frames} | ${gait.feet.left.speed} | ${gait.feet.left.stride} | ${gait.feet.left.planted_drift} |
-| right | ${gait.feet.right.lowest_frame} | ${gait.feet.right.lift} | ${gait.feet.right.stance_frames} | ${gait.feet.right.speed} | ${gait.feet.right.stride} | ${gait.feet.right.planted_drift} |
+| Foot | Lowest frame | Lift units | Planted window s | Window samples | Ground speed units/s | Stride units | Planted drift units |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| left | ${gait.feet.left.lowest_frame} | ${gait.feet.left.lift} | ${gait.feet.left.contact_s} | ${gait.feet.left.stance_frames} | ${gait.feet.left.speed} | ${gait.feet.left.stride} | ${gait.feet.left.planted_drift} |
+| right | ${gait.feet.right.lowest_frame} | ${gait.feet.right.lift} | ${gait.feet.right.contact_s} | ${gait.feet.right.stance_frames} | ${gait.feet.right.speed} | ${gait.feet.right.stride} | ${gait.feet.right.planted_drift} |
 
-Footfall frames are the frame of each foot's lowest sampled world y; the
-separation is the shorter circular distance between them. The humanoid
-reference rig is 1 unit per pixel and its legs are fully extended at rest, so
-the default stride is at the two-link reach limit: the reach clamp carries the
-ankle above the requested lift and shortens the visible contact. Values that
-differ from the request are reported here rather than asserted away.
+A foot is read as planted while it stays within a quarter of its measured lift
+of the lowest sample, and a planted window that crosses the loop seam is
+unwrapped into one window. Footfall frames are the frame of each foot's lowest
+sampled world y; the separation is the shorter circular distance between them.
+The ground speed is the rate the planted foot's world x moves at, taken the
+other way, so \`x + speed * time\` is the ground it stands on; the stride is
+that speed over the one-second loop.
+
+## Omitted phases against the explicit object
+
+\`${gait.phases.clips[0]}\` was generated with no \`phases\` field;
+\`${gait.phases.clips[1]}\` repeats the same request with \`${gait.phases.omitted}\` spelled
+out. The two clips are sampled at ${gait.phases.compare_times_s.join(", ")} s, which land on
+both feet's lowest frames and on both arm extremes.
+
+| Reading | Value |
+| --- | --- |
+| Node samples compared | ${gait.phases.samples} |
+| Samples that differ | ${gait.phases.mismatches} |
+
+The humanoid reference rig is 1 unit per pixel and its legs are fully extended
+at rest, so the default stride sits at the two-link reach limit: the reach
+clamp carries the ankle above the requested lift and holds the planted window
+shorter than half a cycle. Values that differ from the request are reported
+here rather than asserted away.
 
 ## Gaps
 
@@ -700,6 +822,29 @@ describe("standalone MCP acceptance: one brief, one repair, one saved file", { c
         "the composed planted walk authored every bound limb",
       );
 
+      // The same loop with the documented default object spelled out. Both clips
+      // are saved, so the reopen scene reads the omitted walk against the
+      // explicit one on the same rig.
+      const explicit = await session.ok("animator_generate", {
+        base_revision: 2,
+        kind: "walk_cycle",
+        request: WALK_EXPLICIT_REQUEST,
+      });
+      assert.equal(explicit.body.revision, 3);
+      assert.equal(explicit.body.clip, WALK_EXPLICIT_REQUEST.clip);
+      assert.equal(explicit.body.looping, true);
+      assert.equal(
+        explicit.body.track_count,
+        generated.body.track_count,
+        "the explicit phases authored the same tracks as the default",
+      );
+      assert.deepEqual(
+        explicit.body.node_ids,
+        generated.body.node_ids,
+        "the explicit phases bound the same nodes as the default",
+      );
+      assert.deepEqual(explicit.body.feedback, [], "no compatibility note");
+
       const report = await session.ok("animator_analyze", {
         mode: "report",
         clip: WALK_REQUEST.clip,
@@ -720,17 +865,17 @@ describe("standalone MCP acceptance: one brief, one repair, one saved file", { c
       const save = await session.ok("animator_project", {
         operation: "save",
         path: BRIEF_FILE,
-        base_revision: 2,
+        base_revision: 3,
         create: true,
         format: "ron",
       });
-      assert.equal(save.body.revision, 2);
+      assert.equal(save.body.revision, 3);
       assert.ok(save.body.bytes > 0);
       assert.match(save.body.sha256, /^[0-9a-f]{64}$/);
       briefState = {
         bytes: save.body.bytes,
         sha256: save.body.sha256,
-        clips: [WAVE_BRIEF.controls.clip, WALK_REQUEST.clip],
+        clips: [WAVE_BRIEF.controls.clip, WALK_REQUEST.clip, WALK_EXPLICIT_REQUEST.clip],
         report_bytes: report.textBytes,
       };
       saved.push({
@@ -772,8 +917,15 @@ describe("standalone MCP acceptance: one brief, one repair, one saved file", { c
       gaitState = await measureWalk(session);
       assert.equal(gaitState.samples, WALK_FRAME_TIMES.length);
       assert.ok(gaitState.arms.opposing_frames > 0, "the arms swing against each other");
+      assert.equal(
+        gaitState.phases.mismatches,
+        0,
+        "the omitted phases authored the same walk as the explicit object",
+      );
       for (const foot of [gaitState.feet.left, gaitState.feet.right]) {
         assert.ok(foot.lift > 0, "each foot leaves the ground");
+        assert.ok(foot.stance_frames >= 2, `the planted window holds ${foot.stance_frames} samples`);
+        assert.ok(foot.contact_s > 0, "the planted window has a measurable length");
         assert.ok(foot.stride > 0, "the stance foot travels with the cycle");
       }
 

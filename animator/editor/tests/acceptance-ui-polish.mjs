@@ -30,9 +30,12 @@
 //      Package and read back so the moved time has to survive the save;
 //   5. a second browser context shadows WebGPU so the bundle's WebGL2 package
 //      presents; the status must name `webgl2`, a stage must mount, two walk
-//      frames must pose differently and the page must log no error;
+//      frames must pose differently and the page must log no error — and the
+//      same edit, undo, redo, export and reopen run again on that page, so the
+//      human path is proved on both browser hosts instead of only the renderer
+//      being compared between them;
 //   6. nothing warns: no page error, no console error, no external request and
-//      no bridge or MCP socket.
+//      no bridge or MCP socket, on either page.
 //
 // Captures and `polish.md` land in the evidence directory for the independent
 // visual review. The check fails on a page error, a console error, an external
@@ -78,6 +81,124 @@ function packagesPresent() {
     }
   }
   return present.sort();
+}
+
+/**
+ * The human path over one page: edit a real key, undo and redo it with the
+ * documented shortcuts, export the project through the editor's own package
+ * path and reopen that package.
+ *
+ * It runs twice in one check, once on the WebGPU page and once on the WebGL2
+ * fallback page, so the same authoring path is proved on both browser hosts
+ * rather than only the renderer being compared between them. Everything here
+ * is a control a person uses: the bone tree, the key lane, the transport, the
+ * Project menu and the OS file picker.
+ */
+async function humanEditFlow({ page, button, clip, packageFile }) {
+  const readFooter = async () =>
+    (await page.locator("footer").innerText()).replace(/\s+/g, " ").trim();
+  const readKey = async () =>
+    page.evaluate(
+      () =>
+        document
+          .querySelector('.keyLane button[aria-pressed="true"]')
+          ?.getAttribute("aria-label") ?? null,
+    );
+  const keyLabels = async () =>
+    page.locator('.keyLane button[aria-label^="Rotation key at "]').evaluateAll((nodes) =>
+      nodes.map((node) => node.getAttribute("aria-label")),
+    );
+  await clip.selectOption({ label: "Walk Brief" });
+  await page.locator(".tree").getByText("upper_arm_l", { exact: true }).click();
+  const rotationKeys = page.locator('.keyLane button[aria-label^="Rotation key at "]');
+  await rotationKeys.first().waitFor();
+  const keysBefore = (await keyLabels()).sort();
+  await rotationKeys.first().click();
+  const keyAtZero = await readKey();
+  await rotationKeys.first().press("Shift+ArrowRight");
+  const keyMoved = await readKey();
+  assert.notEqual(keyMoved, keyAtZero, "the rotation key moved to another frame");
+  const keysMoved = (await keyLabels()).sort();
+  assert.equal(keysMoved.length, keysBefore.length, "the edit moved a key, it did not add one");
+  assert.ok(!keysMoved.includes(keyAtZero), "the old key time is gone after the move");
+  assert.ok(keysMoved.includes(keyMoved), "the new key time is present after the move");
+  const dirtyAfterEdit = await readFooter();
+  assert.match(dirtyAfterEdit, /Unsaved changes/);
+  assert.match(dirtyAfterEdit, /r1\b/);
+
+  await page.keyboard.press("Control+z");
+  await page.waitForFunction(
+    (label) => !document.querySelector(`.keyLane button[aria-label="${label}"]`),
+    keyMoved,
+  );
+  const keysUndone = (await keyLabels()).sort();
+  assert.deepEqual(keysUndone, keysBefore, "undo restores the authored key times");
+  const footerAfterUndo = await readFooter();
+  assert.match(footerAfterUndo, /In memory/, "undo leaves the document matching the last save");
+
+  await page.keyboard.press("Control+Shift+z");
+  await page.waitForFunction(
+    (label) =>
+      [...document.querySelectorAll('.keyLane button[aria-label^="Rotation key at "]')].some(
+        (node) => node.getAttribute("aria-label") === label,
+      ),
+    keyMoved,
+  );
+  const keysRedone = (await keyLabels()).sort();
+  assert.deepEqual(keysRedone, keysMoved, "redo restores the edited key times");
+  const footerAfterRedo = await readFooter();
+  assert.match(footerAfterRedo, /Unsaved changes/);
+
+  const packageDownload = page.waitForEvent("download");
+  await button("Project").click();
+  await page.getByRole("menuitem", { name: "Export Package ZIP", exact: true }).click();
+  await (await packageDownload).saveAs(packageFile);
+  assert.ok((await stat(packageFile)).size > 0, "the exported package carries bytes");
+  assert.match(await readFooter(), /In memory/, "the save marks the document as saved");
+
+  const reopenedPicker = page.waitForEvent("filechooser");
+  await button("Project").click();
+  await page.getByRole("menuitem", { name: "Open Package", exact: true }).click();
+  await (await reopenedPicker).setFiles(packageFile);
+  await page.waitForFunction(
+    () => document.querySelector(".documentName")?.textContent?.includes("Humanoid Reference Rig"),
+  );
+  await page.locator(".portableProject > button:enabled").waitFor();
+  const reopened = await page.evaluate(() => ({
+    document: document.querySelector(".documentName")?.textContent ?? null,
+    alerts: document.querySelectorAll("footer [role=alert]").length,
+    missing: document.querySelectorAll("footer .missing").length,
+    dirty: document.querySelectorAll("footer .dirty").length,
+  }));
+  assert.equal(reopened.document, "Humanoid Reference Rig");
+  assert.equal(reopened.alerts, 0, "the reopened package shows no alert");
+  assert.equal(reopened.missing, 0, "the reopened package resolves every asset");
+  assert.equal(reopened.dirty, 0, "a freshly opened package is not dirty");
+  // A package import opens in Setup; the key timeline comes back with the
+  // Animate mode selected, exactly as a person would find it.
+  if ((await page.locator('select[aria-label="Clip"]').count()) === 0) {
+    await page.getByRole("button", { name: "Animate", exact: true }).click();
+  }
+  await page.locator(".tree").getByText("upper_arm_l", { exact: true }).click();
+  await clip.selectOption({ label: "Walk Brief" });
+  await page.locator('.keyLane button[aria-label^="Rotation key at "]').first().waitFor();
+  const keysReopened = (await keyLabels()).sort();
+  assert.deepEqual(keysReopened, keysMoved, "the saved package carries the edited key times");
+  assert.ok(keysReopened.includes(keyMoved), "the reopened project holds the moved key");
+
+  return {
+    keyAtZero,
+    keyMoved,
+    keysBefore,
+    keysMoved,
+    keysReopened,
+    dirtyAfterEdit,
+    footerAfterUndo,
+    footerAfterRedo,
+    reopened,
+    packageBytes: (await stat(packageFile)).size,
+    packageFile,
+  };
 }
 
 async function main() {
@@ -264,111 +385,60 @@ async function main() {
       assert.equal(visible, true, `${name} stays visible after editing the transport`);
     }
 
-    // The human path edits a key, not only a playhead. Select the walk clip and
-    // one bone, move that bone's first rotation key one frame later with the
-    // lane's own keyboard command, then read the document back through undo,
-    // redo, a package save and a fresh open.
-    const readFooter = async () =>
-      (await page.locator("footer").innerText()).replace(/\s+/g, " ").trim();
-    const readKey = async () =>
-      page.evaluate(
-        () =>
-          document
-            .querySelector('.keyLane button[aria-pressed="true"]')
-            ?.getAttribute("aria-label") ?? null,
-      );
-    const keyLabels = async () =>
-      page.locator('.keyLane button[aria-label^="Rotation key at "]').evaluateAll((nodes) =>
-        nodes.map((node) => node.getAttribute("aria-label")),
-      );
-    await clip.selectOption({ label: "Walk Brief" });
-    await page.locator(".tree").getByText("upper_arm_l", { exact: true }).click();
-    const rotationKeys = page.locator('.keyLane button[aria-label^="Rotation key at "]');
-    await rotationKeys.first().waitFor();
-    const keysBefore = (await keyLabels()).sort();
-    await rotationKeys.first().click();
-    const keyAtZero = await readKey();
-    await rotationKeys.first().press("Shift+ArrowRight");
-    const keyMoved = await readKey();
-    assert.notEqual(keyMoved, keyAtZero, "the rotation key moved to another frame");
-    const keysMoved = (await keyLabels()).sort();
-    assert.equal(keysMoved.length, keysBefore.length, "the edit moved a key, it did not add one");
-    assert.ok(!keysMoved.includes(keyAtZero), "the old key time is gone after the move");
-    assert.ok(keysMoved.includes(keyMoved), "the new key time is present after the move");
-    const dirtyAfterEdit = await readFooter();
-    assert.match(dirtyAfterEdit, /Unsaved changes/);
-    assert.match(dirtyAfterEdit, /r1\b/);
-
-    await page.keyboard.press("Control+z");
-    await page.waitForFunction(
-      (label) => !document.querySelector(`.keyLane button[aria-label="${label}"]`),
+    // The human path edits a key, not only a playhead: the walk clip's
+    // upper_arm_l rotation key is moved a frame later from the key lane, undone
+    // and redone with the documented shortcuts, exported through the editor's
+    // own Export Package ZIP path and reopened through Open Package. The same
+    // flow runs again on the WebGL2 page further down.
+    const edit = await humanEditFlow({
+      page,
+      button,
+      clip,
+      packageFile: resolve(evidence, "edited-project.zip"),
+    });
+    const {
+      keyAtZero,
       keyMoved,
-    );
-    const keysUndone = (await keyLabels()).sort();
-    assert.deepEqual(keysUndone, keysBefore, "undo restores the authored key times");
-    const footerAfterUndo = await readFooter();
-    assert.match(footerAfterUndo, /In memory/, "undo leaves the document matching the last save");
-
-    await page.keyboard.press("Control+Shift+z");
-    await page.waitForFunction(
-      (label) =>
-        [...document.querySelectorAll('.keyLane button[aria-label^="Rotation key at "]')].some(
-          (node) => node.getAttribute("aria-label") === label,
-        ),
-      keyMoved,
-    );
-    const keysRedone = (await keyLabels()).sort();
-    assert.deepEqual(keysRedone, keysMoved, "redo restores the edited key times");
-    const footerAfterRedo = await readFooter();
-    assert.match(footerAfterRedo, /Unsaved changes/);
-
-    const packageDownload = page.waitForEvent("download");
-    await button("Project").click();
-    await page.getByRole("menuitem", { name: "Export Package ZIP", exact: true }).click();
-    const packageFile = resolve(evidence, "edited-project.zip");
-    await (await packageDownload).saveAs(packageFile);
-    assert.ok((await stat(packageFile)).size > 0, "the exported package carries bytes");
-    assert.match(await readFooter(), /In memory/, "the save marks the document as saved");
-
-    const reopenedPicker = page.waitForEvent("filechooser");
-    await button("Project").click();
-    await page.getByRole("menuitem", { name: "Open Package", exact: true }).click();
-    await (await reopenedPicker).setFiles(packageFile);
-    await page.waitForFunction(
-      () => document.querySelector(".documentName")?.textContent?.includes("Humanoid Reference Rig"),
-    );
-    await page.locator(".portableProject > button:enabled").waitFor();
-    const reopened = await page.evaluate(() => ({
-      document: document.querySelector(".documentName")?.textContent ?? null,
-      alerts: document.querySelectorAll("footer [role=alert]").length,
-      missing: document.querySelectorAll("footer .missing").length,
-      dirty: document.querySelectorAll("footer .dirty").length,
-    }));
-    assert.equal(reopened.document, "Humanoid Reference Rig");
-    assert.equal(reopened.alerts, 0, "the reopened package shows no alert");
-    assert.equal(reopened.missing, 0, "the reopened package resolves every asset");
-    assert.equal(reopened.dirty, 0, "a freshly opened package is not dirty");
-    // A package import opens in Setup; the key timeline comes back with the
-    // Animate mode selected, exactly as a person would find it.
-    if ((await page.locator('select[aria-label="Clip"]').count()) === 0) {
-      await page.getByRole("button", { name: "Animate", exact: true }).click();
-    }
-    await page.locator(".tree").getByText("upper_arm_l", { exact: true }).click();
-    await clip.selectOption({ label: "Walk Brief" });
-    await page.locator('.keyLane button[aria-label^="Rotation key at "]').first().waitFor();
-    const keysReopened = (await keyLabels()).sort();
-    assert.deepEqual(keysReopened, keysMoved, "the saved package carries the edited key times");
-    assert.ok(keysReopened.includes(keyMoved), "the reopened project holds the moved key");
+      keysBefore,
+      keysMoved,
+      keysReopened,
+      dirtyAfterEdit,
+      footerAfterUndo,
+      footerAfterRedo,
+      reopened,
+    } = edit;
 
     // The fallback host is exercised in its own context with WebGPU shadowed,
     // so the same Rust renderer presents through WebGL2 and says so.
-    const webgl2 = { backend: null, canvases: 0, poses: [], errors: [], gap: null };
+    const webgl2 = {
+      backend: null,
+      canvases: 0,
+      poses: [],
+      errors: [],
+      errorsConsole: [],
+      foreign: [],
+      sockets: [],
+      edit: null,
+      gap: null,
+    };
     if (packages.some((file) => file.startsWith("webgl2/"))) {
       const fallback = await browser.newContext({ viewport: { width: 1440, height: 900 } });
       try {
         const page2 = await fallback.newPage();
         page2.setDefaultTimeout(15000);
         page2.on("pageerror", (error) => webgl2.errors.push(String(error)));
+        // The fallback page is held to the same isolation as the primary one: a
+        // static bundle, no request beyond its own origin, no bridge socket.
+        page2.on("console", (message) => {
+          if (message.type() === "error") webgl2.errorsConsole.push(message.text());
+        });
+        page2.on("websocket", (socket) => webgl2.sockets.push(socket.url()));
+        await page2.route("**/*", (route) => {
+          const url = route.request().url();
+          if (new URL(url).origin === origin) return route.continue();
+          webgl2.foreign.push(url);
+          return route.abort();
+        });
         await page2.addInitScript(() => {
           if (!navigator.gpu) return;
           const gpu = navigator.gpu;
@@ -399,6 +469,14 @@ async function main() {
         const status = page2.locator("[data-renderer-status]");
         await status.waitFor();
         await page2.locator("canvas").first().waitFor({ timeout: 20000 });
+        // The status line publishes its backend once the host has presented, not
+        // while the package is still loading, so the attribute is waited for
+        // rather than sampled after the first canvas.
+        await page2.waitForFunction(() =>
+          Boolean(
+            document.querySelector("[data-renderer-status]")?.dataset?.rendererBackend,
+          ),
+        );
         webgl2.backend = await status.getAttribute("data-renderer-backend");
         webgl2.canvases = await page2.locator("canvas").count();
         assert.equal(
@@ -444,7 +522,40 @@ async function main() {
           webgl2.poses[1],
           "the WebGL2 stage poses the walk at two frames",
         );
+
+        // The same authoring path on the fallback host: edit a key, undo and redo
+        // it, export the package and reopen it. Nothing about the key lane is
+        // renderer specific, which is exactly what this repeat shows — the human
+        // path does not depend on which GPU host presented.
+        const button2 = (name) => page2.getByRole("button", { name, exact: true });
+        webgl2.edit = await humanEditFlow({
+          page: page2,
+          button: button2,
+          clip: page2.getByLabel("Clip", { exact: true }),
+          packageFile: resolve(evidence, "edited-project-webgl2.zip"),
+        });
+        assert.equal(
+          webgl2.edit.reopened.document,
+          "Humanoid Reference Rig",
+          "the WebGL2 page reopened the saved package",
+        );
         assert.deepEqual(webgl2.errors, [], "the WebGL2 page logged no error");
+        assert.deepEqual(
+          webgl2.errorsConsole,
+          [],
+          "the WebGL2 console logged no error",
+        );
+        assert.deepEqual(
+          webgl2.foreign,
+          [],
+          "the WebGL2 page requested nothing beyond its own origin",
+        );
+        assert.deepEqual(webgl2.sockets, [], "the WebGL2 page opened no socket");
+        assert.deepEqual(
+          webgl2.edit.keysReopened,
+          webgl2.edit.keysMoved,
+          "the WebGL2 reopened package holds the edited key times",
+        );
       } finally {
         await fallback.close();
       }
@@ -469,6 +580,7 @@ async function main() {
       )
       .join("\n");
     const reopenedKeyList = keysReopened.join(", ");
+    const webgl2Edit = webgl2.edit;
     const webgl2Text =
       webgl2.gap ??
       [
@@ -478,10 +590,28 @@ async function main() {
         `| Canvases mounted | ${webgl2.canvases} |`,
         `| Stage pose hashes | ${webgl2.poses[0]}, ${webgl2.poses[1]} |`,
         `| Page errors | ${webgl2.errors.length} |`,
+        `| Console errors | ${webgl2.errorsConsole.length} |`,
+        `| Requests beyond origin | ${webgl2.foreign.length} |`,
+        `| Bridge or MCP sockets | ${webgl2.sockets.length} |`,
         "",
         "WebGPU was shadowed so Chromium could not offer an adapter; the bundle's own",
         "WebGL2 package presented, the status named that backend, and the stage drew two",
         "different walk poses.",
+        "",
+        "The same authoring path then ran on that page: the `upper_arm_l` rotation key",
+        "was moved one frame later from the key lane, undone with `Ctrl+Z`, redone with",
+        "`Ctrl+Shift+Z`, exported through Export Package ZIP and reopened through Open",
+        "Package.",
+        "",
+        "| Step | Reading |",
+        "| --- | --- |",
+        `| Rotation key before the edit | \`${webgl2Edit.keyAtZero}\` |`,
+        `| Rotation key after one frame nudge | \`${webgl2Edit.keyMoved}\` |`,
+        `| Footer after the edit | ${webgl2Edit.dirtyAfterEdit} |`,
+        `| Footer after undo | ${webgl2Edit.footerAfterUndo} |`,
+        `| Footer after redo | ${webgl2Edit.footerAfterRedo} |`,
+        `| Reopened document | ${webgl2Edit.reopened.document} |`,
+        `| Reopened key times | ${webgl2Edit.keysReopened.join(", ")} |`,
       ].join("\n");
     const gapText = [gap, webgl2.gap].filter(Boolean).join(" ") || "None.";
     const receipt = `# Human UI polish check
@@ -532,7 +662,9 @@ ${windowTable}
   for the silhouette and the pose read at frame 2 and frame 13 of the walk and
   at frame 5 and frame 22 of the wave;
 - \`webgl2-a.png\`, \`webgl2-b.png\`: the same stage through the fallback host, at
-  the same two walk frames, after WebGPU was shadowed.
+  the same two walk frames, after WebGPU was shadowed;
+- \`edited-project.zip\` and \`edited-project-webgl2.zip\`: the two packages the
+  human path exported, one per browser host, each reopened by its own page.
 
 ## Seeks
 
@@ -556,7 +688,9 @@ ${seeks.map((entry) => `| ${entry.tag} | ${entry.frame} | \`${entry.transport}\`
 \`edited-project.zip\` was written by the editor's own Export Package ZIP path and
 opened again through Open Package. The reopened key times are
 ${reopenedKeyList}, so the moved key survived the save. Undo and redo were driven
-by the documented keyboard shortcuts, not by a test-only API.
+by the documented keyboard shortcuts, not by a test-only API. The WebGL2 page
+ran the same flow and wrote \`edited-project-webgl2.zip\`; its readings are in
+the fallback section below.
 
 ## WebGL2 fallback
 

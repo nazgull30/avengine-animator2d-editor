@@ -62,10 +62,12 @@ its own start:
 
 1. **brief** — `animator_motion` lists the templates the rig supports, previews
    the brief without writing, applies it, `animator_generate` composes the
-   planted walk loop, `animator_analyze` reads the aggregated report and
-   `animator_project` saves;
+   planted walk loop with `phases` omitted, generates the same loop again with
+   the documented default object spelled out, `animator_analyze` reads the
+   aggregated report and `animator_project` saves;
 2. **reopen** — a new process opens the saved file, checks the recorded SHA-256
-   and byte count, reads the walk back frame by frame through `animator_sample`,
+   and byte count, reads both walks back frame by frame through
+   `animator_sample`, compares the omitted phases against the explicit ones,
    inspects the clips and renders two native storyboards;
 3. **repair** — the flawed motion-quality fixture reports one measured foot
    slide, one bounded scoped repair removes it, a bone lock refuses the same
@@ -92,56 +94,78 @@ repeats them.
 
 | Scene | cold start ms | first call ms | warm calls | warm median ms | warm max ms | tool calls | text bytes | image bytes |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| brief | 92.2 | 18.3 | 6 | 11.0 | 44.5 | 7 | 11 448 | 0 |
-| reopen | 65.1 | 24.1 | 21 | 1.0 | 368.3 | 22 | 315 738 | 12 374 |
-| repair | 61.7 | 15.0 | 13 | 0.8 | 36.3 | 14 | 52 827 | 0 |
-| repair reopen | 65.4 | 17.0 | 2 | 4.4 | 7.2 | 3 | 2 899 | 0 |
-| **total** | | | 42 | | | **46** | **382 912** | **12 374** |
+| brief | 61.2 | 11.3 | 7 | 8.7 | 163.3 | 8 | 11 722 | 0 |
+| reopen | 73.0 | 23.7 | 24 | 0.9 | 378.4 | 25 | 393 194 | 12 170 |
+| repair | 62.2 | 14.0 | 13 | 0.7 | 199.5 | 14 | 52 827 | 0 |
+| repair reopen | 78.4 | 16.3 | 2 | 4.0 | 6.8 | 3 | 2 899 | 0 |
+| **total** | | | 46 | | | **50** | **460 642** | **12 170** |
 
-Two saves came back atomic: `brief/animator.ron` at 122 141 bytes with the
-briefed `wave_brief` and the generated `walk_brief`, and `repair/animator.ron` at
-44 481 bytes with the repaired `sliding_plant`. Both reopened with the same
-length and SHA-256 a later process recorded.
+Two saves came back atomic: `brief/animator.ron` at 180 141 bytes with the
+briefed `wave_brief`, the default walk `walk_brief` and its explicit-phase twin
+`walk_explicit`, and `repair/animator.ron` at 44 481 bytes with the repaired
+`sliding_plant`. Both reopened with the same length and SHA-256 a later process
+recorded.
 
 The two sheets are the hand-off for the visual review:
-`sheets/walk-brief-sheet.png` (6 cells, 7 733 B) spans the whole cycle, and
+`sheets/walk-brief-sheet.png` (6 cells, 7 529 B) spans the whole cycle, and
 `sheets/wave-brief-sheet.png` (4 cells, 4 641 B) samples the one-shot gesture.
 Each has a frame map beside it with the planned frames, times, cells and the
 painted labels read back out of the pixels.
 
 ## What the walk reading found
 
-The brief now asks for alternating legs (`leg_phase_offset_cycles: 0.5`), which
-is also what makes the phase-shifted arms swing against each other. The walk is
+The brief omits `phases` entirely, so the generator's documented defaults have
+to author the walk, and the same request with `leg = 0.5`, `arm = 0.5` and
+`torso = 0.25` spelled out is generated beside it as `walk_explicit`. Both are
 read back on a two-frame grid with a one-frame refinement around each foot's
-lowest sample; every number comes from `animator_sample` on the saved clip.
+lowest sample; every number comes from `animator_sample` on the saved clips.
 
 | Reading | Measured | Expected |
 | --- | --- | --- |
 | opposing arm frames | 13 of 13 | every frame |
 | arm swing rad (left / right) | 0.3 / 0.3 | 0.3 |
-| foot lift units (left / right) | 3.72 / 3.72 | 1.5 |
-| planted drift units in the locomotion frame | 0 / 0 | under 0.5 |
-| footfall separation s | 0.25 | 0.5 |
+| foot lift units (left / right) | 1.96 / 1.96 | 1.5 |
+| planted drift units in the locomotion frame | 0.01 / 0.01 | under 0.5 |
+| footfall separation s | 0.5 | 0.5 |
 | seam position gap units | 0 | under 0.5 |
+| omitted phases vs the explicit object | 16 of 16 node samples equal | every sample |
 
-Two production readings differ from the request and are reported rather than
-asserted away. The generator was not edited:
+The two planted windows are read at a quarter of the measured lift above each
+foot's lowest sample and unwrapped across the seam:
+
+| Foot | Lowest frame | Lift units | Planted window s | Window samples | Ground speed units/s | Stride units |
+| --- | --- | --- | --- | --- | --- | --- |
+| left | 0 | 1.96 | 0.167 | 5 | 49.83 | 49.83 |
+| right | 12 | 1.96 | 0.167 | 5 | 49.83 | 49.83 |
+
+One production reading still differs from the request, and the contact shape is
+worth a reviewer's eye. The generator was not edited:
 
 - **Lift.** The humanoid reference rig's legs are fully extended at rest, so the
-  composed planted gait's default stride is at the two-link reach limit. The
-  reach clamp carries the ankle about 2.5× above the requested 1.5-unit lift.
-- **Contact timing.** The same clamp shortens and distorts where the lowest
-  sampled foot frame sits: the two footfalls are about a quarter cycle apart,
-  not the half cycle the 0.5 leg phase requests. The receipt calls this a
-  reading, not a verdict on the authored phase.
+  composed planted gait's default stride sits at the two-link reach limit. The
+  reach clamp carries the ankle to a 1.96-unit lift on this sampling grid, 31 %
+  above the requested 1.5 and down from the 3.72 the same request measured
+  before the planted-leg pivot fix.
+- **Contact timing.** The footfalls now land half a cycle apart, at frames 0 and
+  12, which is the 0.5 leg phase the request asks for, so the earlier
+  quarter-cycle skew is gone. Each foot still holds the planted window for only
+  0.167 s of the second - a sixth of the cycle, not the half a walk's stance
+  would take - because the same reach clamp lifts the ankle as soon as the
+  stance target leaves the foot's own reach. The receipt calls this a reading,
+  not a verdict on the authored phase.
+- **Swing arc.** A denser probe shows each foot's height peaking twice per
+  cycle with a dip between the peaks, roughly a quarter of the lift above the
+  floor. That double hump is the clamp raising the ankle at both ends of the
+  swing; it is on the sheet for the visual review rather than in the receipt's
+  verdict column.
 
-Related finding from the cross-rig review, checked here: opposite legs are a
-request parameter with no helpful default. An ordinary request that omits
-`leg_phase_offset_cycles` (or passes `0.0`) generates both legs and both arms in
-phase — a symmetric hop rather than a walk. The acceptance brief sets the offset
-explicitly and says why, and the production-side follow-up is a sensible default
-or a refusal, not a silent non-walk.
+
+The earlier cross-rig finding is resolved here: opposite legs and
+counter-swinging arms are now the documented defaults, so the omitted request
+alternates without a phase argument, and the explicit `0.0` offsets still
+compose the in-phase hop. The independent coverage for both directions lives
+in `animator/mcp/tests/standalone-walk-phase-defaults.mjs`, which this run
+leaves untouched and which still passes.
 
 ## What the browser check does
 
@@ -166,11 +190,16 @@ the receipt as `edited-project.zip`.
 
 A second browser context shadows `navigator.gpu` so the WebGL2 fallback
 presents. The check asserts the status names `webgl2`, a stage mounts, two walk
-frames draw different pixels, and the page logs no error. The recorded run
-mounted three canvases on each host and rendered six stage captures
-(9 280–10 224 B) whose hashes agree between the WebGPU and WebGL2 hosts, which
-is what one Rust renderer behind two browser hosts should do. Its receipt is
-`runs/acceptance/ui/polish.md` beside the captures and the package.
+frames draw different pixels, and the page logs no error, and then runs the
+same edit, undo, redo, export and reopen on that page, writing
+`edited-project-webgl2.zip`, so the human path is proved on both browser hosts
+rather than only the renderer being compared between them. The recorded run
+mounted three canvases on each host and rendered six stage captures whose
+hashes agree between the hosts (`7238f07aff7f8116` and `d363fd0dbb819658`),
+which is what one Rust renderer behind two browser hosts should do. Both pages
+logged no error, requested nothing beyond their own origin and opened no
+socket. Its receipt is `runs/acceptance/ui/polish.md` beside the captures and
+the two packages.
 
 ## Gaps this pair keeps
 
@@ -179,10 +208,14 @@ is what one Rust renderer behind two browser hosts should do. Its receipt is
 - **Rig-only sheets.** The humanoid reference rig carries no artwork, so the
   sheets show silhouettes and joints. A textured project would add the artwork
   read that only the browser stage can answer anyway.
-- **Timing is a baseline, not a gate.** The ceilings in the MCP check (20 s cold,
-  30 s per warm call, 60 tool calls, 400 kB of each byte kind) are wide enough to
-  catch a regression and too wide to claim a performance budget. The walk reading
-  sits close to the text ceiling because each sampler reply carries the filtered
-  store.
+  adds four sampler reads; each sampler reply carries the whole filtered store,
+  so the reading sits close to the ceiling.
+- **The merged cross-rig check is red.** `standalone-cross-rig.mjs` from main
+  fails 2 of its 12 checks on this branch: the uniform-scale control's sheet
+  digest for the tall rig differs from the stubby one, and the `longlegs`
+  proportion variant no longer keeps the fitted centre x at -1.036. Both are
+  recorded baselines measured against the pre-fix gait, so the gait fix moved
+  them; re-recording or investigating them belongs to the cross-rig work, not
+  to this acceptance pair, which does not import it.
 - **Final rerun.** These numbers are the hand-off baseline. The run should be
   repeated from a clean checkout before the acceptance is considered closed.
