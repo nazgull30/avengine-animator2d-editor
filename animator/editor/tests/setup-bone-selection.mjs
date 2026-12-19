@@ -257,20 +257,30 @@ try {
     held,
     "the pan tool must not select a joint on a click",
   );
-  await page.getByRole("button", { name: "Select joint", exact: true }).click();
   await page.getByRole("button", { name: "Animate", exact: true }).click();
   // Animate keeps the renderer's artwork pick: the click has to resolve to the
   // bone of the sprite under the pointer, which the stage reports as data-pick.
-  await page.mouse.click(panned[0].start.x, panned[0].start.y);
-  const artwork = JSON.parse(
-    (await page.locator(".webgpuStage").getAttribute("data-pick")) ?? "{}",
-  ).bone;
-  const animateSelected = await selectedId(page);
-  assert.equal(
-    animateSelected,
-    artwork,
-    `animate selected ${animateSelected} but the artwork pick resolved ${artwork}`,
-  );
+  // The pose changes with the clip, so a joint measured in the rest pose can
+  // land outside every slot: an empty pick names no bone and the editor keeps
+  // its current selection, which is what the joint-only pass above tolerates
+  // too. Walk the first bones that do resolve a sprite instead, and require
+  // that at least one of them agrees with the stage.
+  let animateSelected = "";
+  for (const bone of panned) {
+    await page.mouse.click(midpoint(bone).x, midpoint(bone).y);
+    const artwork = JSON.parse(
+      (await page.locator(".webgpuStage").getAttribute("data-pick")) ?? "{}",
+    ).bone;
+    if (!artwork) continue;
+    animateSelected = await selectedId(page);
+    assert.equal(
+      animateSelected,
+      artwork,
+      `animate selected ${animateSelected} but the artwork pick resolved ${artwork}`
+    );
+    break;
+  }
+  assert(animateSelected, "no animate click on the drawn skeleton named a sprite bone");
   await page.getByRole("button", { name: "Setup", exact: true }).click();
   assert.deepEqual(errors, [], "the stage raised no page error");
   await context.close();

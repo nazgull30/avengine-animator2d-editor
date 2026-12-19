@@ -18,6 +18,11 @@
 // image was rendered from and expires after a short, documented lifetime, so a
 // caller can refer to a plan it already paid for without re-rendering it and can
 // never reuse one against a newer document.
+// The same handle addresses the pixels it captured. `storyboard-detail.mjs`
+// answers a `crop`, `poses` or `onion` detail by copying cells of that stored
+// sheet, so a follow-up look at one cell, its neighbours or a ghosted overlay
+// costs one revision read and no render, and refuses a stale or expired handle
+// exactly as a frame-map replay does.
 
 import { randomBytes } from "node:crypto";
 
@@ -29,6 +34,11 @@ import {
   labelLines,
   paintLabels,
 } from "./image-labels.mjs";
+import {
+  buildDetail,
+  DetailError,
+  parseDetailRequest,
+} from "./storyboard-detail.mjs";
 
 /** The additive tool this module implements. */
 export const STORYBOARD_TOOL = "animator_storyboard";
@@ -149,6 +159,9 @@ export class StoryboardError extends Error {
 /**
  * Validate one `animator_storyboard` argument object.
  *
+ * A handle request may carry one `detail` object, which is validated here and
+ * answered from the stored capture rather than a new render.
+ *
  * @param {unknown} args Tool arguments.
  * @param {{mode: "standalone"|"bridge"}} options Live owner mode.
  * @returns {{ok: true, request: object}|{ok: false, message: string}}
@@ -168,6 +181,7 @@ export function parseStoryboardArgs(args, { mode = "standalone" } = {}) {
     "layout",
     "image_budget",
     "handle",
+    "detail",
   ];
   for (const key of Object.keys(args)) {
     if (!allowed.includes(key)) return { ok: false, message: `unknown field ${key}` };
@@ -177,10 +191,17 @@ export function parseStoryboardArgs(args, { mode = "standalone" } = {}) {
       return { ok: false, message: "handle must be a frame map handle string" };
     }
     for (const key of Object.keys(args)) {
-      if (key === "handle") continue;
-      return { ok: false, message: `handle replay accepts only handle, not ${key}` };
+      if (key === "handle" || key === "detail") continue;
+      return { ok: false, message: `handle replay accepts only handle and detail, not ${key}` };
     }
-    return { ok: true, request: { handle: args.handle } };
+    const detail = args.detail === undefined ? undefined : parseDetailRequest(args.detail);
+    if (detail !== undefined && !detail.ok) {
+      return { ok: false, message: `parse detail: ${detail.message}` };
+    }
+    return { ok: true, request: { handle: args.handle, ...(detail ? { detail: detail.detail } : {}) } };
+  }
+  if (args.detail !== undefined) {
+    return { ok: false, message: "detail needs the handle of a previous storyboard" };
   }
   if (typeof args.clip !== "string" || args.clip.length === 0 || args.clip.length > 256) {
     return { ok: false, message: "clip must be a nonempty string of at most 256 characters" };
@@ -587,13 +608,18 @@ export class StoryboardHandles {
     this.entries = new Map();
   }
 
-  /** Store one plan and return its revision-bound handle. */
-  put(revision, record) {
+  put(revision, record, capture = null) {
     this.sweep();
     const token = randomBytes(4).toString("hex");
     const handle = `sb-${revision}-${token}`;
     const expires = this.now() + this.ttlMs;
-    this.entries.set(handle, { revision, record, expires_at_ms: expires, created_ms: this.now() });
+    this.entries.set(handle, {
+      revision,
+      record,
+      capture,
+      expires_at_ms: expires,
+      created_ms: this.now(),
+    });
     while (this.entries.size > this.limit) {
       const oldest = this.entries.keys().next();
       if (oldest.done) break;
@@ -750,8 +776,8 @@ export function composeStoryboard(
     return Number.isSafeInteger(envelope?.revision) ? envelope.revision : null;
   }
 
-  /** Re-emit a stored frame map without rendering it again. */
-  async function replay(handle) {
+  /** Re-emit a stored frame map, or one detail of it, without rendering again. */
+  async function replay(handle, detail) {
     const entry = handles.get(handle);
     if (!entry) {
       return fail(
@@ -767,6 +793,35 @@ export function composeStoryboard(
         "handle_stale",
         `the frame map belongs to revision ${entry.revision}; the document is at ${revision}`,
       );
+    }
+    if (detail !== undefined) {
+      try {
+        const built = buildDetail({ capture: entry.capture, record: entry.record, detail });
+        return succeed(
+          {
+            ...built.body,
+            clip: entry.record.clip,
+            revision: entry.revision,
+            handle,
+            expires_at_ms: entry.expires_at_ms,
+            // A detail request copies the stored capture and reads one revision
+            // summary; it never renders, analyzes or lists the document again.
+            discovery: ["animator_inspect"],
+            cached: true,
+            reused_capture: true,
+          },
+          built.image,
+        );
+      } catch (error) {
+        if (error instanceof DetailError) {
+          return fail(entry.revision, error.code, error.message, error.extra);
+        }
+        return fail(
+          entry.revision,
+          "storyboard_failed",
+          error instanceof Error ? error.message : String(error),
+        );
+      }
     }
     return succeed({
       ...entry.record,
@@ -946,7 +1001,13 @@ export function composeStoryboard(
       discovery,
       frames,
     };
-    const stored = handles.put(revision ?? 0, body);
+    const capture = {
+      data: labelled.data,
+      mime: image.mimeType,
+      width: layout.width,
+      height: layout.height,
+    };
+    const stored = handles.put(revision ?? 0, body, capture);
     return succeed({ ...body, ...stored }, { data: labelled.data, mimeType: image.mimeType });
   }
 
@@ -959,7 +1020,9 @@ export function composeStoryboard(
           if (!parsed.ok) {
             return fail(undefined, "invalid_argument", `parse arguments: ${parsed.message}`);
           }
-          if (parsed.request.handle !== undefined) return replay(parsed.request.handle);
+          if (parsed.request.handle !== undefined) {
+            return replay(parsed.request.handle, parsed.request.detail);
+          }
           return await planCall(parsed.request);
         } catch (error) {
           if (error instanceof StoryboardError) {

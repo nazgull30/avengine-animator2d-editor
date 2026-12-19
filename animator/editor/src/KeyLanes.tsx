@@ -119,15 +119,17 @@ export function KeyLanes({
         const picked = multi.has(channel, time_s);
         const group = picked && multi.count > 1;
         function moveAndFocus(button: HTMLButtonElement, target: number) {
-          // A successful move replaces the source button with a new time identity.
+          // A successful move replaces the source button with a new time identity,
+          // and the revision in the lane list's key remounts every channel lane,
+          // so the search has to run on the still-live lane container afterwards.
+          // It stays scoped to the channel lanes: the collapsed joint row above
+          // them draws a pressed summary dot that would otherwise win the search.
           const lanes = button.closest(".lanes")!;
           flushSync(() => {
             if (group) multi.shift(Math.round(target - frame));
             else move(channel, time_s, target);
           });
-          lanes
-            .querySelector<HTMLButtonElement>("[aria-pressed=true]")
-            ?.focus();
+          lanes.querySelector<HTMLButtonElement>(".keyLane [aria-pressed=true]")?.focus();
         }
         return (
           <button
