@@ -56,6 +56,7 @@ host sets these; no tool argument chooses the executable or the root.
 | `preview.mjs` | Bounded document diff for `animator_apply { preview: true }` and the two-proposal sample comparison |
 | `native-preview.mjs` | Standalone-only `animator_native_preview`: strict arguments, allowed-root containment and the prebuilt Rust sidecar |
 | `storyboard.mjs` | `animator_storyboard`: pure frame-map planning, image budget and the revision-bound handle over either preview owner |
+| `storyboard-detail.mjs` | `animator_storyboard` details: a crop, neighbouring poses or an onion skin copied out of one stored sheet capture without rendering again |
 | `image-labels.mjs` | PNG reader/writer, 5x7 label font and the caption band a storyboard composes below each artwork cell |
 | `bridge.mjs` | Loopback WebSocket client transport; `createBridge()` |
 | `bridge-protocol.mjs`, `bridge-validators.mjs` | Bridge wire types, framing, auth and argument/result validation |
@@ -536,6 +537,51 @@ duration, looping and peaks, `animator_inspect` summary once when the caller
 omits `skin`, and `animator_select` once per event plan. No snapshot is read, no
 document is written and no history entry is created.
 
+### Reusing a capture for a crop, neighbouring poses or an onion skin
+
+The handle is also the address of the pixels already returned. Adding a
+`detail` object to a handle request answers from that stored capture instead of
+rendering again, with one bounded `animator_inspect` revision read and no
+preview call:
+
+```sh
+# The cell that captured 0.5 s, exactly as it appears on the sheet.
+animator_storyboard { "handle": "sb-12-1a2b3c4d", "detail": { "kind": "crop", "cell": 1 } }
+# Every captured cell between two times, if they form one rectangle.
+animator_storyboard { "handle": "sb-12-1a2b3c4d", "detail": { "kind": "crop", "start_s": 0.4, "end_s": 1.6 } }
+# The anchor pose with its earlier and later neighbours in one strip.
+animator_storyboard { "handle": "sb-12-1a2b3c4d", "detail": { "kind": "poses", "cell": 1 } }
+# The anchor pose with those neighbours ghosted over it.
+animator_storyboard { "handle": "sb-12-1a2b3c4d", "detail": { "kind": "onion", "time_s": 0.5, "neighbors": 2 } }
+```
+
+A detail request names its kind and exactly one selector: `cell` (a captured
+cell index), `cells` (up to twelve indices, which must form one rectangle of the
+sheet), `time_s` (the nearest captured cell, with `anchor_snapped_s` reporting
+the measured offset) or `start_s`/`end_s` (the captured cells inside that
+range). `poses` and `onion` take one anchor cell or time and an optional
+`neighbors` of one or two cells on each side, clamped at the sheet edges.
+`max_bytes` defaults to the transport ceiling and is the ceiling for the reply.
+
+Every copied cell keeps its artwork and its caption band pixel for pixel, so a
+crop, strip or onion skin carries the same framing and timing as the sheet the
+receipt described; each returned `frames` entry repeats the cell's `index`,
+`cell`, `frame`, `time_s` and `label`. A crop reports its `crop` rectangle; a
+strip reports `center`; an onion skin reports its `ghosts` with `side`, `alpha`
+and `tint`, where the earlier pose is tinted warm and the later one cool. The
+text envelope repeats `layout`, `image` (`bytes`, `max_bytes`, `local_only`,
+`labels_painted`), `cached: true`, `reused_capture: true` and
+`discovery: ["animator_inspect"]`.
+
+Because the capture belongs to the handle, an edited document refuses a detail
+request with `handle_stale` and an expired or evicted handle with
+`handle_expired`, exactly as a frame-map replay does. The detail never asks for
+cells the sheet did not capture: a missing cell index is `cell_out_of_range`, a
+range without a captured frame is `not_captured` and a non-rectangular run is
+`cells_not_contiguous`. The output can only be as large as the sheet it copies,
+and a reply that encodes above `max_bytes` is refused with `image_budget_exceeded`
+and the measured size.
+
 ### Measured overhead
 
 Apple Silicon macOS, Node 24, the committed Orbit project and `wave` (2 s,
@@ -551,6 +597,9 @@ bridge discovery:  inspect 396 B, analyze 973 B, 4-7 ms per warm read
 native discovery:  inspect 458 B, analyze 971 B, 1-32 ms per warm read
 snapshot:         13,695 B (bridge) / 21,893 B (native) for the same document
 handle replay:    one inspect summary read, no render, no analyze
+detail crop:      192x232 px cell 14,180 B PNG, one inspect summary read, no render
+detail strip:     576x232 px 3 cells 29,374 B PNG, no sidecar spawn
+detail onion:     192x232 px 2 ghosts 21,483 B PNG, no sidecar spawn
 labels:           caption band 40 px below 256 px artwork, scale 2, 20:1 contrast, no extra image
 ```
 
@@ -560,6 +609,11 @@ and one render whose PNG is returned once as base64, against the 13.7 KB to
 stays under 1 KB on both owners. The byte counts are stable; the wall-clock
 figures vary with host load and a first analyze on a cold page also pays the
 WebAssembly start.
+A detail request costs less than that: one inspect summary read and no render,
+because it copies cells the sheet already paid for. The readings above are one
+real sidecar sheet over the Orbit `wave` clip at 192 px cells; replaying a crop,
+a three-cell pose strip or a two-ghost onion skin from its handle spawned the
+sidecar zero times.
 
 ## Previewing and baking motion variants
 
@@ -3031,6 +3085,7 @@ node --test animator/mcp/tests/standalone-contact-windows.mjs # explicit, inferr
 node --test animator/mcp/tests/standalone-preview-rollback.mjs # documented inspect, preview, commit and rollback round trip
 node --test animator/mcp/tests/standalone-native-preview.mjs # native preview arguments, containment, failures, immutable store and stdio dispatch
 node --test animator/mcp/tests/standalone-storyboard.mjs # storyboard frames, budgets, event/issue sampling and handle expiry
+node --test animator/mcp/tests/standalone-storyboard-detail.mjs # detail crop, poses and onion from a stored sheet, staleness and bounds
 node --test animator/mcp/tests/storyboard-native-preview.mjs # real sidecar sheet: cells, camera, frame map, handles and budgets (needs the built sidecar, skips without it)
 node --test animator/mcp/tests/standalone-export-json.mjs # JSON export reopens with the same sampled poses
 node --test animator/mcp/tests/targets-select-mesh.test.mjs # mesh weight pages through select
