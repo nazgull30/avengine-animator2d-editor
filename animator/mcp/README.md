@@ -610,8 +610,14 @@ Stable error codes match the document store: `stale_revision`,
   ```
 
   Optional/defaulted fields match the runtime serde types: `name` is optional
-  with default `""` in both requests, and `bindings.torso` is an optional
-  nullable node id. Every other listed request field is required.
+  with default `""` in both requests, `bindings.torso` is an optional nullable
+  node id, and `walk_cycle` `phases` is optional. Every other listed request
+  field is required. An omitted `phases` object, or any omitted field inside it,
+  keeps the ordinary paired-walk default `leg_phase_offset_cycles: 0.5`,
+  `arm_phase_offset_cycles: 0.5`, `torso_phase_offset_cycles: 0.25`, so a plain
+  walk alternates its legs, counter-swings its arms and bobs a quarter cycle
+  after the left contact without a special prompt. Explicit values, including
+  `0`, are used verbatim; pass all three zeros for a deliberate in-phase hop.
 
 ### Gait authoring on a walk cycle
 
@@ -631,17 +637,23 @@ Controls, all measured in rig units:
 
 | field | meaning |
 | --- | --- |
-| `stride_units` | forward travel per cycle; the planted stance foot slides back by `stride_units * support_fraction` |
+| `stride_units` | forward travel per cycle; the planted stance foot slides back by `stride_units * support_fraction`. Defaults to one bound leg length, half the combined two-leg span |
 | `speed_units_per_s` | derived stride `speed * duration_s`, taking precedence over `stride_units` |
 | `support_fraction` | fraction of the cycle each foot stays planted, `0.5..=0.95`, default `0.6` |
-| `lift_units` | swing apex above the ankle rest height, default one eighth of the bound leg length |
-| `weight_shift_units` | lateral hip sway towards the planted foot |
-| `arm_counter_swing` | `true` swings each arm against its same-side leg, `false` with it |
+| `lift_units` | swing apex above the ankle rest height, rig units, default one eighth of the combined two-leg span (a quarter of one bound leg) |
+| `weight_shift_units` | lateral hip sway towards the planted foot, rig units, default `0` |
+| `arm_counter_swing` | `true` swings each arm against its same-side leg, `false` with it, default `true` once the gait is composed |
 
-The locomotion frame advances at `speed_units_per_s`, so a planted foot keeps
-`world_x + speed * time` constant while its root-space x slides backwards. The
-clip seam sits half a stance after the left heel strike, so `t = 0` and
-`t = duration_s` agree in both position and velocity.
+Each leg is solved from its own thigh joint, which may sit away from the shared
+hip node's origin. The nominal target is only an apex while the two-link leg can
+reach it: on a rest pose with the legs fully extended, a full-leg-length stride
+puts the stance target at the reach limit, so the analytic clamp carries the
+ankle above the requested lift and shortens the visible contact. Pass a smaller
+`stride_units`, a shorter `lift_units` or a knee-bent rest pose when the exact
+requested apex matters. The locomotion frame advances at `speed_units_per_s`, so
+a planted foot keeps `world_x + speed * time` constant while its root-space x
+slides backwards. The clip seam sits half a stance after the left heel strike,
+so `t = 0` and `t = duration_s` agree in both position and velocity.
 
 `tests/standalone-walk-sheets.mjs` renders one labelled sheet per proportion
 through the native preview sidecar and asserts the framing, the shared camera
@@ -3845,14 +3857,19 @@ scales bone lengths, rest translations, sprite pivots and sizes, and authored
 contact points together, and the walk request alternates its legs, so a joint
 seam or a support foot off the ground in a sheet is a motion defect rather than
 a fixture artefact. Uniform scaling is also the control that proves the confound:
-the 0.7x, 1x and 1.4x sheets are byte-identical because the sidecar fits one
+the 0.7x, 1x and 1.4x sheets are one picture, because the sidecar fits one
 camera per project and rescales the only difference away, while the documents,
-keys and sampled contacts differ in units. The same file therefore builds
-proportion rigs that trade leg length for torso length at one figure height,
-derive every sprite from its own bone, and hold one rest ankle height, one
-constant arm length and one absolute step, so their fitted zoom and centre
-coincide (asserted to 0.2 percent and a quarter of a unit, then measured from
-pixels) and their sheets must differ. A nonuniform transfer onto the long-legs
+keys and sampled contacts differ in units. One antialiased ink-threshold pixel in
+one cell can fall on either side at 1.4x, so the check compares the painted
+bounds exactly and allows at most two differing pixels. The same file therefore
+builds proportion rigs that trade leg length for torso length at one figure
+height, derive every sprite from its own bone, and hold one rest ankle height,
+one constant arm length and one absolute step. Their planted legs are solved
+from each leg's own thigh joint, so the ankle lands on its target and the
+horizontal extreme is the scaled thigh bar and foot box: the fitted zoom and
+vertical centre coincide (asserted to 0.2 percent and a quarter of a unit), the
+sidecar centres the ink it paints, and their sheets must differ. A nonuniform
+transfer onto the long-legs
 rig goes through an explicit `node_map`, keeps every mapped rotation and takes
 the target rest plus the unscaled source delta as its documented translation
 rule. Representative native sheets are written under `runs/cross-rig-native/`
@@ -4186,6 +4203,7 @@ node --test animator/mcp/tests/standalone-rig-summary.mjs # bounded rig summary 
 node --test animator/mcp/tests/standalone-contact-windows.mjs # explicit, inferred and unsupported contact windows over real WASM
 node --test animator/mcp/tests/standalone-motion-report.mjs # aggregated report checks, absent evidence, refusals and measured bytes over real WASM
 node --test animator/mcp/tests/standalone-walk-cycle-gait.mjs # walk-cycle gait: authored roles, planted feet, proportions, style, locks, undo and unsupported rigs
+node --test animator/mcp/tests/standalone-walk-phase-defaults.mjs # walk-cycle phases: alternating default, explicit overrides, drift, seam and undo over stdio
 node --test animator/mcp/tests/standalone-walk-sheets.mjs # native walk sheets: full-figure framing, shared camera, contact phases and straight-arm overlap (needs the built sidecar, skips without it)
 node --test animator/mcp/tests/standalone-motion-intents.mjs # composed smooth, reduce, retime, pin, mirror, anticipation and follow-through over real WASM
 node --test animator/mcp/tests/standalone-preview-rollback.mjs # documented inspect, preview, commit and rollback round trip
