@@ -603,6 +603,78 @@ Stable error codes match the document store: `stale_revision`,
   with default `""` in both requests, and `bindings.torso` is an optional
   nullable node id. Every other listed request field is required.
 
+### Gait authoring on a walk cycle
+
+`walk_cycle` has two paths. Without a composition control it keys limb
+rotations and one torso bob and never plants a foot. With any of
+`stride_units`, `speed_units_per_s`, `support_fraction`, `lift_units`,
+`weight_shift_units` or `arm_counter_swing` present it composes a planted gait
+as a single editable clip: each bound leg must resolve to the two-link chain
+the document already holds (thigh, shin, ankle), the generator solves that chain
+analytically, bakes the solution into ordinary rotation keys and adds the hip
+weight transfer, arm counter-swing and optional torso bob in the same clip. No
+IK target node, document constraint or caller-authored assist key is needed, and
+none is created; the reply's `feedback` stays empty because there is no IK chain
+for the sampler to override.
+
+Controls, all measured in rig units:
+
+| field | meaning |
+| --- | --- |
+| `stride_units` | forward travel per cycle; the planted stance foot slides back by `stride_units * support_fraction` |
+| `speed_units_per_s` | derived stride `speed * duration_s`, taking precedence over `stride_units` |
+| `support_fraction` | fraction of the cycle each foot stays planted, `0.5..=0.95`, default `0.6` |
+| `lift_units` | swing apex above the ankle rest height, default one eighth of the bound leg length |
+| `weight_shift_units` | lateral hip sway towards the planted foot |
+| `arm_counter_swing` | `true` swings each arm against its same-side leg, `false` with it |
+
+The locomotion frame advances at `speed_units_per_s`, so a planted foot keeps
+`world_x + speed * time` constant while its root-space x slides backwards. The
+clip seam sits half a stance after the left heel strike, so `t = 0` and
+`t = duration_s` agree in both position and velocity.
+
+`tests/standalone-walk-sheets.mjs` renders one labelled sheet per proportion
+through the native preview sidecar and asserts the framing, the shared camera
+and contact-derived phases: every cell keeps both feet visible with a positive
+margin, the planted foot keeps one pixel row across the cycle, and a second
+layout reproduces the same cells pixel for pixel. It samples 200 times per
+cycle, so `t = 0.8 s` is reported as double support instead of the old
+mid-swing label, and it states that the straight hip-mounted arms hang below
+the torso at `t = 0.5 s` because each elbow keeps its rest angle while the
+wrists sit among the legs. It saves the sheets and a text report under
+`runs/walk-gait-native/`.
+
+`tests/standalone-walk-cycle-gait.mjs` drives the real request on three
+proportion variants of one biped, with the same relative style on each:
+`leg_swing_rad` 0.4, `arm_swing_rad` 0.3, `stride_units` one third of leg
+length, `support_fraction` 0.6, `lift_units` 0.21 of leg length and
+`weight_shift_units` 0.05 of leg length. The numbers below are from that run:
+
+| proportion | leg length | stride | stance drift | seam position | seam velocity step | peak speed | lift | hip sway |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| standard | 2.40 | 0.800 | 6.6e-6 | 0 | 2.0e-4 | 0.800 | 0.504 | 0.240 |
+| tall | 3.60 | 1.200 | 9.1e-6 | 0 | 3.0e-4 | 1.200 | 0.756 | 0.360 |
+| stubby | 1.70 | 0.567 | 7.7e-6 | 0 | 1.4e-4 | 0.567 | 0.357 | 0.170 |
+
+Stance drift is measured in the locomotion frame over the contact that spans
+the seam, and the seam velocity step is the finite-difference difference across
+`t = 0` against the cycle's interior motion. Each generated clip is exactly one
+revision and one undo step, and undo removes it whole. Doubling `stride_units`
+doubles measured foot travel, doubling `lift_units` raises the apex about twice,
+a larger `support_fraction` extends the plant, and `weight_shift_units: 0`
+removes hip sway.
+
+Authored annotation roles are read with `animator_select`
+(`kinds: ["annotation"], role: "left_leg"`) and passed as explicit bindings; the
+generator still refuses an unknown, duplicate or unbound node with
+`procedural_error` `unknown_binding_node`, `duplicate_binding` or
+`torso_bob_without_binding`. A bound node that is locked in the document refuses
+the composed generation with `procedural_error` `locked_node` before anything is
+authored, and a leg that is not a two-link chain refuses it with
+`unsupported_limb_chain`, so an unsupported rig is reported instead of guessed.
+A rig with no authored role answers an empty annotation page. Mapping a role
+label to a binding automatically is still caller work.
+
 ## Filesystem projects
 
 `animator_project` is the only tool that reads or writes a file, it is
@@ -3867,6 +3939,8 @@ node --test animator/mcp/tests/standalone-symmetry.mjs # pairing commands and bo
 node --test animator/mcp/tests/standalone-rig-summary.mjs # bounded rig summary roles, pairs, contact chains and unknown nodes over real WASM
 node --test animator/mcp/tests/standalone-contact-windows.mjs # explicit, inferred and unsupported contact windows over real WASM
 node --test animator/mcp/tests/standalone-motion-report.mjs # aggregated report checks, absent evidence, refusals and measured bytes over real WASM
+node --test animator/mcp/tests/standalone-walk-cycle-gait.mjs # walk-cycle gait: authored roles, planted feet, proportions, style, locks, undo and unsupported rigs
+node --test animator/mcp/tests/standalone-walk-sheets.mjs # native walk sheets: full-figure framing, shared camera, contact phases and straight-arm overlap (needs the built sidecar, skips without it)
 node --test animator/mcp/tests/standalone-motion-intents.mjs # composed smooth, reduce, retime, pin, mirror, anticipation and follow-through over real WASM
 node --test animator/mcp/tests/standalone-preview-rollback.mjs # documented inspect, preview, commit and rollback round trip
 node --test animator/mcp/tests/standalone-native-preview.mjs # native preview arguments, containment, failures, immutable store and stdio dispatch

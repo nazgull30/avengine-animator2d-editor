@@ -20,6 +20,15 @@ function generate(target: TransferTarget, walk: boolean, data: FormData) {
   const text = (key: string) => String(data.get(key) ?? "");
   const number = (key: string) => Number(text(key));
   const radians = (key: string) => (number(key) * Math.PI) / 180;
+  // Blank keeps the generator's own default; anything else must be a number.
+  const optionalNumber = (key: string): number | undefined => {
+    const raw = text(key).trim();
+    if (!raw) return undefined;
+    const value = Number(raw);
+    if (!Number.isFinite(value))
+      throw Error(`Enter a finite number for ${key}.`);
+    return value;
+  };
   const name = text("name").trim();
   if (!name) throw Error("Enter a clip name.");
   const base = walk ? "walk" : "breathing";
@@ -52,6 +61,40 @@ function generate(target: TransferTarget, walk: boolean, data: FormData) {
   const ids = Object.values(bindings).filter(Boolean);
   if (new Set(ids).size < ids.length)
     throw Error("Choose a different joint for each role.");
+  // Gait controls reuse the generator's existing planted-gait request fields.
+  // Without them the walk keeps its independent swing, so the defaults below
+  // change nothing unless the caller picks the composed gait.
+  const planted = text("gait") === "Planted";
+  const stride = optionalNumber("stride");
+  const speed = optionalNumber("speed");
+  const support = optionalNumber("support");
+  const lift = optionalNumber("lift");
+  const shift = optionalNumber("shift");
+  const gait = {
+    stride_units: stride,
+    speed_units_per_s: speed,
+    support_fraction: support === undefined ? undefined : support / 100,
+    lift_units: lift,
+    weight_shift_units: shift,
+    arm_counter_swing: data.has("counter")
+      ? data.get("counter") === "on"
+      : undefined,
+  };
+  if (planted) {
+    if (stride !== undefined && speed !== undefined)
+      throw Error("Enter either a stride or a speed, not both.");
+    if (speed !== undefined && speed <= 0)
+      throw Error("Speed must be greater than zero.");
+    if (support === undefined || support < 50 || support > 95)
+      throw Error("Support must stay between 50% and 95% of the cycle.");
+    for (const [value, label] of [
+      [stride, "Stride"],
+      [lift, "Lift"],
+      [shift, "Weight shift"],
+    ] as const)
+      if (value !== undefined && value < 0)
+        throw Error(`${label} cannot be negative.`);
+  }
   return session.generateWalkCycle({
     ...common,
     bindings,
@@ -63,6 +106,7 @@ function generate(target: TransferTarget, walk: boolean, data: FormData) {
       arm_phase_offset_cycles: number("armPhase") / 100,
       torso_phase_offset_cycles: number("bobPhase") / 100,
     },
+    ...(planted ? gait : {}),
   }).clip;
 }
 
@@ -79,6 +123,7 @@ export function GenerateDialog({
   const { document: doc } = target.snapshot;
   const [walk, setWalk] = useState(false);
   const [bob, setBob] = useState(false);
+  const [planted, setPlanted] = useState(false);
   const [scratch, setScratch] = useState<AnimatorSession>();
   const [clip, setClip] = useState<Clip>();
   const [time, seek] = useState(0);
@@ -196,6 +241,19 @@ export function GenerateDialog({
       </label>
     );
   }
+  function option(key: string, label: string, placeholder: string) {
+    return (
+      <label>
+        {label}
+        <input
+          name={key}
+          type="number"
+          step="any"
+          placeholder={placeholder}
+        />
+      </label>
+    );
+  }
   const lift = Number((3 / doc.units.pixels_per_unit).toPrecision(4));
   return (
     <dialog
@@ -217,6 +275,7 @@ export function GenerateDialog({
                   onChange={(e) => {
                     setWalk(e.target.value === "Walk cycle");
                     setBob(false);
+                    setPlanted(false);
                   }}
                 >
                   <option>Breathing</option>
@@ -252,6 +311,53 @@ export function GenerateDialog({
                   {numeric("arms", "Arm swing (°)", 18)}
                   {numeric("legPhase", "Leg phase (%)", 50)}
                   {numeric("armPhase", "Arm offset from legs (%)", 50)}
+                  <label>
+                    Gait
+                    <select
+                      aria-label="Gait"
+                      name="gait"
+                      value={planted ? "Planted" : "Swing only"}
+                      onChange={(e) =>
+                        setPlanted(e.target.value === "Planted")
+                      }
+                    >
+                      <option>Swing only</option>
+                      <option>Planted</option>
+                    </select>
+                  </label>
+                  {planted && (
+                    <>
+                      {numeric("support", "Support (%)", 60)}
+                      {option(
+                        "stride",
+                        "Stride (rig units)",
+                        "Auto: half the leg span",
+                      )}
+                      {option(
+                        "speed",
+                        "Speed (rig units/s)",
+                        "Auto from stride",
+                      )}
+                      {option(
+                        "lift",
+                        "Swing lift (rig units)",
+                        "Auto: quarter span",
+                      )}
+                      {option(
+                        "shift",
+                        "Weight shift (rig units)",
+                        "0",
+                      )}
+                      <label className="check">
+                        <input
+                          name="counter"
+                          type="checkbox"
+                          defaultChecked
+                        />
+                        Counter-swing arms
+                      </label>
+                    </>
+                  )}
                 </>
               )}
               {joint("torso", walk ? "Torso (optional)" : "Torso", walk)}
@@ -263,7 +369,7 @@ export function GenerateDialog({
             </div>
             <p>
               {walk
-                ? "Bind four different limbs. Add a torso for lift. Phase is a percentage of one cycle."
+                ? "Bind four different limbs. Add a torso for lift. Phase is a percentage of one cycle. A planted gait holds each stance foot, arcs the swing foot and sways the hip toward it; blanks keep the generator defaults."
                 : "Choose a torso joint to lift and tilt around its local pose."}
             </p>
           </fieldset>
