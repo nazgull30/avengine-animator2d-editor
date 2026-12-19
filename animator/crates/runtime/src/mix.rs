@@ -48,10 +48,10 @@ use serde::{Deserialize, Serialize};
 
 use super::mesh::{MeshDeformOverride, canonical_mesh_geometry};
 use super::{
-    ChannelTouch, DiscreteTracks, InfluenceContext, Sample, SampleError, SlotSample,
-    apply_constraints, apply_transform_tracks_masked, forward_kinematics, last_key_at_or_before,
-    mask_allows_slot, resolve_slots, sample_mask_track, sample_scalar_channel,
-    sample_slot_color_channel, source_time, spring_drive_enabled,
+    ChannelTouch, DiscreteTracks, InfluenceContext, ResolvedMask, Sample, SampleError,
+    SlotSample, apply_constraints, apply_transform_tracks_masked, forward_kinematics,
+    last_key_at_or_before, mask_allows_slot, resolve_slots, sample_mask_track,
+    sample_scalar_channel, sample_slot_color_channel, source_time, spring_drive_enabled,
 };
 use super::mesh::clip_mesh_deform_offsets_at_source_time;
 
@@ -686,6 +686,22 @@ fn mixed_discrete_tracks(
                     let resolved = sample_mask_track(mask, &track.keys, layer.time_s);
                     tracks.masks.insert(mask.id.clone(), resolved);
                 }
+            }
+        }
+    }
+    // No active layer drives a clip, so a mask that only clip tracks activate
+    // stays out of the mixed pose. A mask without clip tracks is static and
+    // still applies, exactly as it does for an active layer that does not key it.
+    if !layers.iter().any(|layer| layer.request.is_active()) {
+        for mask in &document.slot_range_masks {
+            if !mask.clip_tracks.is_empty() {
+                tracks.masks.insert(
+                    mask.id.clone(),
+                    ResolvedMask {
+                        active: false,
+                        polygon: mask.polygon.clone(),
+                    },
+                );
             }
         }
     }

@@ -195,3 +195,39 @@ fn static_masks_sample_exactly_as_before() {
     let sampled = sample_at(&doc, "other", 0.0);
     assert_eq!(sampled.slot_clips, baseline.slot_clips);
 }
+
+#[test]
+fn rest_pose_does_not_run_a_clip_driven_mask() {
+    let doc = animated_document(vec![key(0.0, true, Vec::new())]);
+    let rest = sample(
+        &doc,
+        &SampleRequest {
+            clip: None,
+            pose: None,
+            skin: "default".into(),
+            time_s: 0.0,
+        },
+    )
+    .expect("rest pose samples");
+    assert!(rest.slot_clips.is_empty(), "no clip drives the aperture");
+    assert!(
+        rest.drawables
+            .iter()
+            .all(|drawable| drawable.clip_mask.is_none()),
+        "the bind pose draws unclipped"
+    );
+
+    // The static mask in the fixture has no clip tracks, so it still applies
+    // to the same rest pose.
+    let legacy = sample(
+        &fixture_v4(),
+        &SampleRequest {
+            clip: None,
+            pose: None,
+            skin: "default".into(),
+            time_s: 0.0,
+        },
+    )
+    .expect("v4 fixture samples");
+    assert_eq!(legacy.slot_clips.len(), 1);
+}
