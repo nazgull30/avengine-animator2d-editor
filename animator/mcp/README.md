@@ -783,6 +783,22 @@ or port is involved. See
 [`tests/standalone-project.mjs`](tests/standalone-project.mjs) for the disk
 reopen, overwrite, external-edit, failed-write and browser-free checks.
 
+The same folder is the handoff between a person and an agent, and
+[`tests/standalone-human-handoff.mjs`](tests/standalone-human-handoff.mjs)
+checks both directions on one project file. An agent rigs from confirmed
+landmarks and saves; the person's own save corrects a joint and locks it; a
+fresh session reopens the file, reanalyses the corrected landmarks and saves
+again. That run pins the folder's preservation contract: the locked joint
+keeps its pivot, rotation, scale and length byte for byte, a moved landmark
+moves exactly one joint, a preview writes nothing, and one undo restores the
+reopened document. A save made after the person's edit is `external_edit` and
+leaves their bytes on disk, and reopening that edit and saving it is
+byte-identical to the reopened export. Both revision refusals are covered
+there: `animator_rig` reports `expected` as the requested revision and
+`actual` as the current one, while a `revision_conflict` from this tool
+reports `expected` as the current revision and `actual` as the requested one,
+so a client reconciling the two reads each field per tool.
+
 ## Storyboarding a clip
 
 `animator_storyboard` plans one clip's contact sheet and returns it with the
