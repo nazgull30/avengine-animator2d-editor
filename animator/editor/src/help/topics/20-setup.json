@@ -170,7 +170,7 @@
         "title": "Locks, undo and selection",
         "paragraphs": [
           "Locks are stored in the document with the mesh, so they survive saving, reopening and undo like any other authored value. **Locked** cells are drawn as locked markers in the influence overlay.",
-          "Each conversion, automatic weighting, numeric edit, lock toggle and paint stroke is one document command. **Undo** and **Redo** in the toolbar step through them in order; converting an image and then weighting it is two steps.",
+          "Each conversion, automatic weighting, numeric edit, lock toggle and paint stroke is one document command. **Undo** and **Redo** in the toolbar step through them in order; converting an image together with its weighting is one revision and one step, and a weighting that cannot be built leaves the image part untouched.",
           "Painting pauses playback, needs **Bone influence** on, and is refused while the layer is locked."
         ]
       },

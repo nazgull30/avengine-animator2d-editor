@@ -50,6 +50,16 @@ export type MeshWeightsProps = {
   selectVertex: (vertex?: number) => void;
   /** Applies one command and returns the snapshot it produced. */
   apply: (command: Command) => Snapshot;
+  /**
+   * Stages a conversion and its weighting, then commits both as one revision.
+   *
+   * `plan` reads the document the conversion produces; commands it returns
+   * join the same atomic batch, and an error leaves the project untouched.
+   */
+  applyStaged: (
+    command: Command,
+    plan: (document: AnimDocument) => Command[] | { error: string },
+  ) => Snapshot;
   images: ImageAssets;
   painting: boolean;
   paint: (painting: boolean) => void;
@@ -146,7 +156,13 @@ export function MeshWeights(props: MeshWeightsProps) {
     }
   }
 
-  /** Replace the image part with a contour mesh, then bind or weight it. */
+  /**
+   * Replace the image part with a contour mesh and bind or weight it.
+   *
+   * The conversion and its weighting are one atomic revision: the plan reads the
+   * document the conversion produces, so a weighting that cannot be built
+   * leaves the image part untouched. One undo restores the image.
+   */
   async function convert(rigid: boolean) {
     if (!part) return;
     const source = imagePart(doc, skin, part.key);
@@ -163,55 +179,53 @@ export function MeshWeights(props: MeshWeightsProps) {
           `Bind ${source.asset} in the image assets panel first; the contour is traced from its alpha.`,
         );
       const alpha = await readAlphaMask(blob, source.region, () => {}, MAX_CONVERT_COVERAGE);
-      const snapshot = apply({
-        type: "convert_image_attachment_to_mesh",
-        slot: source.slot,
-        attachment: source.attachment,
-        alpha: {
-          width: alpha.width,
-          height: alpha.height,
-          coverage: Array.from(alpha.coverage),
-          ...(gridStep > 0 ? { grid_step: gridStep } : {}),
+      let summary = "";
+      props.applyStaged(
+        {
+          type: "convert_image_attachment_to_mesh",
+          slot: source.slot,
+          attachment: source.attachment,
+          alpha: {
+            width: alpha.width,
+            height: alpha.height,
+            coverage: Array.from(alpha.coverage),
+            ...(gridStep > 0 ? { grid_step: gridStep } : {}),
+          },
         },
-      });
+        (converted) => {
+          const target = weightTarget(converted, skin, part.key);
+          if (!target) return { error: "The converted contour mesh could not be read." };
+          const vertices = target.kind.vertices.length;
+          if (rigid) {
+            const bound = rigidBind(target, part.bone);
+            if ("error" in bound) return bound;
+            summary =
+              `Rigid contour mesh: ${vertices} vertices at full weight on ${part.bone}.` +
+              " One undo restores the image.";
+            return [bound.command];
+          }
+          const weighted = chainTo(converted.skeleton.nodes, part.bone, bone);
+          if (!weighted || weighted.length < 2) {
+            summary =
+              `Converted. Select a joint below ${part.bone} and press Auto weights to weight the contour.`;
+            return [];
+          }
+          const auto = automaticWeights(target, weighted);
+          if ("error" in auto) return auto;
+          summary =
+            `Deformable contour mesh: ${vertices} vertices weighted across ${weighted.join(" → ")}.` +
+            " One undo restores the image.";
+          return [auto.command];
+        },
+      );
       props.focusMesh(source.attachment);
-      const converted = weightTarget(snapshot.document, skin, part.key);
-      if (!converted) {
-        setMessage("The image was replaced, but no mesh resolved for this part.");
-        return;
-      }
-      const vertices = converted.kind.vertices.length;
       props.selectVertex(0);
-      if (rigid) {
-        const bound = rigidBind(converted, part.bone);
-        if ("error" in bound) {
-          setMessage(`Converted. ${bound.error}`);
-          return;
-        }
-        apply(bound.command);
-        setMessage(
-          `Rigid contour mesh: ${vertices} vertices at full weight on ${part.bone}. Undo twice to restore the image.`,
-        );
-      } else {
-        if (!chain || chain.length < 2) {
-          setMessage(
-            `Converted. Select a joint below ${part.bone} and press Auto weights to weight the contour.`,
-          );
-          return;
-        }
-        const auto = automaticWeights(converted, chain);
-        if ("error" in auto) {
-          setMessage(`Converted. ${auto.error}`);
-          return;
-        }
-        apply(auto.command);
-        setMessage(
-          `Deformable contour mesh: ${vertices} vertices weighted across ${chain.join(" → ")}. Undo twice to restore the image.`,
-        );
-      }
+      setMessage(summary);
       props.paint(true);
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : String(error));
+      setMessage(
+        `${error instanceof Error ? error.message : String(error)} Nothing was changed.`,
+      );
     } finally {
       setBusy(false);
     }
@@ -301,6 +315,10 @@ export function MeshWeights(props: MeshWeightsProps) {
             >
               Auto weights
             </button>
+          </div>
+          {/* Binding and normalization are whole-mesh passes, so they sit in
+              their own row instead of reading as another weight brush mode. */}
+          <div className="weightActions weightBinding">
             <button
               title="Give every vertex full weight on the slot bone"
               onClick={() =>
@@ -422,7 +440,10 @@ export function MeshWeights(props: MeshWeightsProps) {
           ) : (
             <p>Select a stage vertex to inspect its influences.</p>
           )}
+          {/* The brush button is the panel footer, so it keeps a gap from the
+              influence list instead of sitting against the last row. */}
           <button
+            className="weightPaint"
             aria-pressed={props.painting}
             onClick={() => props.paint(!props.painting)}
           >
@@ -467,15 +488,18 @@ export function MeshWeightPick(props: {
     >
       <g style={{ transform: "translate(50%, 50%)" }}>
         {mesh.positions.map((point, index) => (
+          // The hotspot is a ring, never a filled dot: the influence colour
+          // underneath stays readable, and the selected vertex is marked by a
+          // wider ring around the same centre.
           <circle
             key={index}
             data-weight-vertex={index}
             cx={view.x + point.x * view.scale}
             cy={view.y - point.y * view.scale}
-            r={index === vertex ? 8 : 6}
-            fill={index === vertex ? "#ff9842" : "#ffffffcc"}
-            stroke="#10141b"
-            strokeWidth={2}
+            r={index === vertex ? 9 : 6.5}
+            fill="transparent"
+            stroke={index === vertex ? "#ffd166" : "#ffffff"}
+            strokeWidth={index === vertex ? 3 : 1.5}
             onPointerDown={(event) => {
               event.preventDefault();
               event.stopPropagation();

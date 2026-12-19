@@ -532,6 +532,14 @@ h2 small {
 }
 .meshWeights input[type=number]:focus { border-color: var(--mint); }
 .weightActions { display: flex; flex-wrap: wrap; gap: 6px; }
+/* Binding and normalization pass over the whole mesh, so a separator keeps them
+   from reading as another weight-brush mode. */
+.weightActions.weightBinding {
+  border-top: 1px solid var(--line);
+  padding-top: 6px;
+}
+/* The brush is the panel footer; the gap keeps it off the influence rows. */
+.meshWeights .weightPaint { margin-top: 8px; justify-self: start; }
 .vertexPick { display: flex; align-items: center; gap: 6px; }
 .vertexPick button { padding: 2px 7px; }
 .influenceList {

@@ -170,14 +170,24 @@ try {
   await panel.getByRole("button", { name: "Paint weights", exact: true }).click();
   await page.waitForFunction(() => document.querySelectorAll("[data-weight-vertex]").length > 0);
 
-  // The conversion and the rigid weighting are two commands, so two undos
-  // restore the image part.
-  await button("Undo").click();
-  await settle();
-  assert.match(await text(panel), /mesh/);
+  // The conversion and the rigid weighting are one atomic revision, so a single
+  // undo restores the image part and a single redo brings the weighted mesh
+  // back.
   await button("Undo").click();
   await panel.getByRole("button", { name: "Make deformable mesh", exact: true }).waitFor();
-  assert.match(await text(panel), /image part/, "undo restores the image part");
+  assert.match(await text(panel), /image part/, "one undo restores the image part");
+  await button("Redo").click();
+  await page.waitForFunction(
+    () =>
+      /Rigid contour mesh/.test(
+        document.querySelector('section[aria-label="Mesh weights"]')?.textContent ?? "",
+      ),
+    undefined,
+    { timeout: 30_000 },
+  );
+  assert.equal(await share("hip"), 1, "one redo restores the rigid weights");
+  await button("Undo").click();
+  await panel.getByRole("button", { name: "Make deformable mesh", exact: true }).waitFor();
 
   // The deformable path converts and weights the hip-to-knee chain in one click.
   await panel.getByRole("button", { name: "Make deformable mesh", exact: true }).click();
@@ -194,6 +204,27 @@ try {
   await page.screenshot({ path: join(dir, "04-deformable.png") });
   await panel.getByRole("button", { name: "Paint weights", exact: true }).click();
   await page.waitForFunction(() => document.querySelectorAll("[data-weight-vertex]").length > 0);
+  // The deformable conversion is one revision as well: one undo restores the
+  // image part and one redo restores the weighted contour mesh.
+  await button("Undo").click();
+  await panel.getByRole("button", { name: "Make deformable mesh", exact: true }).waitFor();
+  assert.match(
+    await text(panel),
+    /image part/,
+    "one undo restores the image part after weighting",
+  );
+  await button("Redo").click();
+  await page.waitForFunction(
+    () =>
+      document.querySelectorAll('section[aria-label="Mesh weights"] .influenceBone').length === 2,
+    undefined,
+    { timeout: 30_000 },
+  );
+  assert.deepEqual(
+    await panel.locator(".influenceBone").allInnerTexts(),
+    ["hip", "knee"],
+    "one redo restores the deformable weights",
+  );
 
   // Inspect vertex 0: both chain bones share it and the total is one.
   await panel.getByLabel("Mesh weight vertex", { exact: true }).fill("0");

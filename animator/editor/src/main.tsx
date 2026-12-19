@@ -157,10 +157,22 @@ import type {
   SetMeshVertexWeights,
   TransformChannel,
 } from "./session/commands";
+import type { AnimDocument } from "./session/types";
 import orbit from "../demo/orbit.json?raw";
 import "./style.css";
 import { VideoExport } from "./video/VideoExport";
 import { appVersion } from "./version";
+
+/** Comparable text of the framing an automatic fit installed on the camera. */
+function cameraKey(camera: Camera) {
+  return JSON.stringify([
+    camera.x,
+    camera.y,
+    camera.zoom,
+    camera.center?.x ?? null,
+    camera.center?.y ?? null,
+  ]);
+}
 
 function Tool({
   icon: Icon,
@@ -409,6 +421,10 @@ function AnimatorEditor({
   // The Rust pane measures itself, so a fit frames the box the canvas fills.
   const stagePane = useRef<HTMLDivElement>(null);
   const [paneSize, setPaneSize] = useState({ width: 0, height: 0 });
+  // Camera and pane the automatic fit produced; a pane that settles later refits
+  // only while that framing is untouched.
+  const fittedPane = useRef<{ width: number; height: number } | null>(null);
+  const fittedCamera = useRef<string | null>(null);
   useEffect(() => {
     const element = stagePane.current;
     if (!element) return;
@@ -955,6 +971,33 @@ function AnimatorEditor({
       throw failure;
     }
   }
+  /**
+   * Stage a conversion and its weighting, then commit both as one revision.
+   *
+   * The plan reads the document the conversion produces on a throwaway copy, so
+   * a weighting that cannot be built refuses before anything is written and the
+   * batch below is the only mutation: one undo restores the image part and one
+   * redo brings the weighted mesh back.
+   */
+  function applyStagedWeight(
+    first: Command,
+    plan: (document: AnimDocument) => Command[] | { error: string },
+  ) {
+    play(false);
+    try {
+      const base = session.snapshot().revision;
+      const staged = session.stagePlan(base, first, plan);
+      if (!staged.ok) throw Error(staged.error.message);
+      session.batch(base, staged.commands as Command[]);
+      const next = session.snapshot();
+      refresh(next);
+      report("");
+      return next;
+    } catch (failure) {
+      refresh(session.snapshot());
+      throw failure;
+    }
+  }
   // Mesh and weight overlay data for the Rust stage: one sampled mesh, its
   // document weights and the preview accents the current pose drives.
   const stageMesh = React.useMemo(() => {
@@ -1278,7 +1321,13 @@ function AnimatorEditor({
     }
     // A frame with no extent to frame, or one the stage cannot read, keeps the
     // current view; the camera stays automatic so the next frame fits again.
-    setCamera(next ?? { ...camera, fit: undefined });
+    // The automatic camera remembers the view and the pane this fit measured, so
+    // a pane that settles later asks for one more fit instead of keeping stale
+    // geometry, while a manual zoom or pan ends the automatic framing for good.
+    fittedPane.current = { width: paneSize.width, height: paneSize.height };
+    const fitted = next ?? { ...camera, fit: undefined };
+    fittedCamera.current = cameraKey(fitted);
+    setCamera(fitted);
   }, [
     camera,
     sample,
@@ -1293,6 +1342,22 @@ function AnimatorEditor({
     skin,
     setCamera,
   ]);
+  // A fit is measured against the pane it ran in, and panes change when an
+  // inspector opens or a splitter moves. An automatic camera that loses room
+  // refits, because the framing it chose no longer fits the pane; gaining room
+  // keeps that framing, and a camera a zoom or pan has moved is never replaced.
+  useEffect(() => {
+    if (camera.fit || !camera.follow) return;
+    if (!paneSize.width || !paneSize.height) return;
+    const fitted = fittedPane.current;
+    if (!fitted) return;
+    if (fitted.width === paneSize.width && fitted.height === paneSize.height) return;
+    const roomier = paneSize.width >= fitted.width && paneSize.height >= fitted.height;
+    fittedPane.current = { width: paneSize.width, height: paneSize.height };
+    if (roomier) return;
+    if (fittedCamera.current !== cameraKey(camera)) return;
+    setCamera((current) => ({ ...current, fit: "request" }));
+  }, [camera, paneSize.width, paneSize.height, setCamera]);
   return (
     <main
       onBlurCapture={(event) => {
@@ -2087,6 +2152,7 @@ function AnimatorEditor({
                           vertex={weightVertex}
                           selectVertex={setWeightVertex}
                           apply={applyWeight}
+                          applyStaged={applyStagedWeight}
                           images={images}
                           painting={painting}
                           paint={(value: boolean) => {
