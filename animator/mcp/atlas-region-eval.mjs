@@ -50,6 +50,42 @@
 // every component the baseline `minArea` dropped, including the ones the result
 // list truncates, and evaluates a halving ladder down to one pixel so a caller
 // can choose a lower minimum area on evidence. It changes no default.
+//
+// Pages. An authored list can repeat coordinates on more than one page, and a
+// content hash repeats whenever two pages hold the same sprite at the same
+// place, so every identity is page-qualified: a proposal is `${pageId}:${rgId}`,
+// an authored rectangle is `${pageId}:a1`, `a2`, … in reading order, and a
+// component id inside `parts` carries the same prefix. `evaluateAtlasPages`
+// compares a page list as one report and repeats the coordinate of any authored
+// rectangle that occurs on more than one page, with each page's classification,
+// so repeated coordinates are visible rather than collapsed.
+//
+// Manual corrections. `corrections` replaces declared bounds on evidence: a
+// `rect` correction tightens or widens one authored box (a clipped page edge, a
+// padded export), an `add` correction declares a part the authored list omitted,
+// and a `replace` correction collapses several declared boxes into one whose
+// bounds the author re-measured. A correction is never inferred: it is echoed
+// with its note, the declared bounds stay in the report beside the corrected
+// ones, and an unmatched target raises `unknown_authored` instead of silently
+// doing nothing. `replaced` keeps each collapsed box beside the id it held when
+// the correction was applied, because the surviving part is renumbered into
+// reading order afterwards. Thresholds are untouched by corrections.
+//
+// Rotation conventions. The sheet's coordinate space is source pixels with a
+// top-left origin and y growing down. A transposed candidate is the authored box
+// turned by a quarter, and two anchorings are reported because neither is
+// implied by the data: `top-left` keeps the authored corner and swaps the
+// extents, `centered` keeps the authored centre and swaps the extents, rounded to
+// whole pixels. Alpha cannot say which way a sprite was turned, so a winning
+// transposed candidate carries a `rotation_not_inferable` ambiguity; when both
+// fits are within `rotationMargin` the entry also carries `rotation_ambiguous`.
+//
+// Pixel coverage is not a rectangle match. `coverage` counts ink pixels a kept
+// proposal holds; `rectangleMatches` counts authored rectangles whose best
+// proposal is the authored box exactly; `inkBoxMatches` counts those whose best
+// proposal is the tight ink box. A sheet can reach full coverage with no
+// rectangle match at all, which is why both numbers are reported and why a
+// matched part whose proposal has other bounds carries `pixel_coverage_only`.
 
 // Each proposal keeps the confidence the segmentation gave it, and the summary
 // aggregates that same number as `confidenceMin`, `confidenceMean`,
@@ -62,6 +98,8 @@ import { readAlphaPlane, segmentAlpha } from "./atlas-segmentation.mjs";
 export const ATLAS_REGION_EVAL_FORMAT = "avengine.atlas-region-eval";
 /** Schema version of {@link ATLAS_REGION_EVAL_FORMAT}. */
 export const ATLAS_REGION_EVAL_VERSION = 1;
+/** Page id used when a single page is evaluated without one. */
+export const ATLAS_REGION_EVAL_DEFAULT_PAGE = "p1";
 
 /** Comparison defaults; every report echoes the resolved values. */
 export const ATLAS_REGION_EVAL_DEFAULTS = Object.freeze({
@@ -194,6 +232,15 @@ function holds(rect, x, y) {
   return x >= rect.x && y >= rect.y && x < rect.x + rect.width && y < rect.y + rect.height;
 }
 
+function sameRect(left, right) {
+  return (
+    left.x === right.x &&
+    left.y === right.y &&
+    left.width === right.width &&
+    left.height === right.height
+  );
+}
+
 function intersectionOverUnion(left, right) {
   if (!intersects(left, right)) return 0;
   const x0 = Math.max(left.x, right.x);
@@ -215,17 +262,178 @@ function bestFit(candidate, regions) {
   return best;
 }
 
+/** The page id a single-page call reports under. */
+function pageName(options) {
+  const page = options.pageId ?? ATLAS_REGION_EVAL_DEFAULT_PAGE;
+  if (typeof page !== "string" || page.length === 0)
+    fail("invalid_options", "pageId must be a non-empty string");
+  return page;
+}
+
+/** One page-qualified, stable identity. */
+function qualified(page, prefix, index) {
+  return `${page}:${prefix}${index + 1}`;
+}
+
+/**
+ * The two quarter-turn anchorings of one authored box.
+ *
+ * `top-left` keeps the authored corner and swaps the extents; `centered` keeps
+ * the authored centre and swaps the extents, rounded to whole pixels. Both are
+ * reported because the sheet alone does not say which packing was used, and a
+ * square box has no distinct transpose.
+ */
+function transposeRect(rect, convention) {
+  if (convention === "centered")
+    return {
+      x: Math.round(rect.x + (rect.width - rect.height) / 2),
+      y: Math.round(rect.y + (rect.height - rect.width) / 2),
+      width: rect.height,
+      height: rect.width,
+    };
+  return { x: rect.x, y: rect.y, width: rect.height, height: rect.width };
+}
+
+/** Score both transposed anchorings against the proposals. */
+function rotationCandidates(rect, regions) {
+  if (rect.width === rect.height) return { candidates: [], best: null };
+  const candidates = ["top-left", "centered"].map((convention) => {
+    const candidate = transposeRect(rect, convention);
+    const fit = bestFit(candidate, regions);
+    return {
+      convention,
+      rect: candidate,
+      iou: fit === null ? 0 : round(fit.iou, 4),
+      id: fit === null ? null : fit.id,
+    };
+  });
+  let best = null;
+  for (const candidate of candidates)
+    if (best === null || candidate.iou > best.iou) best = candidate;
+  return { candidates, best };
+}
+
+/** Validate the corrections a caller passes, keeping only this page's. */
+function normalizeCorrections(list, page) {
+  if (list === undefined) return [];
+  if (!Array.isArray(list)) fail("invalid_corrections", "corrections must be an array");
+  const resolved = [];
+  for (const entry of list) {
+    if (entry === null || typeof entry !== "object" || Array.isArray(entry))
+      fail("invalid_corrections", "a correction must be an object");
+    const kind = entry.kind;
+    if (kind !== "rect" && kind !== "add" && kind !== "replace")
+      fail("invalid_corrections", `unknown correction kind ${JSON.stringify(kind)}`);
+    if (entry.page !== undefined && entry.page !== null && entry.page !== page) continue;
+    const note = entry.note === undefined ? null : entry.note;
+    if (note !== null && typeof note !== "string")
+      fail("invalid_corrections", "a correction note must be a string");
+    const target = (value) => {
+      if (typeof value === "number" && Number.isInteger(value) && value >= 1)
+        return { index: value };
+      if (typeof value === "string" && value.length > 0) return { id: value };
+      if (value !== null && typeof value === "object" && !Array.isArray(value))
+        return { rect: authoredRect(value) };
+      return fail("invalid_corrections", "a correction target is a 1-based index, an id or a rectangle");
+    };
+    let targets = [];
+    if (kind === "replace") {
+      if (!Array.isArray(entry.targets) || entry.targets.length === 0)
+        fail("invalid_corrections", "a replace correction needs a non-empty targets list");
+      targets = entry.targets.map(target);
+    } else if (kind === "rect") {
+      targets = [target(entry.target)];
+    }
+    resolved.push({ kind, bounds: authoredRect(entry.bounds), note, targets });
+  }
+  return resolved;
+}
+
+/** Apply validated corrections to one normalised authored list. */
+function applyCorrections(page, rects, corrections) {
+  const parts = rects.map((rect, index) => ({
+    id: qualified(page, "a", index),
+    rect,
+    declared: rect,
+    corrected: false,
+    declaredBy: "author",
+    notes: [],
+    replaced: [],
+  }));
+  const applied = [];
+  const locate = (target) => {
+    const matches = [];
+    const wanted = target.id === undefined ? null : target.id.replace(`${page}:`, "");
+    for (let at = 0; at < parts.length; at += 1) {
+      const part = parts[at];
+      if (target.index !== undefined && at + 1 === target.index) matches.push(at);
+      else if (wanted !== null && (part.id === target.id || part.id === `${page}:${wanted}`))
+        matches.push(at);
+      else if (target.rect !== undefined && sameRect(part.rect, target.rect)) matches.push(at);
+    }
+    return matches;
+  };
+  for (const correction of corrections) {
+    if (correction.kind === "add") {
+      parts.push({
+        id: "",
+        rect: correction.bounds,
+        declared: correction.bounds,
+        corrected: true,
+        declaredBy: "correction",
+        notes: correction.note === null ? [] : [correction.note],
+        replaced: [],
+      });
+      applied.push({ kind: "add", id: null, declared: null, bounds: correction.bounds, note: correction.note });
+      continue;
+    }
+    const keys = new Set();
+    for (const target of correction.targets) {
+      const matches = locate(target);
+      if (matches.length === 0)
+        fail("unknown_authored", `no authored rectangle matches ${JSON.stringify(target)}`);
+      for (const at of matches) keys.add(at);
+    }
+    const order = [...keys].sort((left, right) => left - right);
+    const kept = parts[order[0]];
+    kept.replaced = kept.replaced.concat(
+      order.slice(1).map((at) => ({
+        rect: { ...parts[at].declared },
+        previousId: parts[at].id,
+      })),
+    );
+    kept.rect = correction.bounds;
+    kept.corrected = true;
+    if (correction.note !== null) kept.notes.push(correction.note);
+    applied.push({
+      kind: correction.kind,
+      id: kept.id,
+      declared: kept.declared,
+      bounds: kept.rect,
+      note: correction.note,
+    });
+    for (const at of order.slice(1).reverse()) parts.splice(at, 1);
+  }
+  for (let at = 0; at < parts.length; at += 1) parts[at].id = qualified(page, "a", at);
+  return { parts, applied };
+}
+
 /**
  * Compare one segmentation result with an authored rectangle list.
  *
  * @param {object} pixels The decoded pixels `segmentAlpha` accepted.
  * @param {Array<object|[number, number, number, number]>} authored Authored rectangles.
- * @param {object} [options] Thresholds and an existing segmentation result.
+ * @param {object} [options] Thresholds, a page id, corrections and an existing
+ *   segmentation result.
  * @returns {object} Per-rectangle detail, per-proposal detail and one summary.
  */
 export function evaluateRegionSuggestions(pixels, authored, options = {}) {
   const settings = resolveSettings(options);
-  const rects = normalizeRectangles(authored);
+  const page = pageName(options);
+  const corrections = normalizeCorrections(options.corrections, page);
+  const resolved = applyCorrections(page, normalizeRectangles(authored), corrections);
+  const parts = resolved.parts;
+  const rects = parts.map((part) => part.rect);
   const segmentation =
     options.segmentation ?? segmentAlpha(pixels, options.segmentationOptions ?? {});
   if (segmentation === null || typeof segmentation !== "object" || !Array.isArray(segmentation.regions))
@@ -277,8 +485,8 @@ export function evaluateRegionSuggestions(pixels, authored, options = {}) {
     mine: 0,
   }));
   const proposals = regions.map((region) => ({
-    id: region.id,
-    parts: [...region.parts],
+    id: `${page}:${region.id}`,
+    parts: region.parts.map((part) => `${page}:${part}`),
     rect: { ...region.rect },
     pixels: region.pixels,
     confidence: region.confidence,
@@ -315,7 +523,11 @@ export function evaluateRegionSuggestions(pixels, authored, options = {}) {
     }
   }
 
-  const authoredDetail = detail.map((entry) => {
+  const qualify = (fit) =>
+    fit === null ? null : { ...fit, id: `${page}:${fit.id}`, rect: { ...fit.rect }, iou: round(fit.iou, 4) };
+
+  const authoredDetail = detail.map((entry, at) => {
+    const part = parts[at];
     const rect = entry.rect;
     const inkBox =
       entry.maxX < 0
@@ -336,29 +548,28 @@ export function evaluateRegionSuggestions(pixels, authored, options = {}) {
             bottom: rect.y + rect.height - (inkBox.y + inkBox.height),
           };
     const shares = [...entry.owners.entries()]
-      .map(([at, pixels]) => ({
-        id: regions[at].id,
+      .map(([owner, pixels]) => ({
+        id: proposals[owner].id,
         pixels,
         share: round(pixels / entry.inkPixels, 4),
-        confidence: regions[at].confidence,
-        rect: { ...regions[at].rect },
+        confidence: regions[owner].confidence,
+        rect: { ...regions[owner].rect },
       }))
       .sort((left, right) => right.pixels - left.pixels || (left.id < right.id ? -1 : 1));
     const uncoveredPixels = entry.inkPixels - entry.mine;
     const top = shares[0];
-    const aligned = inkBox === null ? null : bestFit(inkBox, regions);
-    const transposed = {
-      x: rect.x,
-      y: rect.y,
-      width: rect.height,
-      height: rect.width,
-    };
-    const rotated =
-      transposed.width === rect.width && transposed.height === rect.height
-        ? null
-        : bestFit(transposed, regions);
+    const suggested = qualify(inkBox === null ? null : bestFit(inkBox, regions));
+    const rotated = qualify(
+      rect.width === rect.height ? null : bestFit(transposeRect(rect, "top-left"), regions),
+    );
+    const rotation = rotationCandidates(rect, regions);
+    if (rotation.best !== null) rotation.best = qualify(rotation.best);
+    rotation.candidates = rotation.candidates.map((candidate) => ({
+      ...candidate,
+      id: candidate.id === null ? null : `${page}:${candidate.id}`,
+    }));
     const oriented =
-      rotated !== null && rotated.iou > (aligned?.iou ?? 0) + settings.rotationMargin
+      rotation.best !== null && rotation.best.iou > (suggested?.iou ?? 0) + settings.rotationMargin
         ? "rotated"
         : "aligned";
     const sides = shares.filter((side) => side.share >= settings.splitShare);
@@ -369,8 +580,52 @@ export function evaluateRegionSuggestions(pixels, authored, options = {}) {
     else if (sides.length >= 2) status = "split";
     const missedSmallPart =
       status === "missed" && uncoveredPixels / Math.max(1, entry.inkPixels) >= settings.missShare;
+    const boundsMatch = suggested !== null && sameRect(suggested.rect, rect);
+    const inkMatch = suggested !== null && inkBox !== null && sameRect(suggested.rect, inkBox);
+    const ambiguities = [];
+    const note = (code, detailText) => ambiguities.push({ code, detail: detailText });
+    if (padding !== null && (padding.left > 0 || padding.top > 0 || padding.right > 0 || padding.bottom > 0))
+      note("padded_bounds", "the authored box carries a transparent border the ink does not fill");
+    if (
+      inkBox !== null &&
+      (inkBox.x === 0 ||
+        inkBox.y === 0 ||
+        inkBox.x + inkBox.width >= width ||
+        inkBox.y + inkBox.height >= height)
+    )
+      note("edge_clipped", "the ink reaches the page edge, so the declared part may be cut");
+    if (
+      rect.x + rect.width > width ||
+      rect.y + rect.height > height
+    )
+      note("declared_outside_page", "the authored box extends past the page");
+    if (suggested !== null && inkBox !== null && !inkMatch)
+      note("bounds_differ", "the best proposal is not the tight ink box");
+    if (status === "matched" && !boundsMatch)
+      note("pixel_coverage_only", "the match counts ink, not the authored bounds");
+    if (
+      rotation.best !== null &&
+      rotation.best.iou > 0 &&
+      Math.abs(rotation.best.iou - (suggested?.iou ?? 0)) <= settings.rotationMargin
+    )
+      note("rotation_ambiguous", "the transposed and upright fits are within the rotation margin");
+    if (oriented === "rotated")
+      note(
+        "rotation_not_inferable",
+        "alpha shows a transposed footprint but not which way the source was turned",
+      );
+    if (status === "split" && sides.every((side) => side.confidence < 0.5))
+      note("low_confidence_split", "no side of the split reaches half confidence");
+    if (part.corrected)
+      note("manual_correction", "the declared bounds were replaced by an explicit correction");
     return {
+      id: part.id,
       rect,
+      declared: part.declared,
+      corrected: part.corrected,
+      declaredBy: part.declaredBy,
+      corrections: part.notes,
+      replaced: part.replaced,
       inkBox,
       inkPixels: entry.inkPixels,
       coveredPixels: entry.mine,
@@ -378,17 +633,22 @@ export function evaluateRegionSuggestions(pixels, authored, options = {}) {
       coverage: entry.inkPixels === 0 ? 0 : round(entry.mine / entry.inkPixels, 4),
       padding,
       orientation: oriented,
-      suggested: aligned,
+      rotation,
+      suggested,
       rotated,
+      boundsMatch,
+      inkMatch,
       proposals: shares,
       status,
       missedSmallPart,
+      ambiguities,
     };
   });
 
   const proposalDetail = proposals.map((proposal) => {
     const sides = [...proposal.shares.entries()]
       .map(([at, pixels]) => ({
+        id: parts[at].id,
         rect: rects[at],
         pixels,
         share: round(pixels / Math.max(1, proposal.authoredInk), 4),
@@ -400,6 +660,7 @@ export function evaluateRegionSuggestions(pixels, authored, options = {}) {
     else if (merged.length >= 2) status = "merge";
     return {
       id: proposal.id,
+      page,
       parts: proposal.parts,
       rect: proposal.rect,
       pixels: proposal.pixels,
@@ -431,7 +692,21 @@ export function evaluateRegionSuggestions(pixels, authored, options = {}) {
     rects.some((rect) => intersects(rect, drop.rect)),
   ).length;
   const droppedUndeclared = droppedList.length - droppedFragments;
+  const ious = authoredDetail
+    .map((entry) => entry.suggested)
+    .filter((fit) => fit !== null)
+    .map((fit) => fit.iou);
+  const inkCoverage =
+    declaredInk === 0
+      ? 1
+      : round(
+          (declaredInk -
+            authoredDetail.reduce((sum, entry) => sum + entry.uncoveredPixels, 0)) /
+            declaredInk,
+          4,
+        );
   const summary = {
+    page,
     authored: rects.length,
     matched: count("matched", authoredDetail),
     splits: count("split", authoredDetail),
@@ -448,15 +723,23 @@ export function evaluateRegionSuggestions(pixels, authored, options = {}) {
           entry.padding.bottom > 0),
     ).length,
     rotatedRectangles: authoredDetail.filter((entry) => entry.orientation === "rotated").length,
-    coverage:
-      declaredInk === 0
-        ? 1
-        : round(
-            (declaredInk -
-              authoredDetail.reduce((sum, entry) => sum + entry.uncoveredPixels, 0)) /
-              declaredInk,
-            4,
-          ),
+    rotatedTopLeft: authoredDetail.filter(
+      (entry) => entry.orientation === "rotated" && entry.rotation.best?.convention === "top-left",
+    ).length,
+    rotatedCentered: authoredDetail.filter(
+      (entry) => entry.orientation === "rotated" && entry.rotation.best?.convention === "centered",
+    ).length,
+    coverage: inkCoverage,
+    inkCoverage,
+    rectangleMatches: authoredDetail.filter((entry) => entry.boundsMatch).length,
+    inkBoxMatches: authoredDetail.filter((entry) => entry.inkMatch).length,
+    rectangleIouMean: ious.length === 0 ? null : round(ious.reduce((sum, value) => sum + value, 0) / ious.length, 4),
+    corrected: parts.filter((part) => part.corrected && part.declaredBy === "author").length,
+    added: parts.filter((part) => part.declaredBy === "correction").length,
+    ambiguousAuthored: authoredDetail.filter((entry) => entry.ambiguities.length > 0).length,
+    rotatedNotInferable: authoredDetail.filter((entry) =>
+      entry.ambiguities.some((item) => item.code === "rotation_not_inferable"),
+    ).length,
     foreground,
     declaredInk,
     undeclaredInk: foreground - declaredInk,
@@ -485,10 +768,188 @@ export function evaluateRegionSuggestions(pixels, authored, options = {}) {
     format: ATLAS_REGION_EVAL_FORMAT,
     version: ATLAS_REGION_EVAL_VERSION,
     settings: { ...settings, minArea },
-    page: { width, height, foreground },
+    page: { id: page, width, height, foreground },
+    corrections: { applied: resolved.applied.length, list: resolved.applied },
     authored: authoredDetail,
     proposals: proposalDetail,
     summary,
+  };
+}
+
+/**
+ * Compare a list of pages as one report.
+ *
+ * Each page keeps its own authored list, corrections, classification and
+ * page-qualified identities; the summary adds the totals, the per-page rows, the
+ * ids of any pages whose dropped list truncated and every authored coordinate
+ * that repeats on more than one page. Recovery is opt-in because it re-runs the
+ * segmentation: pass `recovery: true` to add one filtered-fragment report per
+ * page.
+ *
+ * @param {Array<{id: string, pixels: object, authored?: Array<object>, corrections?: Array<object>}>} pages Pages.
+ * @param {object} [options] Thresholds, global corrections and `recovery`.
+ * @returns {object} Per-page evaluations and one aggregate summary.
+ */
+export function evaluateAtlasPages(pages, options = {}) {
+  const settings = resolveSettings(options);
+  if (!Array.isArray(pages) || pages.length === 0)
+    fail("invalid_pages", "pages must be a non-empty array");
+  const globalCorrections = options.corrections ?? [];
+  if (!Array.isArray(globalCorrections)) fail("invalid_corrections", "corrections must be an array");
+  const seen = new Set();
+  for (const page of pages) {
+    if (page === null || typeof page !== "object" || Array.isArray(page))
+      fail("invalid_pages", "a page must be an object with an id and pixels");
+    if (typeof page.id !== "string" || page.id.length === 0)
+      fail("invalid_pages", "every page needs a non-empty id");
+    if (seen.has(page.id)) fail("invalid_pages", `duplicate page id ${page.id}`);
+    seen.add(page.id);
+  }
+  for (const correction of globalCorrections) {
+    if (correction === null || typeof correction !== "object" || Array.isArray(correction))
+      fail("invalid_corrections", "a correction must be an object");
+    if (typeof correction.page !== "string" || !seen.has(correction.page))
+      fail("invalid_corrections", "a page-list correction must name one of the page ids");
+  }
+  const reports = pages.map((entry, index) => {
+    const corrections = [...globalCorrections, ...(entry.corrections ?? [])];
+    const evaluation = evaluateRegionSuggestions(entry.pixels, entry.authored ?? [], {
+      ...options,
+      pageId: entry.id,
+      corrections,
+    });
+    const recovery =
+      options.recovery === true
+        ? recoverBelowMinArea(entry.pixels, entry.authored ?? [], {
+            ...options,
+            pageId: entry.id,
+            corrections,
+          })
+        : null;
+    return { page: entry.id, index, evaluation, recovery };
+  });
+
+  const coordinatePages = new Map();
+  for (const report of reports)
+    for (const entry of report.evaluation.authored) {
+      const key = `${entry.rect.x},${entry.rect.y},${entry.rect.width},${entry.rect.height}`;
+      const list = coordinatePages.get(key) ?? [];
+      list.push({ page: report.page, id: entry.id, status: entry.status });
+      coordinatePages.set(key, list);
+    }
+  const repeated = [...coordinatePages.entries()]
+    .filter(([, list]) => list.length > 1)
+    .map(([key, list]) => {
+      const [x, y, width, height] = key.split(",").map(Number);
+      return { rect: { x, y, width, height }, pages: list };
+    })
+    .sort(
+      (left, right) =>
+        left.rect.y - right.rect.y || left.rect.x - right.rect.x || left.rect.width - right.rect.width,
+    );
+
+  const perPage = reports.map((report) => {
+    const { summary } = report.evaluation;
+    return {
+      page: report.page,
+      pageIndex: report.index,
+      size: `${report.evaluation.page.width}x${report.evaluation.page.height}`,
+      authored: summary.authored,
+      matched: summary.matched,
+      splits: summary.splits,
+      merges: summary.merges,
+      missed: summary.missed,
+      missedSmallParts: summary.missedSmallParts,
+      partial: summary.partial,
+      empty: summary.empty,
+      proposals: summary.proposals,
+      ownedProposals: summary.ownedProposals,
+      incidentalProposals: summary.incidentalProposals,
+      undeclaredProposals: summary.undeclaredProposals,
+      coverage: summary.coverage,
+      inkCoverage: summary.inkCoverage,
+      rectangleMatches: summary.rectangleMatches,
+      inkBoxMatches: summary.inkBoxMatches,
+      ambiguousAuthored: summary.ambiguousAuthored,
+      rotatedRectangles: summary.rotatedRectangles,
+      corrected: summary.corrected,
+      added: summary.added,
+      dropped: summary.dropped,
+      droppedListed: summary.droppedListed,
+      droppedUnlisted: summary.droppedUnlisted,
+      droppedFragments: summary.droppedFragments,
+      droppedUndeclared: summary.droppedUndeclared,
+      droppedPixels: summary.droppedPixels,
+      droppedTruncated: summary.droppedTruncated,
+      fragments: report.recovery === null ? null : report.recovery.fragments,
+      undeclaredFragments: report.recovery === null ? null : report.recovery.undeclared,
+      fragmentPixels: report.recovery === null ? null : report.recovery.pixels,
+    };
+  });
+  const total = (key) =>
+    perPage.reduce((sum, row) => sum + (typeof row[key] === "number" ? row[key] : 0), 0);
+  const declaredInk = reports.reduce((sum, report) => sum + report.evaluation.summary.declaredInk, 0);
+  const uncoveredPixels = reports.reduce(
+    (sum, report) => sum + report.evaluation.summary.uncoveredPixels,
+    0,
+  );
+  const inkCoverage =
+    declaredInk === 0 ? 1 : round((declaredInk - uncoveredPixels) / declaredInk, 4);
+  const summary = {
+    pages: perPage.length,
+    pageIds: perPage.map((row) => row.page),
+    authored: total("authored"),
+    matched: total("matched"),
+    splits: total("splits"),
+    merges: total("merges"),
+    missed: total("missed"),
+    missedSmallParts: total("missedSmallParts"),
+    partial: total("partial"),
+    empty: total("empty"),
+    proposals: total("proposals"),
+    ownedProposals: total("ownedProposals"),
+    incidentalProposals: total("incidentalProposals"),
+    undeclaredProposals: total("undeclaredProposals"),
+    rectangleMatches: total("rectangleMatches"),
+    inkBoxMatches: total("inkBoxMatches"),
+    corrected: total("corrected"),
+    added: total("added"),
+    ambiguousAuthored: total("ambiguousAuthored"),
+    rotatedRectangles: total("rotatedRectangles"),
+    foreground: reports.reduce((sum, report) => sum + report.evaluation.summary.foreground, 0),
+    declaredInk,
+    undeclaredInk: reports.reduce((sum, report) => sum + report.evaluation.summary.undeclaredInk, 0),
+    uncoveredPixels,
+    coverage: inkCoverage,
+    inkCoverage,
+    dropped: total("dropped"),
+    droppedListed: total("droppedListed"),
+    droppedUnlisted: total("droppedUnlisted"),
+    droppedFragments: total("droppedFragments"),
+    droppedUndeclared: total("droppedUndeclared"),
+    droppedPixels: total("droppedPixels"),
+    fragments: perPage.every((row) => row.fragments === null) ? null : total("fragments"),
+    undeclaredFragments: perPage.every((row) => row.undeclaredFragments === null)
+      ? null
+      : total("undeclaredFragments"),
+    fragmentPixels: perPage.every((row) => row.fragmentPixels === null) ? null : total("fragmentPixels"),
+    truncatedPages: perPage.filter((row) => row.droppedTruncated).map((row) => row.page),
+    repeatedCoordinates: repeated.length,
+    minArea: reports[0].evaluation.summary.minArea,
+    perPage,
+  };
+  return {
+    format: ATLAS_REGION_EVAL_FORMAT,
+    version: ATLAS_REGION_EVAL_VERSION,
+    settings: { ...settings, minArea: summary.minArea },
+    summary,
+    pages: reports.map((report) => ({
+      page: report.page,
+      index: report.index,
+      evaluation: report.evaluation,
+      recovery: report.recovery,
+    })),
+    repeated,
   };
 }
 
@@ -515,33 +976,43 @@ export function recoverySchedule(minArea) {
  * address, and each one is classified as a fragment of an authored part
  * (incidental antialiasing noise) or as undeclared ink (a real small region).
  *
+ * `filtered` repeats the two counts, separated by classification and pixels, so
+ * a caller can quote the fragment recovery without re-counting the components.
+ *
  * @param {object} pixels Decoded pixels.
  * @param {Array<object|[number, number, number, number]>} authored Authored rectangles.
- * @param {object} [options] Segmentation options plus evaluation thresholds.
+ * @param {object} [options] Segmentation options, a page id, corrections and
+ *   evaluation thresholds.
  * @returns {object} Baseline drops, the ladder and the chosen recovery.
  */
 export function recoverBelowMinArea(pixels, authored, options = {}) {
   const settings = resolveSettings(options);
+  const page = pageName(options);
   const segmentOptions = options.segmentationOptions ?? {};
   const planeOptions = options.planeOptions ?? {};
-  const rects = normalizeRectangles(authored);
+  const corrections = normalizeCorrections(options.corrections, page);
+  const resolved = applyCorrections(page, normalizeRectangles(authored), corrections);
+  const rects = resolved.parts.map((part) => part.rect);
   const baseline = segmentAlpha(pixels, segmentOptions);
   const minArea = baseline.settings.minArea;
   const whole = minArea <= 1 ? baseline : segmentAlpha(pixels, { ...segmentOptions, minArea: 1 });
   const components = whole.regions.filter((region) => region.pixels < minArea).map((region) => {
     const declared = rects.find((rect) => intersects(rect, region.rect));
     return {
-      id: region.id,
-      parts: [...region.parts],
+      id: `${page}:${region.id}`,
+      parts: region.parts.map((part) => `${page}:${part}`),
       rect: { ...region.rect },
       pixels: region.pixels,
       classification: declared === undefined ? "undeclared" : "fragment",
       authored: declared ?? null,
     };
   });
+  const fragments = components.filter((entry) => entry.classification === "fragment");
+  const undeclared = components.filter((entry) => entry.classification === "undeclared");
   const ladder = recoverySchedule(minArea).map((value) => {
     const result = segmentAlpha(pixels, { ...segmentOptions, minArea: value });
-    const evaluation = evaluateRegionSuggestions(pixels, authored, {
+    const evaluation = evaluateRegionSuggestions(pixels, rects, {
+      pageId: page,
       segmentation: result,
       segmentationOptions: segmentOptions,
       planeOptions,
@@ -570,6 +1041,8 @@ export function recoverBelowMinArea(pixels, authored, options = {}) {
     format: ATLAS_REGION_EVAL_FORMAT,
     version: ATLAS_REGION_EVAL_VERSION,
     settings: { ...settings, minArea },
+    page,
+    corrections: { applied: resolved.applied.length, list: resolved.applied },
     baseline: {
       regions: baseline.regions.length,
       dropped: baseline.stats.dropped,
@@ -577,9 +1050,17 @@ export function recoverBelowMinArea(pixels, authored, options = {}) {
       truncated: baseline.droppedTruncated === true,
     },
     components,
-    fragments: components.filter((entry) => entry.classification === "fragment").length,
-    undeclared: components.filter((entry) => entry.classification === "undeclared").length,
+    fragments: fragments.length,
+    undeclared: undeclared.length,
     pixels: components.reduce((sum, entry) => sum + entry.pixels, 0),
+    filtered: {
+      fragments: fragments.length,
+      undeclared: undeclared.length,
+      fragmentPixels: fragments.reduce((sum, entry) => sum + entry.pixels, 0),
+      undeclaredPixels: undeclared.reduce((sum, entry) => sum + entry.pixels, 0),
+      recoveredAtLowest:
+        ladder[ladder.length - 1].kept - ladder[0].kept,
+    },
     ladder,
   };
 }

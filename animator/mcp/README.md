@@ -82,7 +82,7 @@ host sets these; no tool argument chooses the executable or the root.
 | `assets.mjs` | Standalone `animator_assets`: project-relative listing, binding, byte replacement, region checks, unbinding and alpha-extracted image-to-mesh conversion over the shared project guards |
 | `atlas.mjs` | Standalone `animator_atlas`: bounded summaries, region pages, search, one labelled PNG preview over project atlas records, and a read-only bidirectional region-to-attachment join across skins, with the shared project guards, trim and quarter-turn reconstruction and measured alpha |
 | `atlas-segmentation.mjs` | Shared deterministic alpha segmentation of one atlas page: connected components, sparse and clipped proposals, a confidence per proposal, the area, region and pixel caps, and the merge, split, rectangle, accept and reject corrections the editor and an evaluation reuse |
-| `atlas-region-eval.mjs` | Evaluation-only comparison of one blind segmentation with authored rectangles: per-part ink ownership, padding and quarter-turn fits, matched, split, merge, miss and undeclared classification, a confidence aggregate and a minimum-area recovery ladder; it imports nothing outside the two atlas modules, so it never runs in the editor, the server or a build |
+| `atlas-region-eval.mjs` | Evaluation-only comparison of blind segmentation with authored rectangles: per-part ink ownership, padding and two quarter-turn anchorings, matched, split, merge, miss and undeclared classification with ambiguity codes, pixel coverage kept apart from exact rectangle matches, page-qualified identity across a page list with repeated coordinates, explicit bound corrections, a confidence aggregate and a minimum-area recovery ladder; it imports nothing outside the two atlas modules, so it never runs in the editor, the server or a build |
 | `frame-selection.mjs` | Representative frame selection for `animator_storyboard`: category mapping over summary peaks, motion-report findings and contact windows, an even-context reservation and a bounded cell budget |
 | `tools.json` | The single copy of the twenty-two `tools/list` definitions |
 | `tests/` | Node test suites, including the optional external-oracle parity check |
@@ -3706,6 +3706,34 @@ all 42 as antialiasing fragments inside an authored part and none as
 undeclared ink, and measures the halving ladder down to one pixel, where
 nothing is dropped and coverage reaches 1.
 
+Pixel coverage is not a rectangle match. `coverage` counts ink pixels a kept
+proposal holds, `rectangleMatches` counts authored boxes whose best proposal
+is the authored box exactly and `inkBoxMatches` counts those whose best
+proposal is the tight ink box; a sheet can reach full coverage with no
+rectangle match at all, and a matched part whose proposal has other bounds
+carries `pixel_coverage_only`. Rotation is reported, never inferred: a
+non-square box scores two quarter-turn anchorings (`top-left`, which keeps the
+authored corner, and `centered`, which keeps the authored centre), a winning
+transposed candidate carries `rotation_not_inferable` because alpha does not
+say which way the sprite was turned, and fits inside `rotationMargin` carry
+`rotation_ambiguous`. Clipped, padded, outside-the-page and low-confidence
+splits carry their own codes. Authored bounds are replaced only by an explicit
+`corrections` entry (`rect`, `add` or `replace`) that keeps the declared box
+beside the corrected one and fails with `unknown_authored` when its target
+matches nothing; thresholds are never touched by a correction.
+
+Two more bundled sheets pin packing the shipped page does not show. `shelf`
+packs three rows of unequal heights with an edge-sharing pair, one box the
+page clips and one padded box: 8 matched, 0 splits, 1 merge, 1 drop of 4 px
+inside a declared part, coverage 0.9878 with 3 exact rectangle matches.
+`grid` packs six identical squares on a wide uniform gutter with one
+undeclared block: 6 matched, 6 exact matches, coverage 1, no drops and one
+false positive. `pages` paints two pages with the same authored coordinates,
+so the same rectangle reports a merge and a false positive on one page and a
+clean match on the other; every identity is page-qualified (`left:a1`,
+`right:a1`, `left:rg…`), the report repeats each shared coordinate with its
+per-page status, and each page keeps its own filtered-fragment recovery.
+
 The diagnostic receipt writes sheets to disk and prints numbers only; no
 image is read back into a model:
 
@@ -3714,7 +3742,11 @@ node animator/mcp/tests/atlas-region-sheets.mjs runs/atlas-suggestions
 ```
 
 It writes `spineboy-authored.png`, `spineboy-suggested.png`,
-`spineboy-coverage.png`, one sheet per deterministic fixture, and
-`summary.json` plus `summary.md` beside them. The fixtures pin the merge,
-split, missed-small-part and quarter-turn cases on hand-counted sheets, and
-`atlas-region-eval.test.mjs` asserts those same numbers.
+`spineboy-coverage.png`, one sheet per deterministic fixture
+(`fixture-touching.png`, `fixture-fragmented.png`, `fixture-oriented.png`,
+`fixture-shelf.png`, `fixture-grid.png`), `fixture-pages-left.png` and
+`fixture-pages-right.png`, and `summary.json` plus `summary.md` beside them.
+The fixture, page and correction numbers are asserted by
+`atlas-region-eval.test.mjs`; the sheets already under
+`runs/atlas-suggestions` stay byte-identical, since the new fixtures write new
+file names.

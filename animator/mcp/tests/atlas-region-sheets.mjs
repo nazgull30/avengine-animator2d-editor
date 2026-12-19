@@ -21,11 +21,12 @@ import { decodePng, encodePng, labelGeometry, paintChips } from "../image-labels
 import { readAlphaMask } from "../image-alpha.mjs";
 import {
   authoredRectanglesFromText,
+  evaluateAtlasPages,
   evaluateRegionSuggestions,
   recoverBelowMinArea,
 } from "../atlas-region-eval.mjs";
 import { segmentAlpha } from "../atlas-segmentation.mjs";
-import { regionFixtures } from "./atlas-region-fixtures.mjs";
+import { pagesSheet, regionFixtures } from "./atlas-region-fixtures.mjs";
 
 const REPO = new URL("../../../", import.meta.url);
 const OUT = process.argv[2] ?? fileURLToPath(new URL("runs/atlas-suggestions", REPO));
@@ -277,6 +278,62 @@ function writeFixtureSheets(receipt) {
   }
 }
 
+/**
+ * Two pages with the same authored coordinates, each painted with its own
+ * classification and one row per page in the receipt.
+ */
+function writePagesSheets(receipt) {
+  const fixture = pagesSheet();
+  const report = evaluateAtlasPages(fixture.pages, { recovery: true });
+  const scale = 8;
+  const geometry = chipGeometry(10);
+  for (const page of fixture.pages) {
+    const entry = report.pages.find((candidate) => candidate.page === page.id);
+    const canvas = blank(page.pixels.width * scale, page.pixels.height * scale);
+    for (let y = 0; y < page.pixels.height; y += 1) {
+      for (let x = 0; x < page.pixels.width; x += 1) {
+        if (page.pixels.alpha[y * page.pixels.width + x] < 13) continue;
+        for (let dy = 0; dy < scale; dy += 1)
+          for (let dx = 0; dx < scale; dx += 1)
+            plot(canvas, x * scale + dx, y * scale + dy, [210, 210, 216]);
+      }
+    }
+    entry.evaluation.authored.forEach((part, index) => {
+      const colour =
+        part.status === "split"
+          ? COLOUR.split
+          : part.status === "missed"
+            ? COLOUR.missed
+            : COLOUR.authored;
+      outline(canvas, part.rect, colour, scale);
+      label(canvas, geometry, { x: part.rect.x * scale, y: part.rect.y * scale }, [
+        rectLabel(index, "A", part.rect),
+      ]);
+    });
+    entry.evaluation.proposals.forEach((proposal, index) => {
+      const colour =
+        proposal.status === "merge"
+          ? COLOUR.split
+          : proposal.status === "owned"
+            ? COLOUR.matched
+            : COLOUR.undeclared;
+      outline(canvas, proposal.rect, colour, scale);
+      label(canvas, geometry, { x: proposal.rect.x * scale, y: (proposal.rect.y + 4) * scale }, [
+        rectLabel(index, "P", proposal.rect),
+      ]);
+    });
+    receipt.sheets.push(write(`fixture-pages-${page.id}.png`, canvas));
+    receipt.pageReports.push({
+      page: page.id,
+      size: `${entry.evaluation.page.width}x${entry.evaluation.page.height}`,
+      summary: entry.evaluation.summary,
+      filtered: entry.recovery.filtered,
+      baseline: entry.recovery.baseline,
+    });
+  }
+  receipt.pages = { summary: report.summary, repeated: report.repeated };
+}
+
 function writeReceipt(receipt) {
   const summary = {
     title: "Atlas region suggestion diagnostics",
@@ -284,6 +341,8 @@ function writeReceipt(receipt) {
     sheets: receipt.sheets.map((file) => file.replace(`${OUT}/`, "")),
     spineboy: receipt.spineboy,
     fixtures: receipt.fixtures,
+    pages: receipt.pages,
+    pageReports: receipt.pageReports,
   };
   writeFileSync(`${OUT}/summary.json`, `${JSON.stringify(summary, null, 2)}\n`);
   const lines = [
@@ -344,15 +403,36 @@ function writeReceipt(receipt) {
         `- \`${fixture.name}\`: ${fixture.summary.matched} matched, ${fixture.summary.splits} splits, ${fixture.summary.merges} merges, ${fixture.summary.missedSmallParts} missed small parts, ${fixture.summary.droppedFragments} incidental drops, ${fixture.summary.undeclaredProposals} undeclared proposals.`,
     ),
     "",
+    "## Pages",
+    "",
+    `${receipt.pages.summary.pages} pages with repeated authored coordinates: ${receipt.pages.summary.authored} authored rectangles, ${receipt.pages.summary.matched} matched, ${receipt.pages.summary.splits} splits, ${receipt.pages.summary.merges} merges, ${receipt.pages.summary.missed} missed, ${receipt.pages.summary.undeclaredProposals} false positives and ${receipt.pages.summary.fragments} filtered fragments at ${receipt.pages.summary.fragmentPixels} px.`,
+    "",
+    "| page | authored | matched | missed | splits (oversegmentation) | merges | false positives | filtered fragments | undeclared fragments | coverage |",
+    "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+    ...receipt.pageReports.map(
+      (row) =>
+        `| ${row.page} | ${row.summary.authored} | ${row.summary.matched} | ${row.summary.missed} | ${row.summary.splits} | ${row.summary.merges} | ${row.summary.undeclaredProposals} | ${row.filtered.fragments} | ${row.filtered.undeclared} | ${row.summary.coverage} |`,
+    ),
+    "",
+    "### Repeated coordinates",
+    "",
+    ...receipt.pages.repeated.map(
+      (entry) =>
+        `- \`${entry.rect.x},${entry.rect.y},${entry.rect.width},${entry.rect.height}\`: ${entry.pages
+          .map((side) => `${side.id} ${side.status}`)
+          .join(", ")}`,
+    ),
+    "",
   ];
   writeFileSync(`${OUT}/summary.md`, `${lines.join("\n")}`);
 }
 
 function main() {
   mkdirSync(OUT, { recursive: true });
-  const receipt = { sheets: [], fixtures: [] };
+  const receipt = { sheets: [], fixtures: [], pageReports: [] };
   writeSpineboySheets(receipt);
   writeFixtureSheets(receipt);
+  writePagesSheets(receipt);
   writeReceipt(receipt);
   const { summary } = receipt.spineboy;
   process.stdout.write(
@@ -361,6 +441,7 @@ function main() {
       `spineboy: ${summary.matched}/${summary.authored} matched, ${summary.splits} splits, ${summary.merges} merges, ${summary.missedSmallParts} missed small parts, coverage ${summary.coverage}`,
       `drops: ${receipt.spineboy.recovery.components} components, ${receipt.spineboy.recovery.pixels} px, ${receipt.spineboy.recovery.fragments} fragments, ${receipt.spineboy.recovery.undeclared} undeclared`,
       `confidence: ${summary.confidenceMin}..${summary.confidenceMax}, mean ${summary.confidenceMean}, ${summary.confidenceBelowHalf} below 0.5`,
+      `pages: ${receipt.pages.summary.matched} matched, ${receipt.pages.summary.splits} splits, ${receipt.pages.summary.merges} merges, ${receipt.pages.summary.undeclaredProposals} false positives, ${receipt.pages.summary.fragments} filtered fragments`,
       "",
     ].join("\n"),
   );
