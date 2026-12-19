@@ -12,12 +12,13 @@
 // non-uniform rather than a blank panel.
 
 import assert from "node:assert/strict";
-import { copyFile, mkdir, readFile } from "node:fs/promises";
+import { copyFile, mkdir, readFile, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { inflateSync } from "node:zlib";
 import { preview } from "vite";
+import { buildPsd, solid } from "./psd-fixture.mjs";
 
 const { chromium } = createRequire(import.meta.url)("playwright");
 const here = dirname(fileURLToPath(import.meta.url));
@@ -393,14 +394,18 @@ try {
       top: 54,
       bottom: document.querySelector(".inspector")?.getBoundingClientRect().bottom ?? 0,
     }));
+    // The skeleton panel grows with the selected joint, so the crop ends below
+    // the Parent field it exists to show instead of at a fixed height.
+    const parentBox = await parent.boundingBox();
+    assert(parentBox, "Parent field missing");
+    const wanted = parentBox.y + parentBox.height - screen.top + 24;
     const clip = {
       x: inspector.x,
       y: screen.top,
       width: inspector.width,
-      height: Math.min(inspector.height, 1320 / 2),
+      height: Math.min(Math.max(wanted, 660), inspector.height),
     };
-    const parentBox = await parent.boundingBox();
-    assert(parentBox && parentBox.y + parentBox.height <= clip.y + clip.height,
+    assert(parentBox.y + parentBox.height <= clip.y + clip.height,
       "Parent field outside the capture");
     await capture("joint", page, {
       clip,
@@ -525,6 +530,105 @@ try {
     await close(page);
   }
 
+  // 10. Help / Setup — a layered PSD import and the count it reports.
+  {
+    const { page, errors } = await open({ width: 1440, height: 900 }, 1);
+    const psd = join(dir, "layers.psd");
+    await writeFile(
+      psd,
+      buildPsd({
+        width: 200,
+        height: 160,
+        layers: [
+          { name: "Back", left: 20, top: 30, width: 60, height: 50, rgba: solid(60, 50, [220, 30, 40]), opacity: 255, blendKey: "norm" },
+          { name: "Middle", left: 30, top: 20, width: 40, height: 40, rgba: solid(40, 40, [30, 200, 60]), opacity: 128, blendKey: "mul_" },
+          { name: "Hidden", left: 0, top: 0, width: 4, height: 4, rgba: solid(4, 4, [9, 9, 9]), opacity: 255, blendKey: "norm", hidden: true },
+          { name: "Front", left: 100, top: 60, width: 30, height: 20, rgba: solid(30, 20, [20, 40, 230]), opacity: 64, blendKey: "scrn", unicode: "Front ⬆" },
+        ],
+      }),
+    );
+    await button(page, "Project").click();
+    const chooser = page.waitForEvent("filechooser");
+    await page.getByRole("menuitem", { name: "Import PSD layers…", exact: true }).click();
+    await (await chooser).setFiles(psd);
+    const notice = page.locator('footer [role="alert"]').first();
+    await notice.waitFor();
+    const imported = await notice.innerText();
+    assert.match(imported, /Imported 3 raster layers from layers\.psd/);
+    assert.match(imported, /1 hidden layer/);
+    await page.locator(".stage canvas").waitFor();
+    await quiet(page);
+    const slots = await page.locator('select[aria-label="Skin"] option').count();
+    assert(slots > 0, "no skin loaded after the PSD import");
+    await capture("psd-layers", page, { expected: { width: 1440, height: 900 } });
+    assert.deepEqual(errors, []);
+    await close(page);
+  }
+
+  // 11. Help / Setup — the atlas viewer reading the packed Spineboy sheet.
+  {
+    const { page, errors } = await open({ width: 1440, height: 900 }, 2);
+    await button(page, "Examples").click();
+    // A licensed pack carries its licence beside the label, so the accessible
+    // name is a prefix match rather than the bare example label.
+    const item = page.getByRole("menuitem", { name: /^Spineboy/ });
+    await item.waitFor();
+    await item.click();
+    await page.waitForFunction(
+      () => document.querySelector(".documentName")?.title === "spineboy.ron",
+    );
+    await quiet(page);
+    await button(page, "Project").click();
+    await page.getByRole("menuitem", { name: "Inspect texture atlas…", exact: true }).click();
+    const viewer = page.getByRole("dialog", { name: "Texture atlas viewer" });
+    await viewer.waitFor();
+    await page.locator(".atlasViewerList [role=option]").first().waitFor();
+    const count = await page.locator(".atlasViewerCount").textContent();
+    assert.match(count, /of 78 regions/);
+    assert.match(count, /40 rectangles/);
+    await page.locator(".atlasViewerList [role=option]").first().click();
+    await quiet(page);
+    await capture("atlas-viewer", page, {
+      locator: ".atlasViewer",
+      expected: { width: (value) => value >= 1200 && value <= 2800 },
+    });
+    assert.deepEqual(errors, []);
+    await close(page);
+  }
+
+  // 12. Help / Setup — layered assembly placing artwork in source pixels.
+  {
+    // A taller viewport keeps the dialog's whole scroll box in frame, so the
+    // figure shows the placement controls and every draw-order row uncut.
+    const { page, errors } = await open({ width: 1440, height: 1500 }, 2);
+    await bundleOrbit(page);
+    await button(page, "Layered assembly").click();
+    const panel = page.locator(".assemblyPanel");
+    await panel.waitFor();
+    assert.match(await panel.innerText(), /Rig units per pixel/);
+    assert.match(await panel.innerText(), /Place artwork/);
+    await quiet(page);
+    const box = await panel.evaluate((element) => ({
+      scroll: element.scrollHeight,
+      client: element.clientHeight,
+    }));
+    assert(
+      box.scroll <= box.client + 1,
+      `the assembly panel scrolls ${box.scroll - box.client}px, so a capture would cut its last row`
+    );
+    await capture("layered-assembly", page, {
+      locator: ".assemblyPanel",
+      expected: { width: (value) => value >= 1200 && value <= 1800 },
+      check: async ({ image }) => {
+        // The caption calls these placement controls; the stage and the
+        // complete draw order have to remain inside the published figure.
+        assert(image.height > 1400, `layered-assembly is only ${image.height} tall`);
+      },
+    });
+    assert.deepEqual(errors, []);
+    await close(page);
+  }
+
   // The GIF is a stage-only clip loop: check that it is still an animated 360²
   // Orbit loop and that the example it was recorded from has not changed since.
   {
@@ -550,6 +654,9 @@ try {
       duplicate: join(HELP, "duplicate.png"),
       pose: join(HELP, "pose.png"),
       mixer: join(HELP, "mixer.png"),
+      "psd-layers": join(HELP, "psd-layers.png"),
+      "atlas-viewer": join(HELP, "atlas-viewer.png"),
+      "layered-assembly": join(HELP, "layered-assembly.png"),
       editor: join(DOCS, "editor.png"),
     };
     for (const [name, target] of Object.entries(targets)) {

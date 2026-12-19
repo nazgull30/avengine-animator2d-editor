@@ -243,10 +243,6 @@ const hints: Record<string, Hint> = {
     "Inspect constraints and configure IK.",
     "Проверить constraints и настроить IK.",
   ],
-  "Add child": [
-    "Create a joint under the selected joint.",
-    "Добавить дочерний joint к выбранному joint.",
-  ],
   "Place on stage": [
     "Arm the stage: click to add a child joint under the selected joint.",
     "Включить размещение: щёлкните по сцене, чтобы добавить дочерний joint к выбранному.",

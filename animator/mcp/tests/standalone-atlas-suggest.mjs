@@ -524,7 +524,6 @@ describe("animator_atlas suggest", () => {
           {
             operation: "apply",
             path: at("hero.json"),
-            base_revision: 0,
             preview: true,
             changes: suggestion.rows.map((row) => row.change),
           },

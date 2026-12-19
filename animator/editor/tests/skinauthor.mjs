@@ -47,7 +47,15 @@ try {
   await page.goto(server.resolvedUrls.local[0]);
   await page.locator(".stage canvas").waitFor();
   await click("New project");
-  await click("Add child");
+  // The mounted Setup panel adds one joint under the selected root.
+  const skeleton = page.locator(".skeletonEdit");
+  await skeleton
+    .getByRole("spinbutton", { name: "World X", exact: true })
+    .fill("80");
+  await skeleton
+    .getByRole("spinbutton", { name: "World Y", exact: true })
+    .fill("0");
+  await click("Place joint");
   await click("Slots · 0");
   await select("Artwork").selectOption("rect");
   await field("width").fill("155");
@@ -229,12 +237,19 @@ try {
   // another skin's default just to promote an incomplete skin.
   for (const empty of [true, false]) {
     const partial = structuredClone(keyed);
+    partial.name = `Partial ${empty}`;
     partial.layers[0].locked = false;
     if (empty) partial.skins[0].slots[0].attachments = [];
     else partial.skins[0].slots = [];
     const file = `${dir}/partial-${empty}.json`;
     await writeFile(file, JSON.stringify(partial));
     await page.getByLabel("Project file").setInputFiles(file);
+    // The name marks when the opened document replaces the workspace, so the
+    // next click cannot target the previous tree while the file is parsed.
+    await page
+      .locator(".documentName")
+      .filter({ hasText: partial.name })
+      .waitFor();
     await page.locator(".tree").getByText("Joint 1", { exact: true }).click();
     await click("Setup");
     await click("Slots · 1");
