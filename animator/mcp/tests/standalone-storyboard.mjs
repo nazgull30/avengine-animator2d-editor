@@ -542,17 +542,8 @@ describe("composed storyboard tool over a real document", () => {
   });
 
   test("a sheet over the byte budget is refused with its measured size", async () => {
-    const big = composeStoryboard(
-      {
-        async call(name, args) {
-          if (name === "animator_native_preview") return stubRenderer({ size: { width: 512, height: 512 } }).render(name, args);
-          return store.call(name, args);
-        },
-      },
-      { mode: "standalone" },
-    );
     const failure = failureOf(
-      await big.call(STORYBOARD_TOOL, {
+      await tool.call(STORYBOARD_TOOL, {
         project: "storyboard",
         clip: "wave",
         sample_count: 2,
@@ -562,6 +553,38 @@ describe("composed storyboard tool over a real document", () => {
     assert.equal(failure.error.code, "image_budget_exceeded");
     assert.equal(failure.error.max_bytes, 1024);
     assert.ok(failure.error.bytes > 1024);
+  });
+
+  test("a render that disagrees with the frame map is refused", async () => {
+    const wrongTimes = composeStoryboard(
+      {
+        async call(name, args) {
+          if (name !== "animator_native_preview") return store.call(name, args);
+          const shifted = { ...args, times_s: args.times_s.map((time) => time + 0.5) };
+          return stubRenderer().render(name, shifted);
+        },
+      },
+      { mode: "standalone" },
+    );
+    const shifted = failureOf(
+      await wrongTimes.call(STORYBOARD_TOOL, { project: "storyboard", clip: "wave", sample_count: 2 }),
+    );
+    assert.equal(shifted.error.code, "preview_mismatch");
+    assert.match(shifted.error.message, /do not match the frame map/);
+    const wrongSize = composeStoryboard(
+      {
+        async call(name, args) {
+          if (name !== "animator_native_preview") return store.call(name, args);
+          return stubRenderer({ size: { width: 512, height: 512 } }).render(name, args);
+        },
+      },
+      { mode: "standalone" },
+    );
+    const sized = failureOf(
+      await wrongSize.call(STORYBOARD_TOOL, { project: "storyboard", clip: "wave", sample_count: 2 }),
+    );
+    assert.equal(sized.error.code, "preview_mismatch");
+    assert.match(sized.error.message, /returned 512x512/);
   });
 });
 
@@ -595,6 +618,14 @@ describe("storyboard argument validation", () => {
     invalid({ project: "p", clip: "wave", layout: { columns: 7 } }, /columns must be an integer/);
     invalid({ project: "p", clip: "wave", layout: { gutter: 2 } }, /unknown layout field gutter/);
     invalid({ project: "p", clip: "wave", image_budget: { max_bytes: 8 } }, /at least 1024/);
+    invalid(
+      { project: "p", clip: "wave", image_budget: { max_bytes: 4_718_593 } },
+      /max_bytes must not exceed 4718592/,
+    );
+    invalid(
+      { project: "p", clip: "wave", image_budget: { max_pixels: 3_145_729 } },
+      /max_pixels must not exceed 3145728/,
+    );
     invalid(
       { project: "p", clip: "wave", image_budget: { max_pixels: 4096, max_bytes: 4096, dpi: 2 } },
       /unknown image_budget field dpi/,
@@ -651,7 +682,14 @@ describe("storyboard argument validation", () => {
           return {
             content: [
               { type: "text", text: JSON.stringify({ ok: true, revision: 2, times_s: args.times_s }) },
-              { type: "image", data: png(128, 128).toString("base64"), mimeType: "image/png" },
+              {
+                type: "image",
+                data: png(
+                  args.columns * args.cell_width,
+                  Math.ceil(args.times_s.length / args.columns) * args.cell_height,
+                ).toString("base64"),
+                mimeType: "image/png",
+              },
             ],
           };
         },

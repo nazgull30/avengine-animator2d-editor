@@ -276,7 +276,10 @@ node animator/launcher/call.mjs animator_preview \
 
 Video prints `{ok, path, bytes, sha256, mime, format, preset}` and a capture
 prints `{ok, tool, path, bytes, sha256, mime, revision, width?, height?}`;
-neither receipt repeats image or video data. `--out` for a capture must name a
+a preview names its own dimensions and a storyboard names the fitted sheet
+layout (`layout.width`/`layout.height`) instead, so both receipts describe the
+file that was written. Neither receipt repeats image or video data. `--out` for
+a capture must name a
 `.png` file of at most 1024 characters, the destination directory must exist,
 and an existing file is refused with `output_exists` unless `--force` is given.
 The PNG is standard base64 `image/png` inside the bridge bound of 6 MiB of

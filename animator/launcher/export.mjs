@@ -916,8 +916,16 @@ export async function writePngToFile({
       mime: PNG_MIME,
       revision: envelope.revision,
     };
+    // A preview reports its own dimensions; the storyboard planner reports the
+    // fitted sheet layout instead, so both captures name the written size.
+    const layout = envelope.layout;
     for (const side of ["width", "height"]) {
-      const value = envelope[side];
+      const value =
+        Number.isSafeInteger(envelope[side]) && envelope[side] > 0
+          ? envelope[side]
+          : Number.isSafeInteger(layout?.[side]) && layout[side] > 0
+            ? layout[side]
+            : undefined;
       if (Number.isSafeInteger(value) && value > 0 && value <= 8192) {
         receipt[side] = value;
       }

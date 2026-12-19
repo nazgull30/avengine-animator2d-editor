@@ -5419,10 +5419,12 @@
           "properties": {
             "max_pixels": {
               "minimum": 1024,
+              "maximum": 3145728,
               "type": "integer"
             },
             "max_bytes": {
               "minimum": 1024,
+              "maximum": 4718592,
               "type": "integer"
             }
           },

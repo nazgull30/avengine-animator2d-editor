@@ -45,6 +45,8 @@ export const DEFAULT_CELL_PX = 256;
 export const DEFAULT_MAX_PIXELS = 2_000_000;
 /** Default encoded-image budget: 1.5 MB. */
 export const DEFAULT_MAX_BYTES = 1_500_000;
+/** Base64 PNG transport ceiling: 6 MiB of base64, as the bridge and CLI bound it. */
+export const MAX_IMAGE_BYTES = 4_718_592;
 /** Hard pixel ceiling, matching the native preview's sheet bound. */
 export const MAX_SHEET_PIXELS = MAX_SAMPLES * MAX_CELL_PX * MAX_CELL_PX;
 /** Default lifetime of one revision-bound frame map handle. */
@@ -115,6 +117,14 @@ function imageOf(result) {
 export function imageBytes(data) {
   const padding = data.endsWith("==") ? 2 : data.endsWith("=") ? 1 : 0;
   return Math.floor((data.length * 3) / 4) - padding;
+}
+
+/** Encoded PNG width and height read from its IHDR, or `null` when it is not one. */
+export function pngSize(data) {
+  const header = Buffer.from(data.slice(0, 48), "base64");
+  if (header.length < 24 || header.readUInt32BE(0) !== 0x89504e47) return null;
+  if (header.toString("ascii", 12, 16) !== "IHDR") return null;
+  return { width: header.readUInt32BE(16), height: header.readUInt32BE(20) };
 }
 
 /** A failure raised while planning, carrying its MCP error code. */
@@ -281,6 +291,10 @@ export function parseStoryboardArgs(args, { mode = "standalone" } = {}) {
       if (value === undefined) continue;
       if (typeof value !== "number" || !Number.isInteger(value) || value < 1024) {
         return { ok: false, message: `${key} must be an integer of at least 1024` };
+      }
+      const ceiling = key === "max_bytes" ? MAX_IMAGE_BYTES : MAX_SHEET_PIXELS;
+      if (value > ceiling) {
+        return { ok: false, message: `${key} must not exceed ${ceiling}` };
       }
     }
   }
@@ -712,6 +726,9 @@ export function composeStoryboard(
       revision: entry.revision,
       handle,
       expires_at_ms: entry.expires_at_ms,
+      // A replay reads one revision summary and nothing else, so it reports
+      // that cost rather than the plan's original discovery list.
+      discovery: ["animator_inspect"],
       cached: true,
     });
   }
@@ -770,9 +787,41 @@ export function composeStoryboard(
     const image = imageOf(rendered);
     if (!image) return fail(undefined, "preview_failed", "the preview renderer returned no image");
     const bytes = imageBytes(image.data);
-    const revision = Number.isSafeInteger(envelopeOf(rendered)?.revision)
-      ? envelopeOf(rendered).revision
+    const renderedEnvelope = envelopeOf(rendered);
+    const revision = Number.isSafeInteger(renderedEnvelope?.revision)
+      ? renderedEnvelope.revision
       : undefined;
+    const renderedTimes = Array.isArray(renderedEnvelope?.times_s)
+      ? renderedEnvelope.times_s
+      : null;
+    if (
+      renderedTimes !== null &&
+      (renderedTimes.length !== plan.times.length ||
+        renderedTimes.some(
+          (time, index) =>
+            typeof time !== "number" ||
+            Math.abs(time - plan.times[index]) > TIME_EPSILON_S,
+        ))
+    ) {
+      return fail(
+        revision,
+        "preview_mismatch",
+        `the preview sampled ${renderedTimes.length} times that do not match the frame map` +
+          ` [${plan.times.join(", ")}]; it reported [${renderedTimes.join(", ")}]`,
+      );
+    }
+    const sheet = pngSize(image.data);
+    if (sheet === null) {
+      return fail(revision, "preview_mismatch", "the preview returned bytes without a PNG header");
+    }
+    if (sheet.width !== layout.width || sheet.height !== layout.height) {
+      return fail(
+        revision,
+        "preview_mismatch",
+        `the preview returned ${sheet.width}x${sheet.height}, but the ${layout.columns}x${layout.rows}` +
+          ` layout of ${layout.cell_width}x${layout.cell_height} cells is ${layout.width}x${layout.height}`,
+      );
+    }
     if (bytes > request.image_budget.max_bytes) {
       return fail(
         revision,

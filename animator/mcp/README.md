@@ -494,10 +494,18 @@ The result is one bounded image plus a compact text envelope: `revision`,
 `irregular`, `layout`, `image` (`bytes`, `max_bytes`, `local_only`), the
 metadata tools it read in `discovery`, and one `frames` entry per cell with
 `index`, `cell`, `frame` at 24 fps, `time_s`, a readable `label` (`#18 0.750s`)
-and its `kind` or `wrapped`/`irregular` flags. `image_budget { max_pixels,
-max_bytes }` shrinks the cells and then the columns until the sheet fits, refuses
-a budget that cannot hold the smallest accepted sheet (`image_budget_exceeded`),
-and refuses a render that encodes above `max_bytes` with the measured size.
+and its `kind` or `wrapped`/`irregular` flags. The labels and timestamps are
+text in the frame map: the preview renderers paint the artwork only, so a
+sheet carries no glyphs and a reader pairs each cell with its label by index.
+The planner refuses a render that reports other times or another image size
+than the plan (`preview_mismatch`) instead of returning a frame map that does
+not describe the image. `image_budget { max_pixels, max_bytes }` shrinks the
+cells and then the columns until the sheet fits, refuses a budget that cannot
+hold the smallest accepted sheet (`image_budget_exceeded`), and refuses a
+render that encodes above `max_bytes` with the measured size. `max_pixels` is
+capped at the 12 x 512 x 512 sheet bound and `max_bytes` at the 4,718,592-byte
+base64 transport ceiling the bridge and the CLI both enforce, so a budget can
+never ask for a reply the transport would drop.
 
 The envelope also carries a `handle` of the form `sb-<revision>-<token>`.
 Passing `{ "handle": ... }` replays the stored frame map without a second render;
@@ -512,18 +520,27 @@ document is written and no history entry is created.
 
 ### Measured overhead
 
-Apple Silicon macOS, Node 24, the committed WebAssembly package and a stub
-renderer, so render time is excluded and only metadata discovery is counted:
+Apple Silicon macOS, Node 24, the committed Orbit project and `wave` (2 s,
+looping) rendered by both real owners: the editor's WebGPU clean capture over
+the bridge and the native preview sidecar over wgpu/Metal. Neither run uses a
+stub renderer. A four-cell 256 px sheet, so the image bytes are real artwork
+rather than a solid fill:
 
 ```text
-owl / blink:      inspect 6.6 ms 667 B, analyze 9.9 ms 999 B, 4 cells, loop end
-spineboy / idle:  inspect 42.4 ms 1499 B, analyze 7.4 ms 1206 B, 4 cells, loop end
-issues:           owl falls back to intervals, spineboy samples 3 peak times
+bridge:  1024x256 4 cells, PNG 104,915 B, text 890 B, base64 139,888 B
+native:  1024x256 4 cells, PNG  85,666 B, text 889 B, base64 114,224 B
+bridge discovery:  inspect 396 B, analyze 973 B, 4-7 ms per warm read
+native discovery:  inspect 458 B, analyze 971 B, 1-32 ms per warm read
+snapshot:         13,695 B (bridge) / 21,893 B (native) for the same document
 handle replay:    one inspect summary read, no render, no analyze
 ```
 
-So planning costs one to two bounded reads between 1.7 KB and 2.7 KB, against
-the 1.26 MB snapshot the same clip metadata would otherwise cost on the biped.
+So one sheet costs one to two bounded metadata reads between 0.8 KB and 1.4 KB
+and one render whose PNG is returned once as base64, against the 13.7 KB to
+21.9 KB snapshot the same clip metadata would otherwise cost. The text envelope
+stays under 1 KB on both owners. The byte counts are stable; the wall-clock
+figures vary with host load and a first analyze on a cold page also pays the
+WebAssembly start.
 
 ## Previewing and baking motion variants
 
@@ -2929,6 +2946,7 @@ node --test animator/mcp/tests/standalone-rig-summary.mjs # bounded rig summary 
 node --test animator/mcp/tests/standalone-preview-rollback.mjs # documented inspect, preview, commit and rollback round trip
 node --test animator/mcp/tests/standalone-native-preview.mjs # native preview arguments, containment, failures, immutable store and stdio dispatch
 node --test animator/mcp/tests/standalone-storyboard.mjs # storyboard frames, budgets, event/issue sampling and handle expiry
+node --test animator/mcp/tests/storyboard-native-preview.mjs # real sidecar sheet: cells, camera, frame map, handles and budgets (needs the built sidecar, skips without it)
 node --test animator/mcp/tests/standalone-export-json.mjs # JSON export reopens with the same sampled poses
 node --test animator/mcp/tests/targets-select-mesh.test.mjs # mesh weight pages through select
 node --test animator/mcp/tests/bridge-simulated-peer.mjs  # bridge wire and peer

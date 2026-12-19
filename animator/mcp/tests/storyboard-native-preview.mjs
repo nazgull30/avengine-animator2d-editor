@@ -1,0 +1,393 @@
+// End-to-end storyboard receipts over the real native preview sidecar.
+//
+// Unlike `standalone-storyboard.mjs`, nothing here is stubbed: the private
+// document store opens the committed Orbit project, `animator_native_preview`
+// spawns the prebuilt Rust sidecar and renders the sheet through wgpu, and
+// every capture check is a decoded-PNG text metric written under `runs/`.
+//
+// Coverage:
+//
+//   1. one budgeted sheet: decoded size equals the fitted layout, the encoded
+//      bytes stay inside `image_budget.max_bytes`, and every cell is distinct;
+//   2. a stable camera: the same times in another column layout produce the
+//      same cells, while a single-cell render fits its own camera and does not
+//      reproduce a cell of the shared sheet;
+//   3. the frame map matches the sheet: row-major cells, 24 fps frame numbers,
+//      readable labels and timestamps, and the measured interval marking;
+//   4. a one-sample request is one labelled cell;
+//   5. the revision-bound handle replays without a second sidecar spawn, is
+//      stale after an edit and expires after its lifetime;
+//   6. the byte budget refuses an oversized render with its measured size and
+//      a budget above the transport ceiling is refused before rendering.
+//
+//   node --test animator/mcp/tests/storyboard-native-preview.mjs
+//
+// The sidecar is not built here; without it the run reports that gap.
+
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { access, mkdir, readFile, writeFile } from "node:fs/promises";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { after, before, describe, test } from "node:test";
+
+import { decodePng, paintMetrics } from "../../editor/tests/png-metrics.mjs";
+import { composeNativePreview } from "../native-preview.mjs";
+import { createStandalone } from "../standalone.mjs";
+import { composeStoryboard, STORYBOARD_TOOL, TIMELINE_FPS } from "../storyboard.mjs";
+import { composeTargets } from "../server.mjs";
+
+const here = dirname(fileURLToPath(import.meta.url));
+const root = resolve(here, "../../..");
+const examplesRoot = join(root, "examples");
+const sidecar =
+  process.env.AVENGINE_ANIMATOR_NATIVE_PREVIEW ??
+  join(root, "runs/target/debug/avengine-animator-native-preview");
+const captureDir = join(root, "runs/storyboard-native");
+const SIDECAR_TTL_MS = 1_000;
+
+try {
+  await access(sidecar);
+} catch {
+  console.log(`skip: the native preview sidecar is not built at ${sidecar}`);
+  console.log(
+    'build it with: CARGO_TARGET_DIR="$PWD/runs/target" cargo build --offline ' +
+      "--manifest-path consumers/native-preview/Cargo.toml",
+  );
+  process.exit(0);
+}
+
+const document = await readFile(join(examplesRoot, "orbit/animator.ron"), "utf8");
+const textBytes = (result) => Buffer.byteLength(result.content[0].text, "utf8");
+const bodyOf = (result) => JSON.parse(result.content[0].text);
+const imageOf = (result) => result.content.find((item) => item?.type === "image");
+const digest = (pixels) => createHash("sha256").update(pixels).digest("hex").slice(0, 16);
+
+/** Cell-local pixel hash and painted metrics for one row-major sheet. */
+function cells(image, layout) {
+  const out = [];
+  for (let index = 0; index < layout.columns * layout.rows; index += 1) {
+    const column = index % layout.columns;
+    const row = Math.floor(index / layout.columns);
+    out.push(cellOf(image, layout, column, row));
+  }
+  return out;
+}
+
+function cellOf(image, layout, column, row) {
+  const { width, height, pixels } = image;
+  const cellWidth = layout.cell_width;
+  const cellHeight = layout.cell_height;
+  const rgba = Buffer.alloc(cellWidth * cellHeight * 4);
+  for (let y = 0; y < cellHeight; y += 1) {
+    const from = ((row * cellHeight + y) * width + column * cellWidth) * 4;
+    pixels.copy(rgba, y * cellWidth * 4, from, from + cellWidth * 4);
+  }
+  return {
+    hash: digest(rgba),
+    paint: paintMetrics({ width: cellWidth, height: cellHeight, pixels: rgba }),
+  };
+}
+
+/** Everything one storyboard answer measured, kept as text only. */
+function receipt(result, layout) {
+  const image = imageOf(result);
+  return {
+    text_bytes: textBytes(result),
+    base64_bytes: image.data.length,
+    image_bytes: Buffer.from(image.data, "base64").length,
+    decoded: decodePng(Buffer.from(image.data, "base64")),
+    layout,
+  };
+}
+
+describe("storyboard over the native preview sidecar", () => {
+  let store;
+  let tool;
+  let sidecarSpawns = 0;
+  let metadataCalls = [];
+  let snapshotBytes = 0;
+
+  before(async () => {
+    store = composeTargets(await createStandalone());
+    const opened = await store.call("animator_open", { content: document });
+    assert.equal(opened.isError, false, opened.content[0].text);
+    const owner = composeNativePreview(store, {
+      mode: "standalone",
+      env: {
+        AVENGINE_ANIMATOR_NATIVE_PREVIEW: sidecar,
+        AVENGINE_ANIMATOR_NATIVE_PREVIEW_ROOT: examplesRoot,
+      },
+    });
+    tool = composeStoryboard(
+      {
+        async call(name, args) {
+          const started = performance.now();
+          const result = await owner.call(name, args);
+          const elapsed = performance.now() - started;
+          if (name === "animator_native_preview") sidecarSpawns += 1;
+          else if (name !== STORYBOARD_TOOL) {
+            metadataCalls.push({ name, elapsed_ms: elapsed, text_bytes: textBytes(result) });
+          }
+          return result;
+        },
+        close: (...closeArgs) => owner.close(...closeArgs),
+      },
+      { mode: "standalone", ttlMs: SIDECAR_TTL_MS },
+    );
+    const snapshot = await store.call("animator_inspect", { mode: "snapshot" });
+    snapshotBytes = textBytes(snapshot);
+    await mkdir(captureDir, { recursive: true });
+  });
+
+  after(async () => {
+    await tool.close();
+  });
+
+  test("one budgeted sheet renders distinct cells inside its limits", async () => {
+    const budget = { max_pixels: 400_000, max_bytes: 300_000 };
+    const before = { spawns: sidecarSpawns, discovery: metadataCalls.length };
+    const result = await tool.call(STORYBOARD_TOOL, {
+      project: "orbit",
+      clip: "wave",
+      sample_count: 4,
+      image_budget: budget,
+    });
+    assert.equal(result.isError, false, result.content[0].text);
+    const body = bodyOf(result);
+    const layout = body.layout;
+    const measured = receipt(result, layout);
+    assert.equal(measured.decoded.width, layout.width);
+    assert.equal(measured.decoded.height, layout.height);
+    assert.ok(layout.pixels <= budget.max_pixels, `${layout.pixels} over the pixel budget`);
+    assert.ok(measured.image_bytes <= budget.max_bytes, `${measured.image_bytes} over the byte budget`);
+    assert.equal(body.image.bytes, measured.image_bytes);
+    assert.equal(body.image.local_only, true);
+    const measuredCells = cells(measured.decoded, layout);
+    const hashes = new Set(measuredCells.map((cell) => cell.hash));
+    assert.equal(hashes.size, measuredCells.length, "two cells rendered the same pixels");
+    for (const cell of measuredCells) {
+      assert.ok(cell.paint.coverage > 0, "a cell painted nothing");
+    }
+    assert.equal(sidecarSpawns - before.spawns, 1, "one sheet is one sidecar render");
+    const discovery = metadataCalls.slice(before.discovery);
+    assert.deepEqual(
+      discovery.map((call) => call.name),
+      ["animator_inspect", "animator_analyze"],
+    );
+    assert.deepEqual(body.discovery, ["animator_inspect", "animator_analyze"]);
+    assert.equal(body.loop_end, true);
+    assert.deepEqual(
+      body.frames.map((frame) => frame.time_s),
+      [0, 0.5, 1, 1.5],
+    );
+    const discoveryBytes = discovery.reduce((total, call) => total + call.text_bytes, 0);
+    assert.ok(
+      discoveryBytes < snapshotBytes,
+      `discovery cost ${discoveryBytes} B, a snapshot costs ${snapshotBytes} B`,
+    );
+    const receiptFile = {
+      clip: body.clip,
+      revision: body.revision,
+      layout,
+      image: body.image,
+      text_bytes: measured.text_bytes,
+      base64_bytes: measured.base64_bytes,
+      cell_hashes: measuredCells.map((cell) => cell.hash),
+      discovery: discovery.map((call) => ({
+        name: call.name,
+        elapsed_ms: Number(call.elapsed_ms.toFixed(1)),
+        text_bytes: call.text_bytes,
+      })),
+      snapshot_bytes: snapshotBytes,
+      frames: body.frames,
+    };
+    await writeFile(join(captureDir, "sheet.png"), Buffer.from(imageOf(result).data, "base64"));
+    await writeFile(join(captureDir, "receipt.json"), JSON.stringify(receiptFile, null, 2));
+    console.log(
+      `sheet: ${layout.width}x${layout.height}, ${layout.columns}x${layout.rows} cells at ` +
+        `${layout.cell_width}px, ${measured.image_bytes} B PNG, ${measured.text_bytes} B text, ` +
+        `discovery ${discoveryBytes} B (${discovery.map((call) => `${call.name} ${call.elapsed_ms.toFixed(1)}ms`).join(", ")})`,
+    );
+  });
+
+  test("the fitted camera is shared across every cell", async () => {
+    const times = [0, 0.5, 1, 1.5];
+    const four = bodyOf(
+      await tool.call(STORYBOARD_TOOL, {
+        project: "orbit",
+        clip: "wave",
+        times_s: times,
+        layout: { columns: 4, cell_width: 192, cell_height: 192 },
+      }),
+    );
+    const twoResult = await tool.call(STORYBOARD_TOOL, {
+      project: "orbit",
+      clip: "wave",
+      times_s: times,
+      layout: { columns: 2, cell_width: 192, cell_height: 192 },
+    });
+    const two = bodyOf(twoResult);
+    assert.equal(four.layout.columns, 4);
+    assert.equal(two.layout.columns, 2);
+    const fourResult = await tool.call(STORYBOARD_TOOL, {
+      project: "orbit",
+      clip: "wave",
+      times_s: times,
+      layout: { columns: 4, cell_width: 192, cell_height: 192 },
+    });
+    const fourCells = cells(decodePng(Buffer.from(imageOf(fourResult).data, "base64")), four.layout);
+    // The same times in another column layout keep every cell's pixels, so the
+    // camera is a property of the sampled set rather than of a cell.
+    const twoCells = cells(decodePng(Buffer.from(imageOf(twoResult).data, "base64")), two.layout);
+    assert.deepEqual(
+      fourCells.map((cell) => cell.hash),
+      twoCells.map((cell) => cell.hash),
+    );
+    // A single-cell render fits the camera to one pose, so it must not match
+    // the shared sheet cell; a per-cell refit inside a sheet would have matched.
+    const single = await tool.call(STORYBOARD_TOOL, {
+      project: "orbit",
+      clip: "wave",
+      times_s: [0.5],
+      layout: { cell_width: 192, cell_height: 192 },
+    });
+    const singleBody = bodyOf(single);
+    const singleCell = cells(
+      decodePng(Buffer.from(imageOf(single).data, "base64")),
+      singleBody.layout,
+    )[0];
+    assert.notEqual(singleCell.hash, fourCells[1].hash);
+    console.log(
+      `camera: 4x192 and 2x192 cells match, single-cell fit differs (${fourCells[1].hash} != ${singleCell.hash})`,
+    );
+  });
+
+  test("the frame map names every cell and marks irregular intervals", async () => {
+    const result = await tool.call(STORYBOARD_TOOL, {
+      project: "orbit",
+      clip: "wave",
+      times_s: [0, 0.1, 1.0],
+    });
+    const body = bodyOf(result);
+    assert.equal(body.sampling, "explicit");
+    assert.equal(body.regular, false);
+    assert.deepEqual(body.irregular, [
+      { from_s: 0, to_s: 0.1, gap_s: 0.1 },
+      { from_s: 0.1, to_s: 1, gap_s: 0.9 },
+    ]);
+    assert.deepEqual(
+      body.frames.map((frame) => frame.cell),
+      [
+        { column: 0, row: 0 },
+        { column: 1, row: 0 },
+        { column: 2, row: 0 },
+      ],
+    );
+    for (const frame of body.frames) {
+      assert.equal(frame.frame, Math.round(frame.time_s * TIMELINE_FPS));
+      assert.equal(frame.label, `#${frame.frame} ${frame.time_s.toFixed(3)}s`);
+      assert.match(frame.label, /^#\d+ \d\.\d{3}s$/);
+    }
+    assert.deepEqual(
+      body.frames.map((frame) => frame.label),
+      ["#0 0.000s", "#2 0.100s", "#24 1.000s"],
+    );
+    assert.equal(body.frames[1].irregular, true);
+    assert.equal(body.frames[2].irregular, true);
+    assert.equal(body.frames[0].irregular, undefined);
+    const image = decodePng(Buffer.from(imageOf(result).data, "base64"));
+    assert.equal(image.width, body.layout.width);
+    assert.equal(image.height, body.layout.height);
+    console.log(`frame map: ${body.frames.map((frame) => frame.label).join(" | ")}`);
+  });
+
+  test("a one-sample request renders exactly one labelled cell", async () => {
+    const result = await tool.call(STORYBOARD_TOOL, {
+      project: "orbit",
+      clip: "wave",
+      times_s: [0.75],
+    });
+    const body = bodyOf(result);
+    assert.equal(body.sample_count, 1);
+    assert.equal(body.layout.columns, 1);
+    assert.equal(body.layout.rows, 1);
+    assert.deepEqual(body.frames, [
+      {
+        index: 0,
+        cell: { column: 0, row: 0 },
+        frame: 18,
+        time_s: 0.75,
+        label: "#18 0.750s",
+      },
+    ]);
+    const image = decodePng(Buffer.from(imageOf(result).data, "base64"));
+    assert.equal(image.width, body.layout.cell_width);
+    assert.equal(image.height, body.layout.cell_height);
+  });
+
+  test("the handle replays, goes stale and expires", async () => {
+    const first = bodyOf(
+      await tool.call(STORYBOARD_TOOL, {
+        project: "orbit",
+        clip: "wave",
+        times_s: [0, 1],
+      }),
+    );
+    const spawns = sidecarSpawns;
+    const replay = await tool.call(STORYBOARD_TOOL, { handle: first.handle });
+    const replayBody = bodyOf(replay);
+    assert.equal(replay.isError, false, replay.content[0].text);
+    assert.equal(replayBody.cached, true);
+    assert.deepEqual(replayBody.frames, first.frames);
+    assert.deepEqual(replayBody.layout, first.layout);
+    assert.equal(sidecarSpawns, spawns, "a replay rendered again");
+    const edit = await store.call("animator_apply", {
+      base_revision: first.revision,
+      command: {
+        type: "set_keyframe",
+        clip: "wave",
+        node: "forearm.R",
+        channel: "rotation",
+        time_s: 0.5,
+        value: 0.25,
+        interpolation: { mode: "linear" },
+      },
+    });
+    assert.equal(edit.isError, false, edit.content[0].text);
+    const stale = await tool.call(STORYBOARD_TOOL, { handle: first.handle });
+    assert.equal(stale.isError, true);
+    assert.equal(bodyOf(stale).error.code, "handle_stale");
+    await new Promise((done) => setTimeout(done, SIDECAR_TTL_MS + 100));
+    const expired = await tool.call(STORYBOARD_TOOL, { handle: first.handle });
+    assert.equal(bodyOf(expired).error.code, "handle_expired");
+    const unknown = await tool.call(STORYBOARD_TOOL, { handle: "sb-9-deadbeef" });
+    assert.equal(bodyOf(unknown).error.code, "handle_expired");
+    console.log(`handle: replay ${first.handle}, stale and expired refused`);
+  });
+
+  test("an oversized render and an oversized budget are refused", async () => {
+    const small = await tool.call(STORYBOARD_TOOL, {
+      project: "orbit",
+      clip: "wave",
+      times_s: [0, 1],
+      image_budget: { max_bytes: 1024 },
+    });
+    assert.equal(small.isError, true);
+    const failure = bodyOf(small);
+    assert.equal(failure.error.code, "image_budget_exceeded");
+    assert.equal(failure.error.max_bytes, 1024);
+    assert.ok(failure.error.bytes > 1024, `${failure.error.bytes} did not exceed 1024`);
+    const tooBig = await tool.call(STORYBOARD_TOOL, {
+      project: "orbit",
+      clip: "wave",
+      times_s: [0, 1],
+      image_budget: { max_bytes: 8_000_000 },
+    });
+    assert.equal(tooBig.isError, true);
+    assert.match(bodyOf(tooBig).error.message, /max_bytes must not exceed 4718592/);
+    console.log(
+      `budget: refused ${failure.error.bytes} B over 1024, and 8000000 B above the transport ceiling`,
+    );
+  });
+});
