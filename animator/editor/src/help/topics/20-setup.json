@@ -40,7 +40,7 @@
         "title": "Safety rules and undo",
         "paragraphs": [
           "Joint identifiers stay fixed once created. Roots, parents of other joints, and joints referenced by constraints, slots, masks, poses or clips cannot be deleted.",
-          "Each **Place joint**, **Apply joint**, **Mirror**, **Bind part** and **Apply pivot** action is one undo step. A locked joint disables placement, mirroring, binding and joint edits until you press **Unlock joint**, and the **Locks** section lists every locked joint."
+          "Each **Place joint**, **Apply joint**, **Mirror**, **Bind part**, **Apply pivot** and **Delete joint** action is one undo step. A leaf joint that no slot, clip, pose, mask or constraint uses can be deleted: press **Delete joint**, confirm, and press **Undo** to restore it. A locked joint disables placement, mirroring, binding, deletion and joint edits until you press **Unlock joint**, and the **Locks** section lists every locked joint."
         ]
       },
       {

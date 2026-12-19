@@ -501,7 +501,7 @@ node --test tests/editor-camera.mjs        # camera, picking, DPR, mirror, pan
 npm run build:pages                       # emits webgpu/ and webgl2/ for every built package
 node tests/webgpu-stage.mjs               # production pixels, legacy stored value, device recovery, failures
 node tests/webgl2-stage.mjs               # real editor on the fallback backend
-node tests/skeleton-edit.mjs              # Placement, chain parenting, mirror, bind, pivot and locks
+node tests/skeleton-edit.mjs              # Placement, chain parenting, mirror with Y reflection at fit, bind, pivot, deletion and locks, both editions
 node tests/webgl2-fallback.mjs            # built fallback under a nested path, restore
 node tests/tank-stage-recovery.mjs        # tank opens after project switches, WebGPU and WebGL2, pixels
 NODE_PATH="$PWD/../../runs/node_modules" node tests/rust-stage-grid.mjs  # composited backdrop, grid, axes and guide order on both Rust backends
