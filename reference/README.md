@@ -153,7 +153,7 @@ Tolerances are per product and deliberately small:
 
 | Product | Coverage | Grid L1 | Bounding box | Mean colour | Cell colour (mean / peak) | Why |
 | --- | --- | --- | --- | --- | --- | --- |
-| stage | 0.4% | 1% of coverage | exact | 2 levels | 2 / 12 levels | Same SwiftShader rasteriser, same fitted zoom |
+| stage | 0.4% | 1% of coverage | exact | 2 levels | 2 / 12 levels | Same SwiftShader rasteriser and fitted zoom; follows the recording Chromium build, see below |
 | PNG sequence | 0.4% | 1% of coverage | exact | 2 levels | 2 / 12 levels | Lossless RGBA at a fixed preset |
 | WebM | 4% | 8% of coverage | 2 px | 12 levels | 10 / 40 levels | VP8 quantises 8x8 blocks and re-scales colour |
 
@@ -173,6 +173,20 @@ documented tolerances, its widest cross-product coverage pair is `fabric#25` at
 the documented bounds. A filtered run of `shear` reproduces its WebM probes 13
 and 23 with zero mean drift and probe 13 presents the media time `0.500 s` the
 parity capture uses.
+
+The stage numbers are tied to the Chromium build that recorded them, like the
+WebM colour model below. Both browsers present the same fitted 760x395 stage
+through the WebGL2 SwiftShader backend, expose no WebGPU adapter and publish
+the same view, yet Chromium 160 no longer paints a pixel whose centre sits
+inside a triangle by less than about 0.03 px. Three stage frames land on that
+boundary: `stage:chain@24` moves from row 173 to 174 (edge at device y
+173.472), `stage:marionette@18` from row 48 to 49 (48.476) and `stage:shear@0`
+loses its bottom row 244 (244.521), 424 pixels across the panel. Sampling the
+same documents and clips from the committed WebAssembly package at the
+published view reproduces the same world bounds to within 1e-4 units, so the
+poses and the fitted zoom did not move: the stage, and the few PNG coverage
+levels beside it, follow the rasteriser rather than the artwork. They were
+re-recorded on the newer build with the tolerances unchanged.
 
 Regenerate the snapshot after an intended pose or renderer change:
 
