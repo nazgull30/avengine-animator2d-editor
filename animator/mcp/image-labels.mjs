@@ -384,6 +384,44 @@ export function paintLabels(image, { layout, frames }) {
 }
 
 /**
+ * Paint labelled chips at explicit rectangles on a decoded image.
+ *
+ * A comparison sheet places a column header above the artwork and one row
+ * label below each side, rather than a band below every cell. Every chip
+ * carries its own geometry, so a narrow row label can use a smaller font than
+ * the column header without moving a glyph off its chip.
+ *
+ * @param {{width: number, pixels: Buffer}} image Decoded or composed image.
+ * @param {ReadonlyArray<{rect: object, geometry: object, lines: string[], ink?: number[]}>} chips
+ *   Chips to fill and label, in paint order.
+ * @returns {{image: object, geometry: object, chips: object[], texts: string[][]}}
+ *   The same image, one chip rectangle per label and the painted lines.
+ */
+export function paintChips(image, chips) {
+  const geometry = chips[0]?.geometry ?? labelGeometry({ cell_width: 64, cell_height: 64, max_chars: 1 });
+  const painted = [];
+  const texts = [];
+  for (const chip of chips) {
+    const { rect, lines, ink = INK } = chip;
+    fillRect(image.pixels, image.width, rect, CHIP);
+    lines.forEach((line, index) => {
+      drawText(
+        image.pixels,
+        image.width,
+        chip.geometry,
+        line,
+        rect.x + chip.geometry.padding,
+        rect.y + chip.geometry.padding + index * (chip.geometry.glyph_height + chip.geometry.line_gap),
+        ink,
+      );
+    });
+    painted.push(rect);
+    texts.push(lines);
+  }
+  return { image, geometry, chips: painted, texts };
+}
+
+/**
  * Read the label text back out of one sheet, cell by cell.
  *
  * Every glyph pixel is sampled at the centre of its scaled cell, so a label read
