@@ -5529,6 +5529,295 @@
     }
   },
   {
+    "name": "animator_motion_library",
+    "description": "Standalone-only file-backed motion library over saved editable clip snapshots: context, bounded list, read with provenance, save at a revision, retarget an entry into a new clip as one undoable edit, or remove an entry.",
+    "inputSchema": {
+      "type": "object",
+      "description": "Saved motion snapshots below the configured project root. Save and apply need the current base_revision; a transfer keeps the source document text and its clip id, so a later retarget resolves the same rig. Never lists clip bodies and never touches a path from an argument.",
+      "additionalProperties": false,
+      "required": [
+        "action"
+      ],
+      "properties": {
+        "action": {
+          "enum": [
+            "context",
+            "list",
+            "read",
+            "remove",
+            "save",
+            "apply"
+          ]
+        },
+        "source": {
+          "enum": [
+            "saved"
+          ],
+          "description": "Only the saved store exists in a private session; there is no bundled catalog."
+        },
+        "query": {
+          "type": "string",
+          "maxLength": 200,
+          "description": "Case-insensitive substring in label, clip ID, entry ID or category."
+        },
+        "category": {
+          "enum": [
+            "idle",
+            "walk",
+            "run",
+            "attack",
+            "hit",
+            "death",
+            "jump",
+            "other"
+          ]
+        },
+        "offset": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 50,
+          "default": 20
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-z0-9][a-z0-9_-]{0,127}$",
+          "description": "Entry ID; save generates one when it is omitted."
+        },
+        "updated_at": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Pin the stored entry's timestamp from list or save."
+        },
+        "expected_updated_at": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Refuse a save or remove when the stored entry changed since it was listed."
+        },
+        "include_document": {
+          "type": "boolean",
+          "default": false,
+          "description": "Return the stored RON text; a read without it returns metadata and provenance only."
+        },
+        "base_revision": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "clip": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "Existing clip ID to save from the open document."
+        },
+        "file_name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512,
+          "description": "Provenance text recorded with the entry; never a path."
+        },
+        "overwrite": {
+          "type": "boolean",
+          "description": "Replace the entry that already owns this label instead of failing."
+        },
+        "target_clip": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "New clip ID in the open document."
+        },
+        "node_map": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string",
+            "minLength": 1
+          },
+          "description": "Source joint ID to target joint ID overrides for the suggested map. Distinct targets required."
+        },
+        "included_nodes": {
+          "type": "array",
+          "maxItems": 512,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "description": "Source joint IDs for a partial transfer; only these transform tracks move, ancestors are mapped for hierarchy and source tracks outside the selection may stay unmapped."
+        },
+        "bake_fps": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 120,
+          "description": "Required when the stored clip has active modifiers. Applies to a scratch copy only."
+        },
+        "target_stack": {
+          "enum": [
+            "live",
+            "suppress"
+          ],
+          "description": "Required for active target modifiers. Keep live or suppress on the new clip only."
+        }
+      },
+      "oneOf": [
+        {
+          "properties": {
+            "action": {
+              "const": "context"
+            },
+            "source": false,
+            "query": false,
+            "category": false,
+            "offset": false,
+            "limit": false,
+            "id": false,
+            "updated_at": false,
+            "expected_updated_at": false,
+            "include_document": false,
+            "base_revision": false,
+            "label": false,
+            "clip": false,
+            "file_name": false,
+            "overwrite": false,
+            "target_clip": false,
+            "included_nodes": false,
+            "node_map": false,
+            "bake_fps": false,
+            "target_stack": false
+          }
+        },
+        {
+          "properties": {
+            "action": {
+              "const": "list"
+            },
+            "id": false,
+            "updated_at": false,
+            "expected_updated_at": false,
+            "include_document": false,
+            "base_revision": false,
+            "label": false,
+            "clip": false,
+            "file_name": false,
+            "overwrite": false,
+            "target_clip": false,
+            "included_nodes": false,
+            "node_map": false,
+            "bake_fps": false,
+            "target_stack": false
+          }
+        },
+        {
+          "properties": {
+            "action": {
+              "const": "read"
+            },
+            "source": false,
+            "query": false,
+            "category": false,
+            "offset": false,
+            "limit": false,
+            "expected_updated_at": false,
+            "base_revision": false,
+            "label": false,
+            "clip": false,
+            "file_name": false,
+            "overwrite": false,
+            "target_clip": false,
+            "included_nodes": false,
+            "node_map": false,
+            "bake_fps": false,
+            "target_stack": false
+          },
+          "required": [
+            "id"
+          ]
+        },
+        {
+          "properties": {
+            "action": {
+              "const": "remove"
+            },
+            "source": false,
+            "query": false,
+            "category": false,
+            "offset": false,
+            "limit": false,
+            "updated_at": false,
+            "include_document": false,
+            "base_revision": false,
+            "label": false,
+            "clip": false,
+            "file_name": false,
+            "overwrite": false,
+            "target_clip": false,
+            "included_nodes": false,
+            "node_map": false,
+            "bake_fps": false,
+            "target_stack": false
+          },
+          "required": [
+            "id"
+          ]
+        },
+        {
+          "properties": {
+            "action": {
+              "const": "save"
+            },
+            "source": false,
+            "query": false,
+            "offset": false,
+            "limit": false,
+            "updated_at": false,
+            "include_document": false,
+            "target_clip": false,
+            "included_nodes": false,
+            "node_map": false,
+            "bake_fps": false,
+            "target_stack": false
+          },
+          "required": [
+            "base_revision",
+            "label",
+            "clip"
+          ]
+        },
+        {
+          "properties": {
+            "action": {
+              "const": "apply"
+            },
+            "source": false,
+            "query": false,
+            "category": false,
+            "offset": false,
+            "limit": false,
+            "expected_updated_at": false,
+            "include_document": false,
+            "label": false,
+            "clip": false,
+            "file_name": false,
+            "overwrite": false
+          },
+          "required": [
+            "base_revision",
+            "id",
+            "target_clip"
+          ]
+        }
+      ]
+    }
+  },
+  {
     "name": "animator_motion",
     "description": "Discover, preview or apply one parametric motion template or expressive pose preset on the loaded rig. catalogue lists the closed template and preset tables plus which templates this rig supports; preview returns the resolved clip identity, every absolute key time and the channels it would key without writing; apply writes one new tagged clip, or one full pose, as a single revision and one undo step, and refuses an existing clip id.",
     "inputSchema": {
@@ -5948,6 +6237,49 @@
           "type": "object"
         }
       }
+    }
+  },
+  {
+    "name": "animator_project",
+    "description": "Open, save or report one RON or JSON project file by relative path below the absolute allowed root in AVENGINE_ANIMATOR_MCP_PROJECT_ROOT. Standalone only; with the variable unset every call answers project_unavailable and no file is read or written. operation context returns {ok,root,operations,formats,loaded,revision,path,format,saved_revision,dirty,bytes,sha256,changed_on_disk,limits} as the stable project context. operation open reads one existing relative path and loads its text through animator_open, so parsing, validation, revision 0, history reset and checkpoints stay the store's behaviour; the file's UTF-8 bytes and SHA-256 are recorded. operation save requires base_revision and writes the current animator_export text atomically: a temporary file in the target directory, fsync and rename, so the target is the old file or the complete new one. A save never touches the document, revision, authoring locks or the undo stacks. Paths must stay below the root: absolute paths, drive prefixes, backslashes and .. segments answer path_escape, an existing path is canonicalized with realpath and must stay inside the root, a new path is canonicalized through its existing parent and may not be a symbolic link. A target this session did not open needs overwrite true to be replaced and create true to be created, an existing file the session did not open answers target_exists, and a target whose SHA-256 no longer matches the recorded fingerprint answers external_edit; a stale base_revision answers revision_conflict. Unknown arguments, a bad operation and a missing path answer invalid_argument or path_required, unreadable input answers file_not_found, read_failed or not_text, and a failed write answers write_failed with the previous file intact.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "base_revision": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "create": {
+          "type": "boolean"
+        },
+        "format": {
+          "enum": [
+            "ron",
+            "json"
+          ],
+          "type": "string"
+        },
+        "operation": {
+          "enum": [
+            "context",
+            "open",
+            "save"
+          ],
+          "type": "string"
+        },
+        "overwrite": {
+          "type": "boolean"
+        },
+        "path": {
+          "maxLength": 1024,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "operation"
+      ],
+      "type": "object"
     }
   },
   {

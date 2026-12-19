@@ -2,8 +2,11 @@
 
 Local Model Context Protocol (MCP) server for the animator editor, written in
 Node ESM as `server.mjs`. One process owns exactly one optional document store,
-performs no network, shell, disk or arbitrary file access of its own, and keeps
-no state between processes. It needs Node 22.12+ and nothing else: the document
+performs no network, no shell and no file access of its own, and keeps no state
+between processes. The one filesystem surface is the opt-in
+[`animator_project`](#filesystem-projects) tool: it reads and writes a project
+file only when the host names an absolute allowed root, and reads or writes
+nothing at all otherwise. It needs Node 22.12+ and nothing else: the document
 store and runtime sampler arrive as the prebuilt WebAssembly package in
 [`../crates/wasm/pkg`](../crates/wasm/README.md), so running the editor and its
 MCP server requires no Rust toolchain.
@@ -33,6 +36,11 @@ bridge mode resolves the same scope from the editor selection instead.
 `AVENGINE_ANIMATOR_MCP_SCOPED_EDITING=1` (or `true`) is the host's explicit
 opt-in to strict scoped editing: every write that cannot be proven inside that
 clip and mask is then refused before the store is touched.
+`AVENGINE_ANIMATOR_MCP_PROJECT_ROOT` is the absolute allowed root of the
+standalone-only [`animator_project`](#filesystem-projects) tool: when it is set,
+that tool opens and saves RON and JSON project files by relative path below it,
+and when it is unset or not absolute every call answers `project_unavailable`
+and no file is touched.
 `AVENGINE_ANIMATOR_NATIVE_PREVIEW` optionally names the absolute prebuilt native
 preview sidecar and `AVENGINE_ANIMATOR_NATIVE_PREVIEW_ROOT` the absolute allowed
 project root; with that root, standalone `animator_native_preview` renders the
@@ -60,16 +68,18 @@ host sets these; no tool argument chooses the executable or the root.
 | `reach.mjs` | Closed argument, document and sample helpers for the additive `animator_reach` tool |
 | `preview.mjs` | Bounded document diff for `animator_apply { preview: true }` and the two-proposal sample comparison |
 | `native-preview.mjs` | Standalone-only `animator_native_preview`: strict arguments, allowed-root containment and the prebuilt Rust sidecar |
+| `motion-library.mjs` | Standalone-only `animator_motion_library`: the root-contained, lock-serialised snapshot store, joint-map suggestion and the retarget transfer composed over the document tools |
 | `parametric-motion.mjs` | Rig role resolution, the eight parametric templates, the 26 pose presets and the payload builders behind the standalone-only `animator_motion` |
 | `native-preview-discovery.mjs` | Sidecar discovery, the explicit override and the `{"capabilities": true}` probe: `resolveSidecar`, `describeNativePreview` and the diagnostics CLI |
 | `storyboard.mjs` | `animator_storyboard`: pure frame-map planning, image budget and the revision-bound handle over either preview owner |
 | `comparison.mjs` | `animator_compare`: synchronized two-row planning, header/footer labelling and the bounded sheet over either preview owner |
+| `project.mjs` | Standalone-only `animator_project`: the opt-in allowed root, relative-path containment, format detection, atomic save and the external-edit and overwrite refusals |
 | `storyboard-detail.mjs` | `animator_storyboard` details: a crop, neighbouring poses or an onion skin copied out of one stored sheet capture without rendering again |
 | `image-labels.mjs` | PNG reader/writer, 5x7 label font and the caption bands a storyboard cell or a comparison sheet composes around artwork, plus the crop and onion detail renderers |
 | `frame-selection.mjs` | Representative frame selection for `animator_storyboard`: category mapping over summary peaks, motion-report findings and contact windows, an even-context reservation and a bounded cell budget |
 | `bridge.mjs` | Loopback WebSocket client transport; `createBridge()` |
 | `bridge-protocol.mjs`, `bridge-validators.mjs` | Bridge wire types, framing, auth and argument/result validation |
-| `tools.json` | The single copy of the canonical `tools/list` definitions, mode-only tools last |
+| `tools.json` | The single copy of the twenty-six `tools/list` definitions, mode-only tools last |
 | `tests/` | Node test suites, including the optional external-oracle parity check |
 
 Both owner factories resolve to `{ call(name, args), close() }`, where
@@ -86,22 +96,23 @@ must be pure JavaScript with no native addon, and is shipped from
 
 ## Tools
 
-`tools/list` advertises every definition in `tools.json`. Standalone mode
-filters the six bridge-only names and advertises the tools it can actually
-serve, including `animator_native_preview` and `animator_motion`; bridge mode
-filters those two standalone-only names and advertises the remaining ones,
-including `animator_preview`,
-`animator_export_video`, `animator_view`, `animator_assets`, `animator_library`
-and `animator_screenshot`. The nine standalone tools keep their names, arguments,
-results and error codes; the additive names, `animator_checkpoint`,
-`animator_reach`, `animator_variants`, `animator_native_preview`,
-`animator_motion`, `animator_storyboard` and `animator_compare` are the only
-additions, with no protocol revision change. `animator_native_preview` is a
-standalone-only name because a connected editor already serves
-`animator_preview` from its live stage, and `animator_motion` is standalone-only
-because the parametric layer needs the private document store. The one additive argument is
+`tools/list` advertises all twenty-six definitions. Standalone mode filters
+the six bridge-only names and advertises the twenty tools it can actually
+serve, including `animator_native_preview`, `animator_motion_library`,
+`animator_motion` and `animator_project`; bridge mode filters those four
+standalone-only names and advertises the other twenty-two,
+including `animator_preview`, `animator_export_video`, `animator_view`,
+`animator_assets`, `animator_library` and `animator_screenshot`. The nine
+standalone tools keep their names, arguments, results and error codes; the
+additive names, `animator_checkpoint`, `animator_reach`, `animator_variants`,
+`animator_native_preview`, `animator_motion_library`, `animator_motion`,
+`animator_storyboard`, `animator_compare` and `animator_project` are the only
+additions, with no protocol revision change. `animator_native_preview`,
+`animator_motion_library` and `animator_project` are standalone-only names
 because a connected editor already serves `animator_preview` from its live
-stage. The one additive argument is
+stage, keeps browser-local motions behind its own `animator_library` and owns
+its own project files; `animator_motion` is standalone-only because the
+parametric layer needs the private document store. The one additive argument is
 `animator_apply`'s optional `preview` switch, together with the `variants` and
 `sample` members that compare two proposals; each changes nothing when it is
 omitted. See [Previewing a batch](#previewing-a-batch) and
@@ -172,6 +183,9 @@ Stable error codes match the document store: `stale_revision`,
   with `{`; otherwise RON). Success replaces the session store at revision `0`
   and returns compact `{ ok, revision, format, summary }` counts and ids, not
   the document body. Failure leaves the existing session store untouched.
+  Without `content`, the standalone-only
+  [`animator_project`](#filesystem-projects) tool reads the same text from a
+  file below the configured root and loads it through this tool.
 - `animator_inspect { mode? }` — `mode: "summary"` (default) returns
   `{ ok, revision, summary }`; explicit `mode: "snapshot"` returns
   `{ ok, revision, document }`; explicit `mode: "order"` returns
@@ -491,6 +505,13 @@ Stable error codes match the document store: `stale_revision`,
   the reopened document is byte-identical. Only non-default fields are written,
   so a blend mode of `normal` and a unit spring mass stay omitted. See
   [`tests/standalone-export-json.mjs`](tests/standalone-export-json.mjs).
+- `animator_project { operation, path?, base_revision?, format?, create?, overwrite? }`
+  — standalone only. `context` reports the [filesystem project
+  context](#filesystem-projects), `open` loads one RON or JSON file by relative
+  path below the configured allowed root, and `save` writes the current
+  document there in one atomic replacement. Both open and save take a path
+  relative to that root, and a refusal leaves the document, the file and the
+  history untouched.
 - `animator_generate { base_revision, kind, request }` — generate one editable
   schema v1 clip with the runtime procedural authoring API and insert it into
   the loaded document. `kind` is exactly `"breathing"`, `"walk_cycle"`,
@@ -654,6 +675,109 @@ authored, and a leg that is not a two-link chain refuses it with
 `unsupported_limb_chain`, so an unsupported rig is reported instead of guessed.
 A rig with no authored role answers an empty annotation page. Mapping a role
 label to a binding automatically is still caller work.
+## Filesystem projects
+
+`animator_project` is the only tool that reads or writes a file, it is
+standalone-only, and it is off until the host sets
+`AVENGINE_ANIMATOR_MCP_PROJECT_ROOT` to an absolute directory. With the variable
+unset, empty or not absolute every call answers `project_unavailable` with that
+variable named and the in-memory `animator_open { content }` /
+`animator_export { format }` pair stays the only way to move a document.
+Setting the variable is the whole opt-in; it is never read from a tool
+argument, and bridge mode neither composes the tool nor advertises it.
+
+The operations are `context`, `open` and `save`, and they never replace a
+document operation:
+
+- `context` is the stable project context sibling tools can rely on. It writes
+  nothing and always answers `ok: true` when the root is configured:
+
+  ```json
+  {
+    "ok": true,
+    "root": "/absolute/allowed/root",
+    "operations": ["context", "open", "save"],
+    "formats": ["ron", "json"],
+    "loaded": true,
+    "revision": 2,
+    "path": "project/animator.ron",
+    "format": "ron",
+    "saved_revision": 1,
+    "dirty": true,
+    "bytes": 48213,
+    "sha256": "9c1f...",
+    "changed_on_disk": false,
+    "limits": { "max_path_chars": 1024, "max_file_bytes": 33554432 }
+  }
+  ```
+
+  `revision` is the store revision while a document is loaded and `null`
+  otherwise.
+  `path`, `format`, `saved_revision`, `bytes` and `sha256` describe the one file
+  this session opened or last saved, or are `null`. `dirty` is true when the
+  loaded revision is not the saved one. `changed_on_disk` is true when the file
+  no longer matches the recorded SHA-256, `false` when it still does, and
+  `null` before the first open or save.
+- `open { path }` reads one UTF-8 file at or below 32 MiB and loads its text
+  through `animator_open`, so parsing, validation, revision `0`, the history
+  reset and the empty checkpoint namespace stay the store's behaviour, and a
+  refused file leaves the loaded document and its history untouched. The format
+  comes from the content exactly as for `animator_open` (`{` starts JSON), a
+  leading UTF-8 BOM is dropped, and the reply is
+  `{ ok, revision, format, path, root, bytes, sha256, summary }`. Opening
+  replaces the session's file binding, so a later save without a path writes
+  that file.
+- `save { base_revision, path?, format?, create?, overwrite? }` exports the
+  current document with `animator_export` at the revision it reads and writes
+  those exact bytes, one atomic replacement: a temporary sibling file, `fsync`
+  and `rename`, so a reader sees the old file or the complete new one, and a
+  failed write removes the temporary file and leaves the previous file intact.
+  The reply is
+  `{ ok, revision, format, path, root, bytes, sha256, created }`. A save adds
+  no revision, pushes no undo state and does not touch authoring locks, so
+  undo, redo and every lock behave exactly as they did before the save. Without
+  a `path` it writes the bound file; `format` defaults to the bound format and
+  otherwise to the `.ron` or `.json` extension, and an unknown extension is
+  `format_required`. A save that names a path becomes the session's new bound
+  file, so the next save without a path writes it too.
+
+Paths always use `/` as the separator. The argument must be relative and may
+not contain a `..` segment, a NUL, a backslash or a drive prefix; anything else
+is `path_escape` or `invalid_argument`. An existing path is canonicalized with
+`realpath` and must stay below the canonical root, so a symlinked file or
+directory cannot escape it. A new path is canonicalized through its existing
+parent directory, which must already be inside the root, and its final
+component may not be a symbolic link, so a save never follows a link out of the
+root. Files, directories and symbolic links outside the root are unreadable and
+unwritable through this tool.
+
+Two further refusals keep the file on disk intact:
+
+- a save to a path this session did not open or save needs `overwrite: true`,
+  and a path that does not exist yet needs `create: true`; a target that exists
+  without `overwrite` is `target_exists`, a missing one without `create` is
+  `file_not_found`, and `create` with `overwrite` is `invalid_argument`;
+- a save re-reads the bound target and compares its SHA-256 with the
+  fingerprint recorded at the last open or save. A different document on disk,
+  or a bound target that disappeared, is `external_edit` and is never
+  overwritten; reopen it to accept the outside edit.
+
+`base_revision` is required on a save and is compared with the revision of the
+text that would be written, so a concurrent edit is `revision_conflict` with
+`expected` and `actual`, the same optimistic guard `animator_apply` uses.
+Unreadable input is `file_not_found`, `read_failed`, `not_text` or
+`file_too_large`; an invalid root is `project_unavailable`; and any filesystem
+write error is `write_failed`. Under strict scoped editing
+(`AVENGINE_ANIMATOR_MCP_SCOPED_EDITING=1`) a save is refused with
+`unscoped_write`, because a whole-project file write cannot be proven to address
+the authorized clip and mask, while `open` still passes through the same store
+load the scope layer already gates.
+
+The tool never opens a browser or a socket: it reads and writes the one file
+and delegates every document operation to the owner below it, so no bridge,
+launcher or port is involved. See
+[`tests/standalone-project.mjs`](tests/standalone-project.mjs) for the disk
+reopen, overwrite, external-edit, failed-write and browser-free checks.
 
 ## Storyboarding a clip
 
@@ -3601,6 +3725,89 @@ AVENGINE_ANIMATOR_NATIVE_PREVIEW_ROOT="$PWD/examples" \
   node animator/mcp/server.mjs
 ```
 
+### Standalone motion library
+
+`tools/list` advertises `animator_motion_library` only in standalone mode. It is
+the private-session counterpart of the bridged `animator_library`: a connected
+editor keeps motions in its own browser database, while a private session keeps
+them as files below one host-configured root. There is no bundled catalog, so
+`source` is fixed to `saved` and the tool never reads an example project.
+
+The whole opt-in is one environment variable, the same root the standalone
+project files use, with the same absolute-path, existing-directory and
+canonical-`realpath` checks:
+
+```sh
+AVENGINE_ANIMATOR_MCP_PROJECT_ROOT="$PWD/my-project" node animator/mcp/server.mjs
+```
+
+Unset, empty or relative leaves every read and write off and answers
+`library_unavailable`; starting the server is unaffected. Inside that root the
+store owns `.animator/motion-library/index.json` plus one
+`.animator/motion-library/payloads/<id>.json` per entry, so listing never reads a
+snapshot body. The library directory is canonicalized once per call and must
+still resolve inside the canonical root, and an entry id must match
+`[a-z0-9][a-z0-9_-]{0,127}`, so no argument can name a file or climb out.
+
+One entry keeps the selected clip id together with the whole source document
+text it was authored in, as opaque RON, plus the label, category, source file
+name, byte count, clip summary and timestamps. The snapshot is never rewritten:
+`read` returns the exact bytes `save` wrote, with every node, clip, key, event,
+mask, contact point and constraint intact. No image or attachment pixel is
+stored.
+
+| Action | Arguments | Result |
+| --- | --- | --- |
+| `context` | none | entry count, stored bytes, limits, actions |
+| `list` | optional `query`, `category`, `offset`, `limit` | newest-first metadata page and `total` |
+| `read` | `id`, optional `updated_at`, `include_document` | metadata and provenance; the RON text on request |
+| `save` | `base_revision`, `label`, `clip`, optional `category`, `file_name`, `id`, `overwrite`, `expected_updated_at` | the stored entry, `created`, `replaced_id` and the index `library_revision` |
+| `apply` | `base_revision`, `id`, `target_clip`, optional `updated_at`, `node_map`, `included_nodes`, `bake_fps`, `target_stack` | new clip id, duration, mapped and unmatched joints, `included` and `partial` for a selected subset |
+| `remove` | `id`, optional `expected_updated_at` | the removed id and the index `library_revision` |
+
+`save` requires the open document's exact revision and stores the RON text that
+`animator_export` produced at that revision, so a stale caller is refused with
+`stale_revision` instead of naming a newer document. Collisions are refused
+rather than resolved: a second entry for the same label is `duplicate_label`
+with `existing_id`, an existing id is `duplicate_id`, and an
+`expected_updated_at` pin that no longer matches is `conflict`. `overwrite`
+replaces exactly the entry that owns the label and keeps its id, so a handle
+already held by a caller keeps working. Every write replaces one file by an
+atomic rename, and the index keeps `record_version` for a future migration.
+
+Two stdio servers may share one store, so a mutation is never a blind index
+overwrite. Each `save` and `remove` takes one exclusive `index.lock`, reads the
+index inside it, and only then writes. Waiters retry for about five seconds and
+then answer `library_busy`; a lock older than thirty seconds belonged to a
+process that died and is broken, so a crash cannot wedge the library. The index
+carries a monotonic `revision` and leaves it in the mutation result as
+`library_revision`; the rename is refused with `conflict` if the on-disk index
+no longer matches the revision that was read. Two saves that start together
+therefore serialize instead of one silently dropping the other's entry, and a
+concurrent save and remove leave exactly one coherent outcome. If the index
+write fails after its payload was written, the previous payload is restored or
+the new one removed, so a retried save and a reopened store see one state.
+
+`included_nodes` mirrors the editor's partial transfer: the listed source
+joints and their ancestors take part in the joint map, only the listed joints
+contribute transform tracks, source tracks outside the selection may stay
+unmapped instead of failing, and slots, attachments, draw order and events are
+not transferred. An empty list, an unknown id or a duplicate is refused by the
+runtime with its own `kind`, and a `node_map` entry for a source joint outside
+the selection is `invalid_argument`.
+
+`apply` is the editor's own transfer: it reads the stored snapshot, suggests a
+source-to-target joint map by exact id, then normalised name, then limb role and
+side, lets `node_map` override any row, and retargets through the same Rust
+runtime. The returned clip is committed as exactly one `replace_document` at
+the caller's `base_revision`, so it is one undo step and a stale or refused call
+writes nothing. `unmatched` lists the source joints no target accepted; the
+runtime then refuses an unmapped transform track instead of dropping it. An
+active source modifier stack needs `bake_fps`, which bakes a scratch copy at that
+rate, and an enabled target stack needs `target_stack` (`live` or `suppress`),
+exactly as in the bridged tool. Both cases report `retarget_error` with the
+runtime's own `kind` when the caller leaves them out.
+
 Check discovery, the override and the live capability of one host without
 rendering a frame or reading a project:
 
@@ -3794,6 +4001,7 @@ node --test animator/mcp/tests/protocol-tools.mjs     # tools.json shape and bou
 node --test animator/mcp/tests/standalone.mjs         # standalone tool surface
 node --test animator/mcp/tests/standalone-validation.mjs # malformed requests and stale revisions over the JSON-RPC loop
 node --test animator/mcp/tests/standalone-checkpoint.mjs # checkpoint save, restore, compare, isolation over real WASM
+node --test animator/mcp/tests/standalone-motion-library.mjs # snapshots, collisions, partial transfer, shared-store serialisation and reopen
 node --test animator/mcp/tests/standalone-variants.mjs # two-proposal sample comparison over real WASM
 node --test animator/mcp/tests/standalone-mesh-weights.mjs  # mesh weight commands over real WASM
 node --test animator/mcp/tests/standalone-mesh-correctives.mjs # corrective shapes over real WASM

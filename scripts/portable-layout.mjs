@@ -74,8 +74,9 @@ export const LAUNCHER_FILES = [
  * and `preview.mjs` hold the composed IK reach and preview helpers,
  * `native-preview.mjs` owns the standalone native sidecar call,
  * `native-preview-discovery.mjs` finds that sidecar and probes it,
- * `parametric-motion.mjs` resolves rig roles and builds the standalone
- * parametric motion and pose-preset payloads, and
+ * `motion-library.mjs` is the standalone file-backed snapshot store over one
+ * host-named project root, `parametric-motion.mjs` resolves rig roles and
+ * builds the standalone parametric motion and pose-preset payloads, and
  * `storyboard.mjs` with `storyboard-detail.mjs` plans and details one bounded
  * contact sheet over `frame-selection.mjs`, `image-labels.mjs` and the
  * `comparison.mjs` report. `bridge.mjs`
@@ -94,6 +95,7 @@ export const MCP_FILES = [
   "preview.mjs",
   "native-preview.mjs",
   "native-preview-discovery.mjs",
+  "motion-library.mjs",
   "parametric-motion.mjs",
   "storyboard.mjs",
   "storyboard-detail.mjs",
