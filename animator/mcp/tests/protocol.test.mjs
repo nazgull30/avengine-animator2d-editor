@@ -103,7 +103,11 @@ function spawnFixture({ env = {}, requests, scenario = 'default' }) {
   });
 }
 
-const MODULE_FILES = ['server.mjs', 'protocol.mjs', 'protocol-stdio.mjs', 'native-preview.mjs', 'native-preview-discovery.mjs', 'storyboard.mjs', 'storyboard-detail.mjs', 'frame-selection.mjs', 'comparison.mjs', 'motion-library.mjs', 'project.mjs', 'assets.mjs', 'psd.mjs', 'atlas.mjs', 'image-alpha.mjs', 'image-labels.mjs', 'reach.mjs', 'scope.mjs', 'targets.mjs', 'tools.json'];
+// The shared atlas segmentation is a static import of `atlas.mjs`, so the
+// scratch tree needs it beside the reader for the same reason it needs the
+// image decoders. `psd.mjs` and the atlas modules are both copied because
+// the shipped server advertises their tools from the same static list.
+const MODULE_FILES = ['server.mjs', 'protocol.mjs', 'protocol-stdio.mjs', 'native-preview.mjs', 'native-preview-discovery.mjs', 'storyboard.mjs', 'storyboard-detail.mjs', 'frame-selection.mjs', 'comparison.mjs', 'motion-library.mjs', 'project.mjs', 'assets.mjs', 'psd.mjs', 'atlas.mjs', 'atlas-segmentation.mjs', 'image-alpha.mjs', 'image-labels.mjs', 'reach.mjs', 'scope.mjs', 'targets.mjs', 'tools.json']
 
 /**
  * Copy the server modules into a scratch tree whose path contains spaces.

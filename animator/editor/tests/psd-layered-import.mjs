@@ -122,7 +122,10 @@ assert.deepEqual(
 const mcp = await mcpTools();
 const tools = mcp.tools;
 const psdTools = tools.filter((tool) => /psd|photoshop|import.*image|image.*import/i.test(tool));
-if (tools.length) assert.deepEqual(psdTools, [], `MCP offers a PSD tool: ${psdTools.join(", ")}`);
+// The standalone server advertises its own PSD tool, so a client reads the
+// browser-free path from the protocol instead of guessing it.
+if (tools.length)
+  assert.deepEqual(psdTools, ["animator_psd"], `MCP PSD tools: ${psdTools.join(", ")}`);
 // A server that cannot start is a tree problem, not a PSD reading: the phase
 // records the reason instead of hiding it behind this check's own assertion.
 else console.warn(`psd-layered-import: the MCP server did not start: ${mcp.error}`);
@@ -171,7 +174,13 @@ try {
   // The stage only mounts with a renderer package, and a checkout without one
   // still serves the whole editor. The import under test is renderer-free, so
   // the stage count is recorded rather than required.
-  const canvases = await page.locator("canvas").count();
+  // The renderer package is fetched lazily, so a canvas appears only once the
+  // WebGPU or WebGL2 package has been presented; a checkout with neither still
+  // serves the whole editor and is recorded as a gap instead of a failure.
+  const canvases = await page
+    .waitForSelector("canvas", { timeout: 15000 })
+    .then(() => page.locator("canvas").count())
+    .catch(() => 0);
 
   await choose("Import PSD layers…", join(dir, "layered-tag.psd"));
   await page.waitForFunction(
@@ -330,20 +339,21 @@ try {
       psdTools,
       serverError: mcp.error,
       gap:
-        "No MCP tool and no Rust crate reads a PSD. The importer lives only in the editor bundle " +
-        "(src/psd/read.ts, src/psd/project.ts, ProjectMenu's hidden file input), and " +
-        "src/psd/project.ts needs a DOM canvas to encode layer PNGs, so an agent without a " +
-        "browser cannot open a PSD through the shipped tools. The nearest browser-free path is " +
-        "decoding the file out of tree and applying the layers with animator_apply.",
+        "animator_psd in the standalone server previews a PSD through the guarded project root " +
+        "and, on apply, writes the missing layer PNGs and one revisioned document replacement, so " +
+        "an agent without a browser can open one through the shipped tools. The editor keeps its " +
+        "own importer (src/psd/read.ts, src/psd/project.ts) because it encodes each layer PNG " +
+        "with a DOM canvas while the project is edited.",
     },
     samples,
     stage: {
       canvases,
       gap:
         canvases === 0
-          ? "This checkout has no built renderer package (crates/wasm-render/pkg), so the stage " +
-            "never mounts and no stage pixels are captured. The import, document and exported " +
-            "texture pixels are renderer-free and are what this receipt verifies."
+          ? "No stage canvas presented within 15 s: this checkout carries no renderer package " +
+            "(crates/wasm-render/pkg for WebGPU, pkg-webgl for WebGL2), or the browser refused " +
+            "both backends, so no stage pixels are captured. The import, document and exported " +
+            "texture pixels above are renderer-free and are what this receipt verifies."
           : null,
     },
     captures: ["1280x720-imported.png", "1280x720-no-resources.png", "layered-tag.zip"],
@@ -385,7 +395,7 @@ try {
     ].join("\n"),
   );
   console.log(`psd-layered-import: ${psd.length} bytes, ${reading.layers.length} layers, ` +
-    `${tools.length} MCP tools, 0 PSD tools`);
+    `${tools.length} MCP tools, ${psdTools.join(", ") || "no PSD tool"}`);
 } finally {
   await browser?.close();
   await new Promise((resolve) => server.httpServer.close(resolve));

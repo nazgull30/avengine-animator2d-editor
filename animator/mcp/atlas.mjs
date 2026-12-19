@@ -26,6 +26,17 @@
 //   asset id or a case-insensitive query, with the region's page coordinates,
 //   original source dimensions, trim, quarter turns and alpha coverage measured
 //   from the sheet pixels. A whole 512-region sheet is never returned at once.
+// - `suggest` proposes regions for one page from its own pixels, using the
+//   shared deterministic segmentation the editor and the evaluation read, and
+//   returns one bounded page of compact proposals in page coordinates. It
+//   takes explicit corrections in order — `merge`, `split`, `rect` (explicit
+//   bounds), `accept` and `reject` — so a caller refines only what it can name
+//   and never re-decodes to do it. A proposal never infers a pose, binds a
+//   bone, touches the document, a lock or a revision; when a caller passes an
+//   `asset_prefix`, each row also carries the `create` change the existing
+//   `apply` operation already validates, so accepting a suggestion is one copy.
+//   The page stops at both a row cap and a byte budget, and every reply states
+//   the serialized bytes it used.
 // - `preview` copies 1..12 selected regions from their sheets into one bounded,
 //   labelled RGBA PNG. Each cell carries the asset name, page coordinates,
 //   original dimensions, trim and rotation markers, keeps the artwork's alpha,
@@ -80,6 +91,11 @@ import { open as openFile, readFile } from "node:fs/promises";
 import { posix } from "node:path";
 
 import {
+  ATLAS_SEGMENTATION_LIMITS,
+  AlphaSegmentationError,
+  segmentAlpha,
+} from "./atlas-segmentation.mjs";
+import {
   LabelError,
   decodePng,
   encodePng,
@@ -93,6 +109,7 @@ import {
   resolveProjectRoot,
   resolveProjectTarget,
   writeAtomically,
+  writeBytesAtomically,
 } from "./project.mjs";
 
 /** The tool this module implements. */
@@ -102,6 +119,7 @@ export const ATLAS_TOOL_NAME = "animator_atlas";
 export const ATLAS_OPERATIONS = Object.freeze([
   "pages",
   "regions",
+  "suggest",
   "preview",
   "links",
   "apply",
@@ -122,6 +140,21 @@ export const MAX_APPLY_CHANGES = 32;
 export const MAX_PLACEMENTS = 32;
 /** Most attachments one `apply` call may lock or unlock. */
 export const MAX_LOCK_ATTACHMENTS = 32;
+/** Most corrections one `suggest` call may carry, in order. */
+export const MAX_SUGGEST_CORRECTIONS = 32;
+/** Correction kinds the shared segmentation applies, each validated there. */
+export const SUGGEST_CORRECTION_KINDS = Object.freeze([
+  "merge",
+  "split",
+  "rect",
+  "accept",
+  "reject",
+]);
+/** Default and maximum proposal rows in one `suggest` page. */
+export const DEFAULT_SUGGEST_LIMIT = 8;
+export const MAX_SUGGEST_LIMIT = 24;
+/** Largest serialized proposal payload in one `suggest` page, in bytes. */
+export const MAX_SUGGEST_PAGE_BYTES = 8 * 1024;
 /**
  * Document states the in-memory journal keeps, with the record bytes of each.
  *
@@ -398,6 +431,23 @@ export function parseAtlasArguments(args) {
       "limit",
       "include_alpha",
     ],
+    suggest: [
+      "operation",
+      "path",
+      "paths",
+      "page",
+      "cursor",
+      "limit",
+      "corrections",
+      "alpha_cutoff",
+      "solid_alpha",
+      "connectivity",
+      "min_area",
+      "sparse_coverage",
+      "max_regions",
+      "asset_prefix",
+      "include_dropped",
+    ],
     preview: [
       "operation",
       "path",
@@ -413,6 +463,7 @@ export function parseAtlasArguments(args) {
       "cell_width",
       "cell_height",
       "columns",
+      "save_path",
     ],
     links: [
       "operation",
@@ -494,6 +545,72 @@ export function parseAtlasArguments(args) {
   if (args.cursor !== undefined) {
     request.cursor = integerField(args.cursor, "cursor", { min: 0, max: 1_000_000 });
   }
+  if (operation === "suggest") {
+    if (request.page === undefined) {
+      if (request.paths.length !== 1) {
+        throw new AtlasError(
+          "suggest_page_required",
+          `suggest proposes regions for exactly one record; name one path or set page, got ${request.paths.length} records`,
+          { path: "arguments.paths", pages: request.paths.length },
+        );
+      }
+      request.page = request.paths[0];
+    }
+    request.limit =
+      args.limit === undefined
+        ? DEFAULT_SUGGEST_LIMIT
+        : integerField(args.limit, "limit", { min: 1, max: MAX_SUGGEST_LIMIT });
+    if (args.alpha_cutoff !== undefined) {
+      request.alpha_cutoff = unitNumberField(args.alpha_cutoff, "alpha_cutoff");
+    }
+    if (args.solid_alpha !== undefined) {
+      request.solid_alpha = unitNumberField(args.solid_alpha, "solid_alpha");
+    }
+    if (
+      request.alpha_cutoff !== undefined &&
+      request.solid_alpha !== undefined &&
+      request.solid_alpha < request.alpha_cutoff
+    ) {
+      throw new AtlasError(
+        "invalid_argument",
+        "solid_alpha must not be below alpha_cutoff",
+        { path: "arguments.solid_alpha" },
+      );
+    }
+    if (args.connectivity !== undefined) {
+      request.connectivity = integerField(args.connectivity, "connectivity", { min: 4, max: 8 });
+      if (request.connectivity !== 4 && request.connectivity !== 8) {
+        throw new AtlasError("invalid_argument", "connectivity must be 4 or 8", {
+          path: "arguments.connectivity",
+        });
+      }
+    }
+    if (args.min_area !== undefined) {
+      request.min_area = integerField(args.min_area, "min_area", {
+        min: 1,
+        max: MAX_PAGE_PIXELS,
+      });
+    }
+    if (args.sparse_coverage !== undefined) {
+      request.sparse_coverage = unitNumberField(args.sparse_coverage, "sparse_coverage");
+    }
+    if (args.max_regions !== undefined) {
+      request.max_regions = integerField(args.max_regions, "max_regions", {
+        min: 1,
+        max: ATLAS_SEGMENTATION_LIMITS.maxRegions,
+      });
+    }
+    if (args.corrections !== undefined) {
+      request.corrections = correctionsField(args.corrections);
+    }
+    if (args.asset_prefix !== undefined) {
+      request.asset_prefix = assetPrefixField(args.asset_prefix);
+    }
+    if (args.include_dropped !== undefined) {
+      request.include_dropped = booleanField(args.include_dropped, "include_dropped");
+    }
+    return request;
+  }
   if (operation === "links") {
     for (const key of ["slot", "bone", "attachment"]) {
       if (args[key] === undefined) continue;
@@ -559,7 +676,83 @@ export function parseAtlasArguments(args) {
   if (args.regions !== undefined) {
     request.regions = regionIdsField(args.regions, MAX_PREVIEW_CELLS, "preview");
   }
+  if (args.save_path !== undefined) {
+    request.save_path = pathField(args.save_path, "save_path");
+  }
   return request;
+}
+// --- suggest arguments ------------------------------------------------------
+
+/**
+ * One bounded number in 0..1, with a stated field name.
+ *
+ * The shared segmentation resolves the same option, so the two layers refuse
+ * the same impossible value instead of one silently clamping it.
+ */
+function unitNumberField(value, field) {
+  if (typeof value !== "number" || !Number.isFinite(value) || value < 0 || value > 1) {
+    throw new AtlasError("invalid_argument", `arguments.${field} must be a number in 0..1`, {
+      path: `arguments.${field}` },
+    );
+  }
+  return value;
+}
+
+/**
+ * One ordered correction list, validated for shape and bound here.
+ *
+ * The shared segmentation owns the geometry rules — an unknown id, a split
+ * outside the sheet or a rectangle with no ink — so this layer only keeps the
+ * list bounded and each entry a plain object with a known kind. Details stay
+ * with the code that can still see the pixels.
+ */
+function correctionsField(value) {
+  if (!Array.isArray(value)) {
+    throw new AtlasError("invalid_argument", "corrections must be an array", {
+      path: "arguments.corrections",
+    });
+  }
+  if (value.length > MAX_SUGGEST_CORRECTIONS) {
+    throw new AtlasError(
+      "too_many_corrections",
+      `at most ${MAX_SUGGEST_CORRECTIONS} corrections may be applied per call, got ${value.length}`,
+      { path: "arguments.corrections", max_corrections: MAX_SUGGEST_CORRECTIONS },
+    );
+  }
+  return value.map((correction, index) => {
+    const label = `corrections[${index}]`;
+    if (!isPlainObject(correction)) {
+      throw new AtlasError("invalid_argument", `arguments.${label} must be an object`, {
+        path: `arguments.${label}` },
+      );
+    }
+    if (!SUGGEST_CORRECTION_KINDS.includes(correction.kind)) {
+      throw new AtlasError(
+        "invalid_argument",
+        `arguments.${label}.kind must be one of ${SUGGEST_CORRECTION_KINDS.join(", ")}`,
+        { path: `arguments.${label}.kind` },
+      );
+    }
+    return correction;
+  });
+}
+
+/**
+ * One asset-id prefix safe to concatenate with a proposal's short hash.
+ *
+ * A suggested region has no authored name, so the tool never invents one. A
+ * caller that wants ready-to-apply `create` changes passes the prefix it wants,
+ * and every emitted id stays inside the document asset grammar.
+ */
+function assetPrefixField(value) {
+  if (typeof value !== "string" || !/^[A-Za-z_][A-Za-z0-9_.:-]{0,119}$/.test(value)) {
+    throw new AtlasError(
+      "invalid_argument",
+      "arguments.asset_prefix must start with a letter or underscore and carry at most 120 id characters, so prefix plus an eight-character proposal hash stays inside the asset id grammar",
+      { path: "arguments.asset_prefix" },
+    );
+  }
+  return value;
 }
 
 // --- apply arguments --------------------------------------------------------
@@ -1871,6 +2064,167 @@ async function regionsCall(root, request) {
   });
 }
 
+// --- suggestions -----------------------------------------------------------
+
+/**
+ * One page's alpha plane, copied out of a decoded RGBA sheet.
+ *
+ * The shared segmentation reads only alpha, so one byte per pixel replaces the
+ * four-byte decode before the label grid allocates: a 4096 × 4096 page costs
+ * 16 MiB here instead of 64 MiB, and the RGBA buffer can be collected.
+ */
+function alphaPlaneOf(image) {
+  const area = image.width * image.height;
+  const plane = new Uint8Array(area);
+  for (let index = 0; index < area; index += 1) plane[index] = image.pixels[index * 4 + 3];
+  return plane;
+}
+
+/** The shared segmentation options one `suggest` request resolved. */
+function suggestSettings(request) {
+  const options = { maxPixels: MAX_PAGE_PIXELS };
+  if (request.alpha_cutoff !== undefined) options.alphaCutoff = request.alpha_cutoff;
+  if (request.solid_alpha !== undefined) options.solidAlpha = request.solid_alpha;
+  if (request.connectivity !== undefined) options.connectivity = request.connectivity;
+  if (request.min_area !== undefined) options.minArea = request.min_area;
+  if (request.sparse_coverage !== undefined) options.sparseCoverage = request.sparse_coverage;
+  if (request.max_regions !== undefined) options.maxRegions = request.max_regions;
+  if (request.corrections !== undefined) options.corrections = request.corrections;
+  return options;
+}
+
+/**
+ * One compact proposal row.
+ *
+ * Only non-null members are emitted. `ambiguities` carries codes alone, so a
+ * long detail never pushes a row out of the byte budget; the full detail stays
+ * available from the shared segmentation when a caller imports the module.
+ * A row names an asset and its ready-to-apply `create` change only when the
+ * caller supplied an `asset_prefix`: nothing here invents a region name.
+ */
+function suggestRow(proposal, request) {
+  const row = {
+    id: proposal.id,
+    rect: proposal.rect,
+    pixels: proposal.pixels,
+    coverage: proposal.coverage,
+    confidence: proposal.confidence,
+  };
+  if (proposal.manual === true) row.manual = true;
+  if (proposal.ambiguities.length > 0) {
+    row.ambiguities = proposal.ambiguities.map((entry) => entry.code);
+  }
+  if (request.asset_prefix !== undefined) {
+    row.asset = `${request.asset_prefix}${proposal.id.slice(2)}`;
+    row.change = {
+      kind: "create",
+      asset: row.asset,
+      x: proposal.rect.x,
+      y: proposal.rect.y,
+      width: proposal.rect.width,
+      height: proposal.rect.height,
+    };
+  }
+  return row;
+}
+
+/** One bounded dropped-component summary, with optional compact rows. */
+function suggestDropped(segmentation, request) {
+  const reasons = {};
+  for (const entry of segmentation.dropped) {
+    reasons[entry.reason.code] = (reasons[entry.reason.code] ?? 0) + 1;
+  }
+  const summary = {
+    count: segmentation.stats.dropped,
+    reasons,
+    truncated: segmentation.droppedTruncated,
+  };
+  if (request.include_dropped === true) {
+    summary.rows = segmentation.dropped.map((entry) => ({
+      id: entry.id,
+      rect: entry.rect,
+      pixels: entry.pixels,
+      code: entry.reason.code,
+    }));
+  }
+  return summary;
+}
+
+/**
+ * One `suggest` page: proposals for one record, corrected, paged and bounded.
+ *
+ * Read-only in every direction. The record and its sheet are resolved through
+ * the shared project guards, the shared segmentation owns the geometry of
+ * every merge, split, explicit rectangle, accept and reject, and no document,
+ * attachment, lock or revision is read or written, so a suggestion can never
+ * infer a pose or bind a bone.
+ */
+async function suggestCall(root, request) {
+  const page = await loadPage(root, request.page);
+  const sheets = new Map();
+  const image = await decodeSheet(root, page, sheets);
+  const alpha = alphaPlaneOf(image);
+  sheets.clear();
+  let segmentation;
+  try {
+    segmentation = segmentAlpha(
+      { width: image.width, height: image.height, alpha },
+      suggestSettings(request),
+    );
+  } catch (error) {
+    // The shared module states the exact correction or image that failed, so
+    // the code travels unchanged instead of becoming an atlas_failed string.
+    if (error instanceof AlphaSegmentationError) {
+      throw new AtlasError(error.code, error.message, { path: "arguments.corrections" });
+    }
+    throw error;
+  }
+  const cursor = request.cursor ?? 0;
+  const proposals = segmentation.regions;
+  if (cursor > proposals.length) {
+    throw new AtlasError(
+      "cursor_out_of_range",
+      `cursor ${cursor} is past the ${proposals.length} proposals`,
+      { path: "arguments.cursor", total: proposals.length },
+    );
+  }
+  const rows = [];
+  let bytes = 2;
+  for (let index = cursor; index < proposals.length; index += 1) {
+    if (rows.length >= request.limit) break;
+    const row = suggestRow(proposals[index], request);
+    const size = Buffer.byteLength(JSON.stringify(row), "utf8") + (rows.length === 0 ? 0 : 1);
+    if (rows.length > 0 && bytes + size > MAX_SUGGEST_PAGE_BYTES) break;
+    rows.push(row);
+    bytes += size;
+  }
+  const next = cursor + rows.length;
+  const body = {
+    operation: "suggest",
+    page: page.path,
+    sheet: { path: page.sheet, width: image.width, height: image.height },
+    settings: segmentation.settings,
+    stats: segmentation.stats,
+    rows,
+    total: proposals.length,
+    returned: rows.length,
+    cursor,
+    next_cursor: next < proposals.length ? next : null,
+    truncated: next < proposals.length,
+    dropped: suggestDropped(segmentation, request),
+    limits: limitsOf({
+      default_suggest_limit: DEFAULT_SUGGEST_LIMIT,
+      max_suggest_limit: MAX_SUGGEST_LIMIT,
+      max_suggest_page_bytes: MAX_SUGGEST_PAGE_BYTES,
+      max_suggest_corrections: MAX_SUGGEST_CORRECTIONS,
+    }),
+  };
+  // The reply states its own serialized size, measured before this field was
+  // added, so a caller can watch a page stay compact without re-serializing it.
+  body.bytes = Buffer.byteLength(JSON.stringify(body), "utf8");
+  return succeed(body);
+}
+
 /** Parse the JSON text envelope one owner call returned, or `null`. */
 function envelopeOf(result) {
   if (!isPlainObject(result) || !Array.isArray(result.content)) return null;
@@ -2205,8 +2559,65 @@ async function linksCall(root, request, inner) {
   });
 }
 
+/**
+ * Refuse a preview save at a path that already belongs to project art.
+ *
+ * A preview is a review copy, so its target must never be a page's own sheet
+ * image or a texture the open document declares. Two declarations of one file
+ * are one texture, so the guard compares the normalized paths: a save aimed at
+ * a locked alias is refused with the alias ids that hold the lock, and any
+ * other source image is refused as art, whether or not bytes are on disk yet.
+ *
+ * @param {string} requested Normalized relative `save_path` argument.
+ * @param {{path: string, relative: string}} target Resolved write target.
+ * @param {readonly object[]} pages Loaded atlas pages.
+ * @param {object|null} document Open document snapshot, or null when none is.
+ * @returns {void}
+ */
+function previewSaveGuard(requested, target, pages, document) {
+  const relative = comparablePath(target.relative);
+  const owners = new Map();
+  const own = (path, owner) => {
+    const key = comparablePath(path);
+    if (!key) return;
+    const list = owners.get(key) ?? [];
+    list.push(owner);
+    owners.set(key, list);
+  };
+  for (const page of pages) {
+    own(page.sheet, { kind: "sheet", name: page.path });
+  }
+  for (const [asset, path] of texturePathsOf(document ?? {})) {
+    own(path, { kind: "texture", name: asset });
+  }
+  const owners_ = owners.get(relative);
+  if (owners_ === undefined) return;
+  const locked = new Set(
+    Array.isArray(document?.locked_assets)
+      ? document.locked_assets.filter((asset) => typeof asset === "string")
+      : [],
+  );
+  const aliases = owners_
+    .filter((owner) => owner.kind === "texture" && locked.has(owner.name))
+    .map((owner) => owner.name)
+    .sort();
+  if (aliases.length > 0) {
+    throw new AtlasError(
+      "save_target_locked",
+      `${requested} is the locked texture alias ${aliases.join(", ")}; unlock it before a preview writes bytes beside it`,
+      { path: "arguments.save_path", aliases },
+    );
+  }
+  const names = [...new Set(owners_.map((owner) => owner.name))].sort();
+  throw new AtlasError(
+    "save_target_source_image",
+    `${requested} is the source image ${names.join(", ")} already declares; a preview never replaces project art`,
+    { path: "arguments.save_path", sources: names },
+  );
+}
+
 /** One labelled preview sheet from selected regions. */
-async function previewCall(root, request) {
+async function previewCall(root, request, inner) {
   const pages = await loadPages(root, request.paths);
   const sheets = new Map();
   let cells;
@@ -2313,31 +2724,55 @@ async function previewCall(root, request) {
   reported.forEach((row, index) => {
     row.chip = composed.chips[index];
   });
-  return succeedWithImage(
-    {
-      operation: "preview",
-      pages: pages.map((page) => ({ page: page.path, size: page.size, image: page.image })),
-      cells: reported,
-      returned: reported.length,
-      total: cells.length,
-      truncated: false,
-      columns,
-      sheet: {
-        width: composed.image.width,
-        height: composed.image.height,
-        bytes: png.length,
-        sha256: sha256(png),
-      },
-      labels: {
-        geometry: composed.geometry,
-        texts: composed.texts,
-        lines: PREVIEW_CAPTION_LINES,
-        gutter,
-      },
-      limits: limitsOf({ min_cell_side: MIN_CELL_SIDE }),
+  const body = {
+    operation: "preview",
+    pages: pages.map((page) => ({ page: page.path, size: page.size, image: page.image })),
+    cells: reported,
+    returned: reported.length,
+    total: cells.length,
+    truncated: false,
+    columns,
+    sheet: {
+      width: composed.image.width,
+      height: composed.image.height,
+      bytes: png.length,
+      sha256: sha256(png),
     },
-    png,
-  );
+    labels: {
+      geometry: composed.geometry,
+      texts: composed.texts,
+      lines: PREVIEW_CAPTION_LINES,
+      gutter,
+    },
+    limits: limitsOf({ min_cell_side: MIN_CELL_SIDE }),
+  };
+  if (request.save_path === undefined) return succeedWithImage(body, png);
+  // A caller that saves the sheet reviews it as a file. The reply then carries
+  // the path and the text receipt only, so no image bytes enter a model
+  // context, and the target is refused rather than replaced when it already
+  // names project art or an existing file.
+  const target = await resolveProjectTarget(root, request.save_path);
+  let snapshot = null;
+  try {
+    snapshot = await documentSnapshot(inner);
+  } catch (error) {
+    // A review copy needs no open document: the page's own sheet and record
+    // paths still guard the target, and a texture the document declares is
+    // simply not known yet.
+    if (!(error instanceof AtlasError) || error.code !== "not_loaded") throw error;
+  }
+  previewSaveGuard(request.save_path, target, pages, snapshot?.document ?? null);
+  if (target.info !== null) {
+    throw new AtlasError(
+      "save_target_exists",
+      `${request.save_path} already exists; a preview never replaces project bytes`,
+      { path: "arguments.save_path" },
+    );
+  }
+  const written = await writeBytesAtomically(target.path, png, null);
+  body.sheet.saved = { path: target.relative, bytes: written.bytes, sha256: written.sha256 };
+  body.bytes = Buffer.byteLength(JSON.stringify(body), "utf8");
+  return succeed(body);
 }
 
 // --- record authoring -------------------------------------------------------
@@ -3459,13 +3894,17 @@ export function composeAtlas(owner, { env = process.env } = {}) {
     const root = await projectRoot(env);
     if (request.operation === "pages") return pagesCall(root, request);
     if (request.operation === "regions") return regionsCall(root, request);
-    if (request.operation === "preview") return previewCall(root, request);
+    if (request.operation === "suggest") return suggestCall(root, request);
+    if (request.operation === "preview") return previewCall(root, request, inner);
     if (request.operation === "links") return linksCall(root, request, inner);
     return applyCall(inner, root, request, session);
   }
 
   /** One owner refusal in the atlas failure shape. */
   function forwardedFailure(error) {
+    if (error instanceof AlphaSegmentationError) {
+      return fail(error.code, error.message);
+    }
     if (error instanceof AtlasError) return fail(error.code, error.message, error.details);
     if (error instanceof ProjectError) return fail(error.code, error.message, error.details);
     return fail("atlas_failed", error instanceof Error ? error.message : String(error));
