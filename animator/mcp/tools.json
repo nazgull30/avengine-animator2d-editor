@@ -6102,6 +6102,49 @@
     }
   },
   {
+    "name": "animator_project",
+    "description": "Open, save or report one RON or JSON project file by relative path below the absolute allowed root in AVENGINE_ANIMATOR_MCP_PROJECT_ROOT. Standalone only; with the variable unset every call answers project_unavailable and no file is read or written. operation context returns {ok,root,operations,formats,loaded,revision,path,format,saved_revision,dirty,bytes,sha256,changed_on_disk,limits} as the stable project context. operation open reads one existing relative path and loads its text through animator_open, so parsing, validation, revision 0, history reset and checkpoints stay the store's behaviour; the file's UTF-8 bytes and SHA-256 are recorded. operation save requires base_revision and writes the current animator_export text atomically: a temporary file in the target directory, fsync and rename, so the target is the old file or the complete new one. A save never touches the document, revision, authoring locks or the undo stacks. Paths must stay below the root: absolute paths, drive prefixes, backslashes and .. segments answer path_escape, an existing path is canonicalized with realpath and must stay inside the root, a new path is canonicalized through its existing parent and may not be a symbolic link. A target this session did not open needs overwrite true to be replaced and create true to be created, an existing file the session did not open answers target_exists, and a target whose SHA-256 no longer matches the recorded fingerprint answers external_edit; a stale base_revision answers revision_conflict. Unknown arguments, a bad operation and a missing path answer invalid_argument or path_required, unreadable input answers file_not_found, read_failed or not_text, and a failed write answers write_failed with the previous file intact.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "base_revision": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "create": {
+          "type": "boolean"
+        },
+        "format": {
+          "enum": [
+            "ron",
+            "json"
+          ],
+          "type": "string"
+        },
+        "operation": {
+          "enum": [
+            "context",
+            "open",
+            "save"
+          ],
+          "type": "string"
+        },
+        "overwrite": {
+          "type": "boolean"
+        },
+        "path": {
+          "maxLength": 1024,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "operation"
+      ],
+      "type": "object"
+    }
+  },
+  {
     "name": "animator_preview",
     "description": "Bridge-only: render the current document at requested times or frames in the browser, optionally with diagnostic overlays. Returns revision/times text and an MCP PNG image.",
     "inputSchema": {
