@@ -32,7 +32,13 @@
 //      attachment sets differ most, and confirms the stage repaints between
 //      them, so a visible-set change really reaches the render;
 //   6. closes the loop: for a looping clip whose sampled pose returns to the
-//      start, the last frame has to draw the first again.
+//      start, the last frame has to draw the first again;
+//   7. resolves every part the rig declares against the built editor: a part the
+//      bundler emits as a file is matched to the request that fetched it, and a
+//      part the bundler inlines is matched to its `data:` URI in the bundle, so
+//      art that never crossed the network is named as embedded instead of being
+//      counted as deferred. Each attachment's own claim is then held against the
+//      decoded image or atlas it names.
 //
 // Every number in the receipt is read from the page or computed from a decoded
 // capture, and each rig and host leaves two compact labelled contact sheets.
@@ -44,8 +50,9 @@
 // listed in the receipt's gaps.
 
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -99,6 +106,136 @@ async function shippedDocuments() {
   return documents;
 }
 
+// --------------------------------------------------------------------- the art
+
+/** A content hash; art is matched across the build by the bytes themselves. */
+const digestOf = (bytes) => createHash("sha256").update(bytes).digest("hex").slice(0, 24);
+
+/** The pixel size a PNG really declares, read from its own header. */
+function pngSize(bytes) {
+  assert.equal(bytes.readUInt32BE(0), 0x89504e47, "not a PNG");
+  assert.equal(bytes.toString("ascii", 12, 16), "IHDR", "a PNG starts with IHDR");
+  return { width: bytes.readUInt32BE(16), height: bytes.readUInt32BE(20) };
+}
+
+/**
+ * How the built editor carries each image, keyed by the hash of its bytes.
+ *
+ * A part above the bundler's inline limit is emitted as its own file under
+ * `dist/assets`; a smaller part is inlined in the bundle as a `data:` URI and so
+ * never crosses the network. Both live in the shipped build, so a declared part
+ * is matched to what the build really carries and not to a name.
+ */
+async function builtArt() {
+  const dir = join(dist, "assets");
+  const art = new Map();
+  for (const name of await readdir(dir)) {
+    const path = join(dir, name);
+    if (name.endsWith(".png")) {
+      const bytes = await readFile(path);
+      art.set(digestOf(bytes), { transport: "emitted", bytes: bytes.length, file: name });
+      continue;
+    }
+    if (!name.endsWith(".js")) continue;
+    const text = await readFile(path, "utf8");
+    for (const [, encoded] of text.matchAll(/data:image\/png;base64,([A-Za-z0-9+/=]+)/g)) {
+      const bytes = Buffer.from(encoded, "base64");
+      art.set(digestOf(bytes), { transport: "embedded", bytes: bytes.length, file: name });
+    }
+  }
+  return art;
+}
+
+/**
+ * Every declared part resolved against the build, and every attachment's claim
+ * about the art it names held against the decoded resource.
+ *
+ * A rig's `textures` map is the only authority for the art it binds, so a part
+ * the build does not carry is reported rather than skipped. An attachment
+ * without a region has to declare the image's real pixel size; an atlas
+ * attachment has to keep its rect inside the atlas image it names.
+ */
+async function packArt(rig, document, art) {
+  const parts = [];
+  for (const [asset, path] of Object.entries(document.textures ?? {})) {
+    const bytes = await readFile(join(repo, "examples", rig.id, path));
+    const carried = art.get(digestOf(bytes));
+    parts.push({
+      asset,
+      path,
+      hash: digestOf(bytes),
+      bytes: bytes.length,
+      ...pngSize(bytes),
+      transport: carried?.transport ?? "unresolved",
+      built: carried?.file ?? null,
+    });
+  }
+  const declared = new Map(parts.map((part) => [part.asset, part]));
+  const attachments = [];
+  for (const skin of document.skins) {
+    for (const group of skin.slots) {
+      for (const attachment of group.attachments) {
+        const kind = attachment.kind;
+        if (!kind?.asset) continue;
+        const part = declared.get(kind.asset);
+        let issue = null;
+        if (!part) issue = `names the undeclared part ${kind.asset}`;
+        else if (kind.region) {
+          const [x, y, width, height] = kind.region;
+          const inside =
+            x >= 0 && y >= 0 && width > 0 && height > 0 &&
+            x + width <= part.width && y + height <= part.height;
+          if (!inside)
+            issue = `region ${kind.region.join(",")} leaves the ${part.width}×${part.height} atlas`;
+        } else if (kind.size) {
+          if (Math.abs(part.width - kind.size.x) > 0.01 || Math.abs(part.height - kind.size.y) > 0.01)
+            issue = `declares ${kind.size.x}×${kind.size.y} but ${part.asset} is ${part.width}×${part.height}`;
+        }
+        attachments.push({
+          slot: group.slot,
+          attachment: attachment.id,
+          asset: kind.asset,
+          region: kind.region ?? null,
+          issue,
+        });
+      }
+    }
+  }
+  return { parts, attachments };
+}
+
+/** The declared parts one sampled frame draws, mesh attachments included. */
+function drawnAssets(sample) {
+  return [...sample.visible, ...sample.mesh_parts].map((part) => part.asset).filter(Boolean);
+}
+
+/**
+ * The shipped clips this check does not open that draw a part none of the
+ * captured frames draw.
+ *
+ * A part is called inactive only when the document agrees, so a part the checked
+ * clips never reach is named with the clip that would fetch it rather than
+ * silently counted as deferred.
+ */
+function drawElsewhere(animator, rig, skin, active, checked) {
+  const elsewhere = new Map();
+  for (const clip of rig.document.clips) {
+    if (checked.includes(clip.id)) continue;
+    const frames = Math.round(clip.duration_s * FPS);
+    for (const fraction of FRACTIONS) {
+      const frame = Math.min(frames, Math.round(frames * fraction));
+      const sample = visibleAttachments(animator, rig, skin, clip.id, frame / FPS);
+      for (const asset of drawnAssets(sample)) {
+        if (active.has(asset)) continue;
+        const clips = elsewhere.get(asset) ?? [];
+        if (!clips.includes(clip.id)) clips.push(clip.id);
+        elsewhere.set(asset, clips);
+      }
+    }
+  }
+  return [...elsewhere].map(([asset, clips]) => ({ asset, clips })).sort((a, b) => a.asset.localeCompare(b.asset));
+}
+
 /** Every attachment the stage has to draw at one frame, with its area. */
 function visibleAttachments(animator, rig, skin, clip, time_s) {
   const envelope = JSON.parse(animator.sample_json(JSON.stringify({ skin, clip, time_s })));
@@ -108,6 +245,7 @@ function visibleAttachments(animator, rig, skin, clip, time_s) {
   // A mesh has no rectangle and no sprite centre, so it is reported apart from
   // the sized attachments instead of being counted as a missing sprite.
   const meshes = [];
+  const meshParts = [];
   let area = 0;
   let weightX = 0;
   let weightY = 0;
@@ -119,11 +257,15 @@ function visibleAttachments(animator, rig, skin, clip, time_s) {
     const kind = slot.kind;
     if (kind.kind === "mesh") {
       meshes.push(slot.attachment_id);
+      // A mesh samples its texture through its own UVs, so its art is bound
+      // like a sprite's even though it has no rectangle to measure.
+      meshParts.push({ slot: slot.id, attachment: slot.attachment_id, asset: kind.asset ?? null });
       continue;
     }
     const size = kind.kind === "circle" ? { x: kind.radius * 2, y: kind.radius * 2 } : kind.size;
     if (!size) {
       meshes.push(slot.attachment_id);
+      meshParts.push({ slot: slot.id, attachment: slot.attachment_id, asset: kind.asset ?? null });
       continue;
     }
     // `attachment_world` is `bone_world * T(offset) * R(rotation)`, and a sprite
@@ -135,13 +277,14 @@ function visibleAttachments(animator, rig, skin, clip, time_s) {
     area += partArea;
     weightX += centre.x * partArea;
     weightY += centre.y * partArea;
-    visible.push({ slot: slot.id, attachment: slot.attachment_id, centre, size, partArea });
+    visible.push({ slot: slot.id, attachment: slot.attachment_id, asset: kind.asset ?? null, centre, size, partArea });
   }
   return {
     time_s,
     visible,
     hidden,
     meshes,
+    mesh_parts: meshParts,
     area: round(area, 2),
     centroid: area > 0 ? { x: weightX / area, y: weightY / area } : { x: 0, y: 0 },
   };
@@ -506,6 +649,25 @@ async function captureRig({ page, rig, plan }) {
   return { viewer, max, playedFrame, playedChange, shots, images, captures, clocks, loopGap, secondaryShots, visibilityChange };
 }
 
+// --------------------------------------------------------------- served art
+
+/** Hashes of the image bytes a URL really served, so each host is checked. */
+const servedBytes = new Map();
+
+/** The content hashes behind a host's own image requests. */
+async function servedHashes(urls) {
+  const hashes = new Set();
+  for (const url of new Set(urls)) {
+    if (!servedBytes.has(url)) {
+      const response = await fetch(url);
+      assert.equal(response.status, 200, `${url} served`);
+      servedBytes.set(url, digestOf(Buffer.from(await response.arrayBuffer())));
+    }
+    hashes.add(servedBytes.get(url));
+  }
+  return hashes;
+}
+
 // ------------------------------------------------------------- the comparison
 
 /**
@@ -541,11 +703,12 @@ function motionSteps(sweep, captures) {
 // ------------------------------------------------------------------ the run
 
 async function main() {
+  const built = await builtArt();
   const planned = new Map();
   for (const [id, { animator, document, skin }] of await shippedDocuments()) {
     const rig = RIGS.find((entry) => entry.id === id);
-    // A textured mesh is not fetched as a sprite, so the parts the page is
-    // expected to request are the ones a sprite attachment names.
+    // Every attachment that names art, mesh ones included: a mesh samples its
+    // texture through its own UVs, so its part is bound like a sprite's.
     const assets = new Set();
     for (const entry of document.skins) {
       for (const group of entry.slots) {
@@ -557,14 +720,26 @@ async function main() {
       }
     }
     const scoped = { ...rig, document };
+    const primary = sweepOf(animator, scoped, skin, rig.clip);
+    const secondary = visibilityPair(animator, scoped, skin, rig.secondary);
+    const art = await packArt(scoped, document, built);
+    // A part is active when one of its attachments is drawn at one of the
+    // frames this check captures, mesh attachments included.
+    const active = new Set();
+    for (const sample of [...primary.sweep, secondary.a, secondary.b]) {
+      for (const asset of drawnAssets(sample)) active.add(asset);
+    }
     planned.set(id, {
       rig: scoped,
       assets: [...assets],
+      art,
+      active,
+      inactive: drawElsewhere(animator, scoped, skin, active, [rig.clip, rig.secondary]),
       textures: Object.values(document.textures ?? {}).length,
       slots: document.slots.length,
       nodes: document.skeleton.nodes.length,
-      primary: sweepOf(animator, scoped, skin, rig.clip),
-      secondary: visibilityPair(animator, scoped, skin, rig.secondary),
+      primary,
+      secondary,
     });
   }
 
@@ -657,6 +832,48 @@ async function main() {
               [],
               `${rig.id} served every part with 200`,
             );
+            // Every declared part resolves in the built editor, every
+            // attachment's claim matches the decoded art it names, art the build
+            // inlines never crosses the network, and art it emits is fetched
+            // when one of the captured frames draws it.
+            assert.deepEqual(
+              plan.art.parts.filter((part) => part.transport === "unresolved").map((part) => part.asset),
+              [],
+              `${rig.id} resolves every declared part in the built editor`,
+            );
+            assert.deepEqual(
+              plan.art.attachments
+                .filter((entry) => entry.issue)
+                .map((entry) => `${entry.attachment}: ${entry.issue}`),
+              [],
+              `${rig.id} declares the real size of the art every attachment binds`,
+            );
+            assert.deepEqual(
+              [...plan.active].filter((asset) => !plan.art.parts.some((part) => part.asset === asset)).sort(),
+              [],
+              `${rig.id} draws only declared parts`,
+            );
+            const served = await servedHashes(parts.map((entry) => entry.url));
+            const embedded = plan.art.parts.filter((part) => part.transport === "embedded");
+            const emitted = plan.art.parts.filter((part) => part.transport === "emitted");
+            const fetched = plan.art.parts.filter((part) => served.has(part.hash));
+            assert.deepEqual(
+              embedded.filter((part) => served.has(part.hash)).map((part) => part.asset),
+              [],
+              `${rig.id} sends no request for the art the build inlines`,
+            );
+            assert.deepEqual(
+              [...plan.active]
+                .sort()
+                .filter(
+                  (asset) =>
+                    emitted.some((part) => part.asset === asset) &&
+                    !fetched.some((part) => part.asset === asset),
+                ),
+              [],
+              `${rig.id} fetched every emitted part the captured frames draw`,
+            );
+
             assert.ok(run.playedFrame > 0, `${rig.id} playback advanced the transport (${run.playedFrame})`);
             assert.ok(run.playedChange.differing > 200, `${rig.id} playback repainted the stage`);
 
@@ -759,6 +976,31 @@ async function main() {
               assets: plan.assets.length,
               sprite_parts_requested: parts.length,
               parts_requested: parts.length,
+              art: {
+                declared: plan.art.parts.length,
+                emitted: emitted.length,
+                embedded: embedded.map((part) => ({
+                  asset: part.asset,
+                  bytes: part.bytes,
+                  width: part.width,
+                  height: part.height,
+                })),
+                unresolved: plan.art.parts
+                  .filter((part) => part.transport === "unresolved")
+                  .map((part) => part.asset),
+                requested: fetched.map((part) => part.asset).sort(),
+                embedded_requested: embedded
+                  .filter((part) => served.has(part.hash))
+                  .map((part) => part.asset),
+                active: [...plan.active].sort(),
+                inactive_elsewhere: plan.inactive,
+                served_images: new Set(parts.map((entry) => entry.url)).size,
+                attachments: plan.art.attachments.length,
+                atlases: plan.art.attachments.filter((entry) => entry.region).length,
+                issues: plan.art.attachments
+                  .filter((entry) => entry.issue)
+                  .map((entry) => `${entry.attachment}: ${entry.issue}`),
+              },
               playback: {
                 advanced_to_frame: run.playedFrame,
                 changed_pixels: run.playedChange.differing,
@@ -889,15 +1131,50 @@ async function main() {
     )
     .join("\n");
 
-  const assetNote = activeRigs()
-    .map((rig) => {
-      const entry = results.hosts[hosts[0].name].archetypes[rig.archetype];
-      return (
-        `- \`${rig.id}\`: ${entry.sprite_parts_requested} of ${entry.textures} declared parts requested, ` +
-        `${entry.textures - entry.sprite_parts_requested} deferred.`
-      );
-    })
+  const artRows = activeRigs().map((rig) => {
+    const entry = results.hosts[hosts[0].name].archetypes[rig.archetype];
+    return (
+      `| \`${rig.id}\` | ${entry.art.declared} | ${entry.art.emitted} | ${entry.art.embedded.length} | ` +
+      `${entry.art.unresolved.length} | ${entry.art.attachments} | ${entry.art.atlases} | ${entry.art.active.length} |`
+    );
+  });
+  const artNotes = activeRigs().map((rig) => {
+    const entry = results.hosts[hosts[0].name].archetypes[rig.archetype];
+    const embedded = entry.art.embedded.length
+      ? `embedded ${entry.art.embedded.map((part) => `\`${part.asset}\` (${part.bytes} B)`).join(", ")}`
+      : "nothing embedded";
+    const inactive = entry.art.inactive_elsewhere.length
+      ? `; beyond the checked clips ${entry.art.inactive_elsewhere
+          .map((part) => `\`${part.asset}\` is drawn by ${part.clips.join(", ")}`)
+          .join("; ")}`
+      : "; every declared part is drawn by the checked clips";
+    const issues = entry.art.issues.length
+      ? `; ${entry.art.issues.join("; ")}`
+      : "";
+    return `- \`${rig.id}\`: ${embedded}${inactive}${issues}.`;
+  });
+  const fetchRows = hosts
+    .map((host) =>
+      `- **${host.name}**: ` +
+      activeRigs()
+        .map((rig) => {
+          const entry = results.hosts[host.name].archetypes[rig.archetype];
+          return (
+            `\`${rig.id}\` asked for ${entry.art.requested.length} of ${entry.art.emitted} emitted parts ` +
+            `(and ${entry.art.embedded_requested.length} of ${entry.art.embedded.length} embedded parts)`
+          );
+        })
+        .join(", ") +
+      `.`,
+    )
     .join("\n");
+  const artIssues = hosts
+    .map((host) =>
+      activeRigs()
+        .map((rig) => results.hosts[host.name].archetypes[rig.archetype].art.issues.length)
+        .reduce((total, count) => total + count, 0),
+    )
+    .reduce((total, count) => total + count, 0);
 
   const receipt = `# Shipped full rigs played on both browser hosts
 
@@ -936,15 +1213,37 @@ ${coverageRows.join("\n")}
 
 ${drawingRows}
 
-## Asset fetching
+## Art resolution
 
-Every part the page requested was answered 200, and the footer reported no
-missing attachment asset, no alert and a clean document on every host. A pack
-binds its art lazily, so a sprite part an open clip never draws stays deferred;
-the counts below say how many of each rig's declared sprite assets the two
-clips actually pulled.
+A rig's own \`textures\` map is the only authority for the art it binds, so every
+declared part was read from the pack under \`examples/\` and matched to the
+artefact the built editor ships by the hash of its own bytes. A part above the
+bundler's inline limit is emitted as its own file under \`dist/assets\`; a smaller
+part is inlined in the bundle as a \`data:image/png;base64,\` URI and therefore
+never crosses the network. That is why a part can be absent from a request log
+and still be present on the stage: it is embedded, not deferred.
 
-${assetNote}
+| Rig | Declared parts | Emitted files | Embedded | Unresolved | Attachments | Atlas rects | Drawn by the checked clips |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+${artRows.join("\n")}
+
+${artNotes.join("\n")}
+
+Every attachment is held against the decoded resource it names: one without a
+region has to declare the image's real pixel size, and an atlas attachment's
+rect has to stay inside the atlas. Across both hosts, ${artIssues} attachment(s)
+disagreed with their art. A part the build does not carry fails twice over: the
+table above would list it as unresolved, and the pack itself refuses to open
+with a \`CharacterPackError\` naming the path it could not load.
+
+**Fetched and served, per host**
+
+${fetchRows}
+
+Every image either host requested was answered 200, and the footer reported no
+missing attachment asset, no alert and a clean document on both hosts. The two
+counts are separate on purpose: an emitted part is fetched when a captured frame
+draws it, and an embedded part is bound from the bundle with no request at all.
 
 
 ## Contact sheets
@@ -955,9 +1254,10 @@ ${hosts
   .map((host) => activeRigs().map((rig) => `- \`sheet-${host.name}-${rig.id}.png\`, \`sheet-${host.name}-${rig.id}-${rig.secondary}.png\``).join("\n"))
   .join("\n")}
 
-Every number in this receipt is text read from the page or computed from a
-decoded capture. Billed tokens are \`null\`: a browser run starts no model or paid
-provider, so no provider is observable.
+Every number in this receipt is text read from the page, computed from a decoded
+capture, or matched by content hash against the bytes the shipped build carries.
+Billed tokens are \`null\`: a browser run starts no model or paid provider, so no
+provider is observable.
 
 ## Gaps this check keeps
 
@@ -973,9 +1273,11 @@ provider, so no provider is observable.
   share of the pane and the pixels-per-unit motion ratio differ between Chromium
   and WebKit. Each host is therefore held to the shipped document, not to the
   other host's pixels.
-- **Lazy art.** A part an opened clip never draws is not requested, so the
-  request count is a lower bound on the pack's art and not proof every declared
-  texture is bound.
+- **Embedded art.** A part the bundler inlines never appears in a request log, so
+  its transport is read from the shipped bundle's own \`data:\` URIs and matched
+  by content hash. That proves the build carries those bytes and names the part
+  the document binds; the drawn area and the visible set are the only stage
+  evidence that the part was drawn.
 - **No tokens, no cost.** A browser run bills nothing and reports \`null\`.
 `;
   await writeFile(join(evidence, "receipt.md"), receipt);
