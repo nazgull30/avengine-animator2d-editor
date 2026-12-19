@@ -157,6 +157,23 @@ export function MeshWeights(props: MeshWeightsProps) {
   }
 
   /**
+   * Report the rigid sprite binding of an image part.
+   *
+   * A sprite follows its slot bone exactly like a mesh with no bone
+   * influences, which is what `animator_mesh` answers with `changed: false`,
+   * so this stage writes no command and spends no revision. Turning the image
+   * into contour geometry is the separate, explicitly labelled conversion.
+   */
+  function bindSprite() {
+    if (!part) return;
+    setMessage(
+      `${part.name || part.attachment} is an image sprite that already follows ${part.bone};` +
+        " a rigid binding changes nothing and keeps the image. Use Make rigid contour" +
+        " mesh to convert it into weighted geometry.",
+    );
+  }
+
+  /**
    * Replace the image part with a contour mesh and bind or weight it.
    *
    * The conversion and its weighting are one atomic revision: the plan reads the
@@ -285,17 +302,31 @@ export function MeshWeights(props: MeshWeightsProps) {
             px
           </label>
           <div className="weightActions">
-            <button disabled={busy} onClick={() => void convert(true)}>
+            <button
+              disabled={busy}
+              title={`An image sprite already follows ${part.bone} without weights`}
+              onClick={bindSprite}
+            >
               Bind rigidly to {part.bone}
+            </button>
+          </div>
+          {/* Converting is a different, explicitly labelled step: a rigid bind
+              never turns a sprite into a mesh on its own. */}
+          <div className="weightActions weightBinding">
+            <button disabled={busy} onClick={() => void convert(true)}>
+              Make rigid contour mesh
             </button>
             <button disabled={busy} onClick={() => void convert(false)}>
               Make deformable mesh
             </button>
           </div>
           <small>
-            Rigid binding replaces this image with its alpha contour and gives
-            every vertex full weight on {part.bone}. The deformable mesh uses the
-            same contour and an automatic normalized weighting across{" "}
+            The image sprite on {part.slot} already follows {part.bone}, so a rigid
+            sprite binding writes nothing and keeps the image. Making a rigid
+            contour mesh replaces the image with its alpha contour and gives every
+            vertex full weight on {part.bone}; the deformable mesh uses the same
+            contour and an automatic normalized weighting across
+            {" "}
             {chain && chain.length > 1 ? chain.join(" → ") : "the slot bone"}.
           </small>
         </>

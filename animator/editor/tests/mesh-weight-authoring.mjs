@@ -194,8 +194,25 @@ try {
   await panel.getByText("image part").waitFor();
   await panel.getByLabel("Contour grid step", { exact: true }).fill("8");
 
-  // A rigid conversion binds every vertex to the slot bone and is one undo.
+  // A rigid bind on an image writes nothing: the sprite already follows the
+  // slot bone, which is what the MCP tool answers with `changed: false`, so no
+  // conversion happens and the part gains no geometry.
   await panel.getByRole("button", { name: "Bind rigidly to hip", exact: true }).click();
+  await page.waitForFunction(
+    () =>
+      /already follows hip/.test(
+        document.querySelector('section[aria-label="Mesh weights"]')?.textContent ?? "",
+      ),
+    undefined,
+    { timeout: 30_000 },
+  );
+  assert.equal(await page.locator("[data-weight-vertex]").count(), 0, "a rigid sprite bind converts nothing");
+  assert.match(await text(panel), /image part/);
+  await page.screenshot({ path: join(dir, "02c-rigid-sprite.png") });
+
+  // The conversion is its own explicitly labelled action: a rigid contour mesh
+  // binds every vertex to the slot bone in one undoable revision.
+  await panel.getByRole("button", { name: "Make rigid contour mesh", exact: true }).click();
   await page.waitForFunction(
     () => /Rigid contour mesh/.test(document.querySelector('section[aria-label="Mesh weights"]')?.textContent ?? ""),
     undefined,
@@ -482,12 +499,16 @@ try {
   await dialog.getByRole("heading", { name: "Bind a part and author mesh weights" }).waitFor();
   const article = await dialog.getByRole("article").innerText();
   assert.match(article, /Make deformable mesh/);
+  assert.match(article, /Make rigid contour mesh/);
+  assert.match(article, /already follows/);
   assert.match(article, /Auto weights/);
   assert.match(article, /locked/i);
   await dialog.getByRole("button", { name: "Русский", exact: true }).click();
   await dialog.getByRole("heading", { name: "Привязка части и веса меша" }).waitFor();
   const russian = await dialog.getByRole("article").innerText();
   assert.match(russian, /Auto weights/);
+  assert.match(russian, /Make rigid contour mesh/);
+  assert.match(russian, /уже следует/);
   assert.match(russian, /Lock/);
   await page.screenshot({ path: join(dir, "09-help-ru.png") });
   await button("Close Help").click();

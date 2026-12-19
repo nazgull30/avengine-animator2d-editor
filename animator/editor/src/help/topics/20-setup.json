@@ -129,12 +129,13 @@
         "title": "Bind an image part rigidly",
         "steps": [
           "Select the image part in **Part**.",
-          "Set **Contour grid** to 0 for a boundary-only contour, or to a pixel step such as 8 to add interior vertices.",
-          "Press **Bind rigidly to <bone>**, where the bone is the slot's bone.",
+          "Press **Bind rigidly to <bone>**, where the bone is the slot's bone. The sprite already follows that bone, so the button reports it and writes nothing.",
+          "To turn the image into geometry, set **Contour grid** to 0 for a boundary-only contour or to a pixel step such as 8 to add interior vertices, then press **Make rigid contour mesh**.",
           "The image attachment becomes a textured contour mesh traced from the bound artwork's alpha, and every vertex receives full weight on that bone."
         ],
         "tips": [
-          "Rigid binding keeps the part following one bone, exactly as the image did, and is the cheapest start for a part that should not bend.",
+          "A rigid sprite binding is not a conversion: an image and a mesh without bone influences both follow their slot bone, so nothing has to be written.",
+          "Make rigid contour mesh is the explicit conversion. It keeps the part following one bone, exactly as the image did, and is the cheapest start for a part that should not bend.",
           "The traced contour replaces the image in the same attachment id, so slot placement, pivot, asset and source region are preserved.",
           "Conversion needs the part's image bytes. Bind the asset in the image assets panel first, otherwise the panel reports the missing file and changes nothing."
         ]

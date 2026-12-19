@@ -135,6 +135,42 @@ test("rigid binding keeps locked mass and refuses a conflicting lock", () => {
   assert.match(refused.error, /Vertex 0 is locked on hip/);
 });
 
+test("rigid binding spends only the unlocked budget and refuses without a command", () => {
+  // Two locked bones pin two vertices: one keeps a share the target cannot use,
+  // the other is fully locked, so the target gets nothing there.
+  const kind = twoBones();
+  kind.bone_influences = [
+    { bone: "hip", weights: [0.75, 0.5, 0.25, 1] },
+    { bone: "knee", weights: [0.25, 0.5, 0.75, 0] },
+    { bone: "ankle", weights: [0, 0, 0, 1] },
+  ];
+  kind.bone_weight_locks = [
+    { bone: "knee", vertices: [2] },
+    { bone: "ankle", vertices: [3] },
+  ];
+  const bound = rigidBind(target(kind), "hip");
+  assert.ok(!("error" in bound));
+  // Vertex 2 keeps its locked 0.75 knee share, vertex 3 keeps its locked 1.0
+  // ankle share, and only the remaining budget reaches the target bone.
+  assert.deepEqual(weightAt(bound.command, "hip"), [1, 1, 0.25, 0]);
+  assert.deepEqual(weightAt(bound.command, "knee"), [0, 0, 0.75, 0]);
+  assert.deepEqual(weightAt(bound.command, "ankle"), [0, 0, 0, 1]);
+  assert.deepEqual(bound.reduced, [2, 3]);
+
+  // A target lock that already holds the whole free budget is not a conflict.
+  const agreeing = twoBones();
+  agreeing.bone_weight_locks = [{ bone: "hip", vertices: [3] }];
+  assert.ok(!("error" in rigidBind(target(agreeing), "hip")));
+
+  // A conflicting target lock refuses and hands back no command at all, so no
+  // caller can apply half of the binding.
+  const refused = twoBones();
+  refused.bone_weight_locks = [{ bone: "knee", vertices: [1] }];
+  const refusal = rigidBind(target(refused), "knee");
+  assert.equal("command" in refusal, false);
+  assert.match(refusal.error, /Vertex 1 is locked on knee/);
+});
+
 test("automatic weights send the chain and an open lock matrix", () => {
   const kind = twoBones();
   const auto = automaticWeights(target(kind), ["hip", "knee"]);
