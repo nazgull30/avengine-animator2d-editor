@@ -72,7 +72,13 @@ const EASING = { control1: { x: 0.37, y: 0 }, control2: { x: 0.63, y: 1 } };
 const receipt = (label, detail) => console.log(`${label}: ${detail}`);
 const clone = (value) => structuredClone(value);
 
-/** Uniformly scale one proportion variant of the humanoid rig. */
+/** Uniformly scale one proportion variant of the humanoid rig.
+ *
+ * Bone lengths, rest translations, sprite attachments and authored contact
+ * points scale together. A skeleton with unscaled sprites is a different rig:
+ * the bars stop at reference lengths, so a taller rig shows a seam at every
+ * joint and a shorter one paints its shin past its foot.
+ */
 function proportionDoc(scale) {
   const doc = clone(HUMAN);
   for (const node of doc.skeleton.nodes) {
@@ -81,6 +87,24 @@ function proportionDoc(scale) {
       node[channel].translation.y *= scale;
     }
     if (typeof node.length === "number") node.length *= scale;
+  }
+  for (const skin of doc.skins) {
+    for (const slot of skin.slots) {
+      for (const attachment of slot.attachments) {
+        attachment.pivot.offset.x *= scale;
+        attachment.pivot.offset.y *= scale;
+        if (attachment.kind.kind === "rect") {
+          attachment.kind.size.x *= scale;
+          attachment.kind.size.y *= scale;
+        } else if (attachment.kind.kind === "circle") {
+          attachment.kind.radius *= scale;
+        }
+      }
+    }
+  }
+  for (const point of doc.contact_points) {
+    point.local.x *= scale;
+    point.local.y *= scale;
   }
   return doc;
 }
@@ -118,7 +142,7 @@ function walkRequest(scale) {
     arm_swing_rad: 0.3,
     torso_bob_units: { x: 0, y: 0.04 * leg },
     phases: {
-      leg_phase_offset_cycles: 0,
+      leg_phase_offset_cycles: 0.5,
       arm_phase_offset_cycles: 0.5,
       torso_phase_offset_cycles: 0,
     },
@@ -186,6 +210,107 @@ after(async () => {
 });
 
 describe("standalone cross-rig motion compatibility", () => {
+  test("the proportion fixture scales sprites and contacts with the rig", () => {
+    const reference = new Map(HUMAN.skeleton.nodes.map((node) => [node.id, node]));
+    const referenceSkins = new Map(HUMAN.skins.map((skin) => [skin.id, skin]));
+    const referenceContacts = new Map(HUMAN.contact_points.map((point) => [point.id, point]));
+    for (const { name, scale } of SCALES) {
+      const doc = proportionDoc(scale);
+      for (const node of doc.skeleton.nodes) {
+        const original = reference.get(node.id);
+        for (const channel of ["rest", "local"]) {
+          assert.ok(
+            Math.abs(node[channel].translation.x - original[channel].translation.x * scale) <= 1e-9 &&
+              Math.abs(node[channel].translation.y - original[channel].translation.y * scale) <= 1e-9,
+            `${name}/${node.id}: the ${channel} translation scales with the rig`,
+          );
+        }
+        if (typeof original.length === "number") {
+          assert.ok(
+            Math.abs(node.length - original.length * scale) <= 1e-9,
+            `${name}/${node.id}: the bone length scales with the rig`,
+          );
+        }
+      }
+      for (const skin of doc.skins) {
+        const original = referenceSkins.get(skin.id);
+        skin.slots.forEach((slot, slotIndex) => {
+          slot.attachments.forEach((attachment, index) => {
+            const source = original.slots[slotIndex].attachments[index];
+            assert.ok(
+              Math.abs(attachment.pivot.offset.x - source.pivot.offset.x * scale) <= 1e-9 &&
+                Math.abs(attachment.pivot.offset.y - source.pivot.offset.y * scale) <= 1e-9,
+              `${name}/${attachment.id}: the sprite pivot scales with the rig`,
+            );
+            if (source.kind.kind === "rect") {
+              assert.ok(
+                Math.abs(attachment.kind.size.x - source.kind.size.x * scale) <= 1e-9 &&
+                  Math.abs(attachment.kind.size.y - source.kind.size.y * scale) <= 1e-9,
+                `${name}/${attachment.id}: the sprite size scales with the rig`,
+              );
+            } else if (source.kind.kind === "circle") {
+              assert.ok(
+                Math.abs(attachment.kind.radius - source.kind.radius * scale) <= 1e-9,
+                `${name}/${attachment.id}: the sprite radius scales with the rig`,
+              );
+            }
+          });
+        });
+      }
+      for (const point of doc.contact_points) {
+        const source = referenceContacts.get(point.id);
+        assert.ok(
+          Math.abs(point.local.x - source.local.x * scale) <= 1e-9 &&
+            Math.abs(point.local.y - source.local.y * scale) <= 1e-9,
+          `${name}/${point.id}: the authored contact scales with the rig`,
+        );
+      }
+
+      // The scaled bars meet at the knee and overlap at the ankle, exactly as
+      // the reference rig is authored, so a seam in a sheet is motion error.
+      const boneOf = new Map(doc.slots.map((slot) => [slot.id, slot.bone]));
+      const lengths = new Map(doc.skeleton.nodes.map((node) => [node.id, node.length]));
+      const span = new Map();
+      for (const skin of doc.skins) {
+        for (const slot of skin.slots) {
+          const attachment = slot.attachments[0];
+          if (attachment.kind.kind === "rect") {
+            span.set(boneOf.get(slot.slot), {
+              start: attachment.pivot.offset.x - attachment.kind.size.x / 2,
+              end: attachment.pivot.offset.x + attachment.kind.size.x / 2,
+            });
+          } else if (attachment.kind.kind === "circle") {
+            span.set(boneOf.get(slot.slot), {
+              start: attachment.pivot.offset.x - attachment.kind.radius,
+              end: attachment.pivot.offset.x + attachment.kind.radius,
+            });
+          }
+        }
+      }
+      for (const side of ["l", "r"]) {
+        assert.ok(
+          Math.abs(span.get(`thigh_${side}`).end - lengths.get(`thigh_${side}`)) <= 1e-9,
+          `${name}: the thigh bar ends at the knee`,
+        );
+        assert.ok(
+          span.get(`shin_${side}`).start <= span.get(`thigh_${side}`).end + 1e-9,
+          `${name}: the shin bar starts at the knee`,
+        );
+        assert.ok(
+          span.get(`foot_${side}`).start <= span.get(`shin_${side}`).end + 1e-9,
+          `${name}: the foot bar starts at the ankle`,
+        );
+      }
+      for (const point of doc.contact_points) {
+        const foot = span.get(point.node);
+        assert.ok(
+          foot && point.local.x >= foot.start - 1e-9 && point.local.x <= foot.end + 1e-9,
+          `${name}/${point.id}: the authored contact stays on its sprite`,
+        );
+      }
+    }
+  });
+
   test("regenerates the same intent on three proportions", async () => {
     const peaks = [];
     const poseHeights = [];
@@ -336,6 +461,24 @@ describe("standalone cross-rig motion compatibility", () => {
           `${name}/${id}: lowest ${measured.minimum.toFixed(2)}, stance drift ${measured.drift.toExponential(2)} of leg ${leg.toFixed(1)}`,
         );
       }
+      // The request alternates the legs, so one foot stays in a short band of
+      // the cycle's lowest point at every sample; a synchronized request lifts
+      // both feet together and would show as a body bobbing off the baseline.
+      const lowest = heights.foot_l.map((row, index) =>
+        Math.min(row.y, heights.foot_r[index].y),
+      );
+      const cycleLow = Math.min(...lowest);
+      heights.foot_l.forEach((row, index) => {
+        assert.ok(
+          lowest[index] - cycleLow <= leg * 0.05,
+          `${name}: both feet leave the ground at ${row.time_s.toFixed(3)} s`,
+        );
+      });
+      assert.ok(
+        Math.abs(heights.foot_l[0].y - heights.foot_r[0].y) >= leg * 0.1,
+        `${name}: the legs start out of phase`,
+      );
+
       // The authored support points survive generation unchanged.
       const contacts = await call("animator_inspect", { mode: "contact_points", clip: CLIP, time_s: 0.5 });
       assert.equal(contacts.ok, true, JSON.stringify(contacts));

@@ -3840,9 +3840,13 @@ spawns the real stdio server with a temporary `AVENGINE_ANIMATOR_MCP_PROJECT_ROO
 regenerates the parametric preset and walk intent on three proportions, saves a
 generated clip, retargets it with `animator_motion_library.apply`, checks
 contacts, the authored knee limit, translation scaling and the refusal cases,
-then runs one measured `motion_repair` and undoes it. Representative native
-sheets are written under `runs/cross-rig-native/` with an index of clips, times,
-byte counts and SHA-256 values for separate visual review. No browser, bridge or
+then runs one measured `motion_repair` and undoes it. Its proportion fixture
+scales bone lengths, rest translations, sprite pivots and sizes, and authored
+contact points together, and the walk request alternates its legs, so a joint
+seam or a support foot off the ground in a sheet is a motion defect rather than
+a fixture artefact. Representative native sheets are written under
+`runs/cross-rig-native/` with an index of clips, times, byte counts and SHA-256
+values for separate visual review. No browser, bridge or
 direct WebAssembly import is involved:
 
 ```sh
