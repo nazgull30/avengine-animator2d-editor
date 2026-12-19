@@ -182,6 +182,9 @@ Stable error codes match the document store: `stale_revision`,
   Explicit `mode: "rig"` returns a compact bounded summary of roles, explicit
   symmetric pairs, kinematic chains and unknown skeleton nodes, described in
   [Rig summary inspection](#rig-summary-inspection).
+  Explicit `mode: "landmarks"` returns bounded, deterministic
+  layer-to-landmark proposals read from document slots and rest-pose skeleton
+  nodes, described in [Landmark proposals](#landmark-proposals).
   Explicit `mode: "clip_notes"` returns one bounded page of
   `{ ok, revision, clip, total, returned, truncated, next_cursor, notes }`
   for one clip's `clip_notes` entries, and `mode: "clip_keys"` returns one
@@ -2271,6 +2274,68 @@ non-integer or out-of-range `limit` values and extra members fail as
 inspection is `rig_summary_json(request)` with the same closed request and
 envelope.
 
+## Landmark proposals
+
+`animator_inspect { mode: "landmarks" }` proposes one skeleton landmark for each
+assembled layer without editing the document. A layer is one document slot in
+document order: its stable id, its name (falling back to its default
+attachment's name) and the reference-pose anchor of that attachment's pivot.
+Landmarks are the skeleton nodes as the authored rest pose places them, so no
+clip, sample time or packed cell is ever read as a placement.
+
+The request is closed to
+`{ mode: "landmarks", hints?, max_distance?, tie_epsilon?, limit? }`:
+
+- `hints` are at most 256 explicit `{ layer, landmark }` assignments. A hint
+  that names an unknown layer or landmark, repeats a layer, or touches a locked
+  attachment or locked bone is refused in `rejected_hints` instead of applied.
+- `max_distance` is the finite non-negative radius geometry may propose inside,
+  in rig units; `0`, the default, disables the geometry tier so an unassigned
+  layer is reported as missing instead of snapped to a bone. `tie_epsilon`
+  defaults to `1e-9` and is the distance under which two candidates are equal.
+- `limit` bounds each returned list to `1..=256` entries and defaults to `64`;
+  totals stay complete and `truncated` reports a cut.
+
+Evidence is decided in a fixed tier order: a manual assignment, the layer name,
+the shared limb role, then opt-in geometry. A decided layer is not revisited,
+and a layer whose name names a side is only proposed onto a landmark of the same
+side, so an asymmetric rig cannot silently cross `right_wing` onto the only
+`left_wing` it has. Every confidence is fixed by its tier: manual `1.0`, name
+`0.9`, role `0.8`, geometry `0.6`. Equal-strength ties are reported in
+`ambiguous` with stable node ids in document order and are never settled by
+table order.
+
+The reply is
+`{ ok, revision, proposals, total_proposals, ambiguous, total_ambiguous, missing, total_missing, rejected_hints, total_rejected_hints, truncated }`.
+Each proposal carries `{ layer, slot, attachment, name, role, landmark, basis,
+confidence, candidates, hint_source, layer_locked, landmark_locked }`; `missing`
+entries carry `{ layer, slot, reason, layer_locked }` with reason
+`no-placement`, `geometry-disabled` or `no-landmark`; and `rejected_hints`
+entries carry `{ layer, landmark, reason }` with reason `unknown-layer`,
+`unknown-landmark`, `duplicate-layer` or `locked`.
+
+A manual assignment is written by the ordinary undoable annotation command:
+patch one slot target with the role `landmark:<node id>`.
+
+```json
+{"base_revision": 0, "operations": [
+  {"op": "set_annotation", "target": {"kind": "slot", "id": "slot.head"},
+   "roles": ["landmark:joint_2"]}]}
+```
+
+The slot then proposes `basis: "manual"`, `confidence: 1.0` and
+`hint_source: "annotation"`, survives a reopen because it is document data, and
+undo removes it as one revision. A request hint wins over the same persisted
+annotation and reports `hint_source: "request"`. A locked attachment or locked
+bone refuses either source with reason `locked`, while the read still reports
+`layer_locked` and `landmark_locked` for the evidence it did use.
+
+Every read is deterministic for the same bytes, borrows the document and never
+changes the revision, the history or the annotations. In WASM the same read is
+`rig_landmark_proposals_json(request)` with the same closed request and envelope.
+See
+[`tests/standalone-landmark-proposals.mjs`](tests/standalone-landmark-proposals.mjs).
+
 ## Object annotations
 
 An annotation attaches caller-owned `roles` and `tags` to one existing project
@@ -2278,7 +2343,9 @@ object. The document format, label grammar, canonical ordering and validation
 rules are specified in
 [`../README.md#object-annotations`](../README.md#object-annotations); the MCP
 surface only exposes them through the two existing target tools, so no tool
-name, argument envelope or protocol revision changes.
+name, argument envelope or protocol revision changes. A slot role of the form
+`landmark:<node id>` additionally supplies manual landmark evidence, described
+in [Landmark proposals](#landmark-proposals).
 
 `animator_patch` accepts two atomic operations next to the structural ones.
 `set_annotation` replaces the target's roles and tags; an empty pair removes the
