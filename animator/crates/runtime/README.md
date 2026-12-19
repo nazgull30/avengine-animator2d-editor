@@ -1698,6 +1698,14 @@ let walk = generate_walk_cycle_clip(
             torso_phase_offset_cycles: 0.0,
         },
         easing: CubicEasing::SMOOTH,
+        // Optional composed planted gait. Omit every field to keep the
+        // independent limb oscillation above.
+        stride_units: Some(0.8),
+        speed_units_per_s: None,
+        support_fraction: Some(0.6),
+        lift_units: Some(0.35),
+        weight_shift_units: Some(0.1),
+        arm_counter_swing: None,
     },
 )?;
 // Caller decides when to insert the returned clip; document is unchanged.
@@ -1760,6 +1768,33 @@ keys when they fall inside the open interval. The torso bob adds
 subtracts it at its trough. `Bindings` must be distinct existing skeleton
 nodes; `bindings.torso: None` requires `torso_bob_units == Vec2::ZERO`
 (`TorsoBobWithoutBinding` otherwise).
+
+### Composed planted gait
+
+When `stride_units`, `speed_units_per_s`, `support_fraction`, `lift_units`,
+`weight_shift_units` or `arm_counter_swing` is present, the same request composes
+a planted gait instead of independent oscillation. Leg chain discovery is
+geometric, never name based: from the bound leg node the generator follows the
+longest child (the shin) and that node's longest child (the ankle). The shared
+parent of both bound legs must be one hip node. A leg that does not resolve to
+two links is refused with `UnsupportedLimbChain`, and a locked authored node is
+refused with `LockedNode` before any key is produced.
+
+The stance ankle target is derived per cycle phase from `stride_units` and
+`support_fraction`: during stance it moves backwards at exactly
+`stride_units / duration_s`, so `world_x + speed * time` stays constant in the
+locomotion frame, and during swing it arcs forward with zero-velocity take-off
+and landing by `lift_units`. Each target is solved with an analytic two-link IK
+(knee kept forward) and written as ordinary local rotation keys on the thigh,
+shin and ankle-level foot, which counter-rotates so the foot keeps its rest
+world orientation. Keys fall on a uniform grid plus every heel strike and
+toe-off, and all composed keys use linear interpolation, so no segment straddles
+a contact boundary. The last key copies the first key's value, making the seam
+bit-exact. `weight_shift_units` adds a lateral cosine sway on the shared hip
+towards the planted foot, `arm_counter_swing` selects opposing or same-side arm
+swing, and the torso bob is authored as before. The clip has no document
+constraint, no IK target node and no extra scene content; `document` is never
+mutated and the caller inserts one ordinary editable clip.
 
 ### Periodic-motion contract
 
