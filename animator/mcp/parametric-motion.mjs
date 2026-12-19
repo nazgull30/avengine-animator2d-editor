@@ -101,6 +101,17 @@ function splitRole(id) {
   return { stem: normalizeId(stem), key: normalizeId(lower), side };
 }
 
+/** Split one annotated role token into a role and an optional side. */
+const ROLE_TOKEN = /^(hand|foot|upper_arm|forearm|thigh|shin|pelvis|chest|head|root)(?:[_-](left|right|\.[lr]|[lr]))?$/;
+function parseRoleToken(token) {
+  const match = ROLE_TOKEN.exec(String(token).toLowerCase());
+  if (!match) return undefined;
+  const tail = match[2];
+  if (!tail) return { role: match[1], side: undefined };
+  const side = tail.startsWith("l") ? "l" : "r";
+  return { role: match[1], side };
+}
+
 const readNodes = (document) => document?.skeleton?.nodes ?? [];
 
 const restOf = (node) => node?.rest ?? { translation: { x: 0, y: 0 }, rotation_rad: 0, scale: { x: 1, y: 1 } };
@@ -146,13 +157,20 @@ function restWorldTranslation(nodes, id) {
   });
 }
 
-/** Annotations stored on one node, as `{roles, tags}`. */
+/**
+ * Annotations stored on one node, as `{roles, tags}`.
+ *
+ * The document stores a node reference inside `target` as `"node"`: the
+ * committed reference rig writes `{ target: { kind: "node", node: "chest" } }`
+ * and `animator_patch` `set_annotation` produces the same shape. A caller that
+ * hands in a composed in-memory document may still use `target.id`, so both
+ * spellings resolve and neither is guessed at.
+ */
 function annotationOf(document, id) {
-  const entries = document?.annotations ?? [];
-  for (const entry of entries) {
+  for (const entry of document?.annotations ?? []) {
     const target = entry.target ?? entry;
     if ((target.kind ?? entry.kind) !== "node") continue;
-    if ((target.id ?? entry.id) !== id) continue;
+    if ((target.node ?? target.id ?? entry.node ?? entry.id) !== id) continue;
     return entry;
   }
   return undefined;
@@ -179,13 +197,15 @@ export function resolveRigRoles(document) {
   const root = nodes.find((node) => !node.parent) ?? nodes[0];
   roles.root = root.id;
 
-  // 1. Annotated roles win.
+  // 1. Annotated roles win. A role token may carry its own side (`hand_l`),
+  // which is stronger evidence than the node id's suffix.
   for (const node of nodes) {
     const annotation = annotationOf(document, node.id);
-    for (const role of annotation?.roles ?? []) {
-      const known = MOTION_ROLES.includes(role) || /^(hand|foot|upper_arm|forearm|thigh|shin|pelvis|chest|head|root)$/.test(role);
-      if (!known) continue;
-      const side = splitRole(node.id).side;
+    for (const token of annotation?.roles ?? []) {
+      const parsed = parseRoleToken(token);
+      if (!parsed) continue;
+      const { role } = parsed;
+      const side = parsed.side ?? splitRole(node.id).side;
       if (["hand", "foot", "thigh", "shin", "upper_arm", "forearm"].includes(role) && side) {
         if (!roles[`${role}_${side}`]) roles[`${role}_${side}`] = node.id;
       } else if (!roles[role]) {
@@ -1116,4 +1136,40 @@ export async function applyMotion(server, baseRevision, request) {
   });
   if (!applied.ok) return { ok: false, error: applied.error, stage: "keys", revision: patched.revision, built };
   return { ok: true, clip: built.clip, revision: applied.revision, create_revision: patched.revision, built };
+}
+
+/**
+ * Turn one built template into the schema clip object a single
+ * `replace_document` inserts.
+ *
+ * The keys are exactly the `set_keyframe` commands `buildMotion` returned, so
+ * the one-revision insert and the patch-then-apply path cannot disagree about
+ * the phrasing, the key times or the easing. `mask` is null because a
+ * parametric clip animates the whole rig, and the channels a template does not
+ * touch stay absent from its tracks.
+ */
+export function clipOf(built) {
+  if (!built?.ok) return built;
+  const tracks = new Map();
+  const trackOf = (node) => {
+    if (!tracks.has(node)) {
+      tracks.set(node, { node, translation: [], rotation: [], scale: [] });
+    }
+    return tracks.get(node);
+  };
+  for (const command of built.commands) {
+    trackOf(command.node)[command.channel].push({
+      time_s: command.time_s,
+      value: command.value,
+      interpolation: command.interpolation,
+    });
+  }
+  return {
+    id: built.clip.id,
+    name: built.clip.name,
+    duration_s: built.clip.duration_s,
+    looping: built.clip.looping,
+    mask: null,
+    transform_tracks: [...tracks.values()],
+  };
 }

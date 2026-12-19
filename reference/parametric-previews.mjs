@@ -19,7 +19,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { buildMotion, buildPose, MOTION_TEMPLATES, POSE_PRESETS } from "../animator/mcp/parametric-motion.mjs";
+import { MOTION_TEMPLATES, POSE_PRESETS } from "../animator/mcp/parametric-motion.mjs";
 import { openMcpServer, repoRoot } from "../animator/mcp/tests/stdio-client.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -28,7 +28,15 @@ const PREVIEW_BIN = process.env.AVENGINE_ANIMATOR_NATIVE_PREVIEW;
 const PREVIEW_ROOT = process.env.AVENGINE_ANIMATOR_NATIVE_PREVIEW_ROOT ?? repoRoot;
 
 /** Pose presets worth one sheet each; the rest are covered by the clip sheets. */
-const POSE_SHEETS = ["anticipation", "apex", "strike_deep", "shrug_lift", "point_aim", "nod_down"];
+const POSE_SHEETS = [
+  "neutral",
+  "anticipation",
+  "apex",
+  "strike_deep",
+  "shrug_lift",
+  "point_aim",
+  "nod_down",
+];
 
 /** Six evenly spaced cells inside the clip. */
 const CELL_TIMES = (duration) => [0, 0.2, 0.4, 0.6, 0.8, 1].map((fraction) => Number((duration * fraction).toFixed(3)));
@@ -70,24 +78,27 @@ try {
   const document = (await server.call("animator_inspect", { mode: "snapshot" })).document;
 
   for (const template of Object.keys(MOTION_TEMPLATES)) {
-    const built = buildMotion(document, { template, controls: { clip: template } });
-    if (!built.ok) throw new Error(`${template}: ${JSON.stringify(built.error)}`);
-    const revision = (await server.call("animator_inspect", {})).revision;
-    const patched = await server.call("animator_patch", {
-      base_revision: revision,
-      operations: built.patch.operations,
-    });
-    if (!patched.ok) throw new Error(`${template} patch: ${JSON.stringify(patched.error)}`);
-    const applied = await server.call("animator_apply", {
-      base_revision: patched.revision,
-      commands: built.commands,
+    // One `replace_document` through the advertised motion tool: the clip and
+    // its keys commit as one revision, which is the same operation an agent
+    // calls, so a sheet cannot show a clip nothing else could produce.
+    const applied = await server.call("animator_motion", {
+      operation: "apply",
+      base_revision: (await server.call("animator_inspect", {})).revision,
+      template,
+      controls: { clip: template },
     });
     if (!applied.ok) throw new Error(`${template} apply: ${JSON.stringify(applied.error)}`);
+    const preview = await server.call("animator_motion", {
+      operation: "preview",
+      template,
+      controls: { clip: template },
+    });
+    if (!preview.ok) throw new Error(`${template} preview: ${JSON.stringify(preview.error)}`);
 
-    const times = CELL_TIMES(built.clip.duration_s);
+    const times = CELL_TIMES(applied.duration_s);
     const { body, png } = await capture("animator_native_preview", {
       project: "reference/humanoid",
-      clip: built.clip.id,
+      clip: applied.clip,
       skin: "humanoid",
       times_s: times,
       cell_width: 256,
@@ -99,10 +110,15 @@ try {
     entries.push({
       kind: "clip",
       template,
-      clip_kind: built.kind,
-      clip: built.clip.id,
-      duration_s: built.clip.duration_s,
-      controls: { style: built.controls.style, amplitude: built.controls.amplitude, bend: built.controls.bend },
+      clip_kind: applied.kind,
+      clip: applied.clip,
+      duration_s: applied.duration_s,
+      controls: preview.controls,
+      // The authored key times, so a reviewer can name the impact or the
+      // landing without deriving it from a phase fraction.
+      key_times_s: applied.key_times,
+      phases: preview.phases.map((phase) => ({ preset: phase.preset, time_s: phase.time_s })),
+      revision: applied.revision,
       times_s: body.times_s,
       path: path.slice(repoRoot.length + 1),
       bytes: png.length,
@@ -117,14 +133,12 @@ try {
   if (!reopened.ok) throw new Error(`reopen before poses failed: ${JSON.stringify(reopened)}`);
 
   for (const preset of POSE_SHEETS) {
-    const posed = buildPose(document, { preset });
-    if (!posed.ok) throw new Error(`${preset}: ${JSON.stringify(posed.error)}`);
-    const revision = (await server.call("animator_inspect", {})).revision;
-    const patched = await server.call("animator_patch", {
-      base_revision: revision,
-      operations: posed.ops,
+    const posed = await server.call("animator_motion", {
+      operation: "apply",
+      base_revision: (await server.call("animator_inspect", {})).revision,
+      preset,
     });
-    if (!patched.ok) throw new Error(`${preset} patch: ${JSON.stringify(patched.error)}`);
+    if (!posed.ok) throw new Error(`${preset} apply: ${JSON.stringify(posed.error)}`);
 
     const { png } = await capture("animator_native_preview", {
       project: "reference/humanoid",
@@ -141,12 +155,15 @@ try {
       kind: "pose",
       preset,
       summary: POSE_PRESETS[preset].summary,
+      nodes: posed.nodes,
+      skipped: posed.skipped,
+      revision: posed.revision,
       path: path.slice(repoRoot.length + 1),
       bytes: png.length,
       sha256: createHash("sha256").update(png).digest("hex"),
     });
 
-    const undone = await server.call("animator_undo", { base_revision: patched.revision });
+    const undone = await server.call("animator_undo", { base_revision: posed.revision });
     if (!undone.ok) throw new Error(`${preset} undo: ${JSON.stringify(undone.error)}`);
   }
 

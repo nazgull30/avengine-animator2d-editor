@@ -87,6 +87,22 @@ const parts = [
   ["foot_r", rect("foot_r_box", "Foot R", { x: 12, y: 5 }, { x: 5, y: 0 })],
 ];
 
+// Straight RGBA tints, so two neighbouring parts read apart in a QA sheet and
+// the artwork stays structural data rather than a rendered asset.
+const TINTS = {
+  pelvis: { r: 0.62, g: 0.66, b: 0.78, a: 1 },
+  chest: { r: 0.78, g: 0.84, b: 0.94, a: 1 },
+  head: { r: 1, g: 0.9, b: 0.72, a: 1 },
+  head_face: { r: 1, g: 0.42, b: 0.2, a: 1 },
+  upper_arm: { r: 0.72, g: 0.8, b: 0.88, a: 1 },
+  forearm: { r: 0.62, g: 0.7, b: 0.8, a: 1 },
+  hand: { r: 0.5, g: 0.58, b: 0.68, a: 1 },
+  thigh: { r: 0.88, g: 0.78, b: 0.62, a: 1 },
+  shin: { r: 0.76, g: 0.66, b: 0.52, a: 1 },
+  foot: { r: 0.58, g: 0.5, b: 0.4, a: 1 },
+};
+const tintOf = (bone) => TINTS[bone.replace(/_[lr]$/, "")];
+
 const slots = parts.map(([bone], index) => ({
   id: `${bone}_slot`,
   name: bone,
@@ -94,10 +110,27 @@ const slots = parts.map(([bone], index) => ({
   layer: "body",
   default_attachment: parts[index][1].id,
   draw_order: index,
+  tint: tintOf(bone),
 }));
 
+// Directional head cue. A circle reads the same after any rotation, so a nod
+// and a chest fold would look alike in a still sheet; this rectangle sits on
+// the head's +X axis, which is the way the rig faces.
+const headFace = rect("head_face", "Head Face", { x: 5, y: 7 }, { x: 17, y: 0 });
+slots.push({
+  id: "head_face_slot",
+  name: "head_face",
+  bone: "head",
+  layer: "body",
+  default_attachment: headFace.id,
+  draw_order: parts.length,
+  tint: tintOf("head_face"),
+});
+
 const document = {
-  schema_version: 2,
+  // v7 adds the opt-in per-slot RGBA tint this rig uses for contrast; v1-v6
+  // readers keep every earlier field unchanged.
+  schema_version: 7,
   name: "Humanoid Reference Rig",
   units: { pixels_per_unit: 1 },
   skeleton: { nodes },
@@ -106,10 +139,13 @@ const document = {
     {
       id: "humanoid",
       name: "Humanoid",
-      slots: parts.map(([, attachment], index) => ({
-        slot: slots[index].id,
-        attachments: [attachment],
-      })),
+      slots: [
+        ...parts.map(([, attachment], index) => ({
+          slot: slots[index].id,
+          attachments: [attachment],
+        })),
+        { slot: "head_face_slot", attachments: [headFace] },
+      ],
     },
   ],
   default_skin: "humanoid",

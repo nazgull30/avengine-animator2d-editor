@@ -1,5 +1,5 @@
 {
-  "schema_version": 2,
+  "schema_version": 7,
   "name": "Humanoid Reference Rig",
   "units": {
     "pixels_per_unit": 1.0
@@ -463,7 +463,13 @@
       "bone": "pelvis",
       "layer": "body",
       "default_attachment": "pelvis_rect",
-      "draw_order": 0
+      "draw_order": 0,
+      "tint": {
+        "r": 0.62,
+        "g": 0.66,
+        "b": 0.78,
+        "a": 1.0
+      }
     },
     {
       "id": "chest_slot",
@@ -471,7 +477,13 @@
       "bone": "chest",
       "layer": "body",
       "default_attachment": "chest_rect",
-      "draw_order": 1
+      "draw_order": 1,
+      "tint": {
+        "r": 0.78,
+        "g": 0.84,
+        "b": 0.94,
+        "a": 1.0
+      }
     },
     {
       "id": "head_slot",
@@ -479,7 +491,13 @@
       "bone": "head",
       "layer": "body",
       "default_attachment": "head_disc",
-      "draw_order": 2
+      "draw_order": 2,
+      "tint": {
+        "r": 1.0,
+        "g": 0.9,
+        "b": 0.72,
+        "a": 1.0
+      }
     },
     {
       "id": "upper_arm_l_slot",
@@ -487,7 +505,13 @@
       "bone": "upper_arm_l",
       "layer": "body",
       "default_attachment": "upper_arm_l_bar",
-      "draw_order": 3
+      "draw_order": 3,
+      "tint": {
+        "r": 0.72,
+        "g": 0.8,
+        "b": 0.88,
+        "a": 1.0
+      }
     },
     {
       "id": "forearm_l_slot",
@@ -495,7 +519,13 @@
       "bone": "forearm_l",
       "layer": "body",
       "default_attachment": "forearm_l_bar",
-      "draw_order": 4
+      "draw_order": 4,
+      "tint": {
+        "r": 0.62,
+        "g": 0.7,
+        "b": 0.8,
+        "a": 1.0
+      }
     },
     {
       "id": "hand_l_slot",
@@ -503,7 +533,13 @@
       "bone": "hand_l",
       "layer": "body",
       "default_attachment": "hand_l_disc",
-      "draw_order": 5
+      "draw_order": 5,
+      "tint": {
+        "r": 0.5,
+        "g": 0.58,
+        "b": 0.68,
+        "a": 1.0
+      }
     },
     {
       "id": "upper_arm_r_slot",
@@ -511,7 +547,13 @@
       "bone": "upper_arm_r",
       "layer": "body",
       "default_attachment": "upper_arm_r_bar",
-      "draw_order": 6
+      "draw_order": 6,
+      "tint": {
+        "r": 0.72,
+        "g": 0.8,
+        "b": 0.88,
+        "a": 1.0
+      }
     },
     {
       "id": "forearm_r_slot",
@@ -519,7 +561,13 @@
       "bone": "forearm_r",
       "layer": "body",
       "default_attachment": "forearm_r_bar",
-      "draw_order": 7
+      "draw_order": 7,
+      "tint": {
+        "r": 0.62,
+        "g": 0.7,
+        "b": 0.8,
+        "a": 1.0
+      }
     },
     {
       "id": "hand_r_slot",
@@ -527,7 +575,13 @@
       "bone": "hand_r",
       "layer": "body",
       "default_attachment": "hand_r_disc",
-      "draw_order": 8
+      "draw_order": 8,
+      "tint": {
+        "r": 0.5,
+        "g": 0.58,
+        "b": 0.68,
+        "a": 1.0
+      }
     },
     {
       "id": "thigh_l_slot",
@@ -535,7 +589,13 @@
       "bone": "thigh_l",
       "layer": "body",
       "default_attachment": "thigh_l_bar",
-      "draw_order": 9
+      "draw_order": 9,
+      "tint": {
+        "r": 0.88,
+        "g": 0.78,
+        "b": 0.62,
+        "a": 1.0
+      }
     },
     {
       "id": "shin_l_slot",
@@ -543,7 +603,13 @@
       "bone": "shin_l",
       "layer": "body",
       "default_attachment": "shin_l_bar",
-      "draw_order": 10
+      "draw_order": 10,
+      "tint": {
+        "r": 0.76,
+        "g": 0.66,
+        "b": 0.52,
+        "a": 1.0
+      }
     },
     {
       "id": "foot_l_slot",
@@ -551,7 +617,13 @@
       "bone": "foot_l",
       "layer": "body",
       "default_attachment": "foot_l_box",
-      "draw_order": 11
+      "draw_order": 11,
+      "tint": {
+        "r": 0.58,
+        "g": 0.5,
+        "b": 0.4,
+        "a": 1.0
+      }
     },
     {
       "id": "thigh_r_slot",
@@ -559,7 +631,13 @@
       "bone": "thigh_r",
       "layer": "body",
       "default_attachment": "thigh_r_bar",
-      "draw_order": 12
+      "draw_order": 12,
+      "tint": {
+        "r": 0.88,
+        "g": 0.78,
+        "b": 0.62,
+        "a": 1.0
+      }
     },
     {
       "id": "shin_r_slot",
@@ -567,7 +645,13 @@
       "bone": "shin_r",
       "layer": "body",
       "default_attachment": "shin_r_bar",
-      "draw_order": 13
+      "draw_order": 13,
+      "tint": {
+        "r": 0.76,
+        "g": 0.66,
+        "b": 0.52,
+        "a": 1.0
+      }
     },
     {
       "id": "foot_r_slot",
@@ -575,7 +659,27 @@
       "bone": "foot_r",
       "layer": "body",
       "default_attachment": "foot_r_box",
-      "draw_order": 14
+      "draw_order": 14,
+      "tint": {
+        "r": 0.58,
+        "g": 0.5,
+        "b": 0.4,
+        "a": 1.0
+      }
+    },
+    {
+      "id": "head_face_slot",
+      "name": "head_face",
+      "bone": "head",
+      "layer": "body",
+      "default_attachment": "head_face",
+      "draw_order": 15,
+      "tint": {
+        "r": 1.0,
+        "g": 0.42,
+        "b": 0.2,
+        "a": 1.0
+      }
     }
   ],
   "skins": [
@@ -914,6 +1018,29 @@
                 "size": {
                   "x": 12.0,
                   "y": 5.0
+                }
+              }
+            }
+          ]
+        },
+        {
+          "slot": "head_face_slot",
+          "attachments": [
+            {
+              "id": "head_face",
+              "name": "Head Face",
+              "pivot": {
+                "offset": {
+                  "x": 17.0,
+                  "y": 0.0
+                },
+                "rotation_rad": 0.0
+              },
+              "kind": {
+                "kind": "rect",
+                "size": {
+                  "x": 5.0,
+                  "y": 7.0
                 }
               }
             }

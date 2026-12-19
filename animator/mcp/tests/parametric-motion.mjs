@@ -114,6 +114,33 @@ describe("rig role resolution", () => {
     assert.equal(built.error.code, "missing_roles");
     await reopenHumanoid();
   });
+
+  test("annotations resolve through the stored node reference, not the id spelling", async () => {
+    // The committed rig stores `target.node`; a composed document may still
+    // carry `target.id`. Neither may be guessed at, so both spellings resolve
+    // and a rig whose ids carry no role word still finds its roles.
+    const hand = (id, parent, x) => ({
+      id,
+      parent,
+      rest: { translation: { x, y: 0 }, rotation_rad: 0, scale: { x: 1, y: 1 } },
+      length: 10,
+    });
+    const document = {
+      skeleton: { nodes: [hand("a", null, 0), hand("b", "a", 10), hand("c", "b", 10)] },
+      annotations: [
+        { target: { kind: "node", node: "a" }, roles: ["pelvis"] },
+        { target: { kind: "node", node: "b" }, roles: ["chest"] },
+        { target: { kind: "node", id: "c" }, roles: ["head", "hand_l"] },
+      ],
+    };
+    const rig = resolveRigRoles(document);
+    assert.equal(rig.ok, true);
+    assert.equal(rig.roles.pelvis, "a");
+    assert.equal(rig.roles.chest, "b");
+    assert.equal(rig.roles.head, "c");
+    assert.equal(rig.roles.hand_l, "c", "a role token carries its own side");
+    assert.ok(rig.warnings.length > 0, "a rig without legs says so");
+  });
 });
 
 describe("parametric motion templates", () => {
