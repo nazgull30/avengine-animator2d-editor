@@ -179,6 +179,375 @@ Both entries need the same `rev`: one dependency at a different revision compile
 
 Read the [sampling contract](animator/README.md#sampling-contract), the [runtime guide](animator/crates/runtime/README.md#api) and the [document guide](animator/crates/document/README.md#api); `cargo doc --open -p avengine-animator-runtime` builds the API reference from the checkout.
 
+### Draw the frame with the wgpu renderer
+
+`avengine-animator-render` turns a `Frame` into a draw list in target pixels and, behind its optional `wgpu` feature, into the buffers and draws for one pass. It creates no instance, adapter, device, queue, surface, pipeline, shader module, bind group or submission: the engine keeps every one of those and asks the animator only what to draw. The same path feeds a windowed surface attachment and an offscreen target.
+
+Add the renderer beside the loader and sampler, and pin the host's own `wgpu` to the same release the renderer maps types onto:
+
+```toml
+# my-game/Cargo.toml
+[dependencies]
+avengine-animator-render = { path = "../avengine-animator2d-editor/animator/crates/render", features = ["wgpu"] }
+avengine-animator-runtime = { path = "../avengine-animator2d-editor/animator/crates/runtime" }
+avengine-animator-schema = { path = "../avengine-animator2d-editor/animator/crates/schema" }
+# The host chooses the backend and the shader front end; the renderer only maps
+# blend, limit and capability types and never requests a device itself.
+wgpu = { version = "=30.0.1", default-features = false, features = ["std", "metal", "wgsl"] }
+futures-lite = "2"
+```
+
+`=30.0.1` is the compatible release: the renderer pins the same version with `default-features = false` and only `std`, so Cargo unifies the two and your own feature list is what enables a backend, `wgsl` and anything else you need. `REQUIRED_FEATURES` is `Features::empty()`, so the renderer requests no adapter feature of its own. For a fixed build, pin the three crates to one Git `rev` as above and commit the resulting `Cargo.lock`.
+
+The whole host fits in one file: the engine owns the device, the target, the pipelines built from the published WGSL and the pass, and the renderer supplies the per-frame geometry and the per-batch uniform.
+
+```rust
+// my-game/src/main.rs
+use avengine_animator_render::{
+    BatchKey, BatchTexture, DrawKind, Frame, GpuAtlas, HostBatches, MESH_VERTEX_ATTRIBUTES,
+    MESH_VERTEX_BYTES, MESH_WGSL, MeshUniforms, PreparedFrame, Presentation, QuadInstance,
+    RenderResources, SPRITE_WGSL, SpriteUniforms, TargetFormat, TextureColorSpace, TextureImage,
+    batch_texture_inputs, blend_state, placeholder_texel,
+};
+use avengine_animator_runtime::SampleRequest;
+use avengine_animator_schema::{AnimDocument, BlendMode};
+use wgpu::util::DeviceExt;
+
+const WIDTH: u32 = 800;
+const HEIGHT: u32 = 600;
+const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // 1. The host owns the instance, adapter, device, queue and colour target.
+    let instance = wgpu::Instance::default();
+    let adapter = futures_lite::future::block_on(
+        instance.request_adapter(&wgpu::RequestAdapterOptions::default()),
+    )?;
+    let (device, queue) = futures_lite::future::block_on(adapter.request_device(
+        &wgpu::DeviceDescriptor {
+            required_limits: wgpu::Limits::downlevel_defaults(),
+            ..Default::default()
+        },
+    ))?;
+    let target = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("game target"),
+        size: wgpu::Extent3d { width: WIDTH, height: HEIGHT, depth_or_array_layers: 1 },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: FORMAT,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    });
+    let target_view = target.create_view(&wgpu::TextureViewDescriptor::default());
+
+    // 2. The host decodes its own artwork and uploads straight-alpha RGBA8.
+    let image = TextureImage::from_rgba8("fabric", 2, 2, TextureColorSpace::Srgb, vec![255; 16])?;
+    let mut resources = RenderResources::new(1);
+    resources.load(&device, &queue, [&image]);
+    let pipelines = Pipelines::new(&device, &queue);
+    let sampler = GpuAtlas::sampler(&device);
+
+    // 3. Load the project, sample one clip and build this frame's draw list.
+    let text = std::fs::read_to_string("examples/fabric/animator.ron")?;
+    let document = AnimDocument::from_ron(&text)?;
+    let request = SampleRequest::clip("breeze", document.skins[0].id.clone(), 0.5);
+    let presentation = Presentation::new(
+        document.units.pixels_per_unit,
+        0.5,
+        [f64::from(WIDTH) / 2.0, f64::from(HEIGHT) / 2.0],
+        f64::from(HEIGHT),
+    );
+    let frame = Frame::from_document(&document, &request, presentation)?;
+
+    // 4. Prepare the frame's buffers, then record them into the host's pass.
+    let prepared =
+        PreparedFrame::prepare(&device, &queue, TargetFormat::new(FORMAT)?, &frame.list)?;
+    let batches = Batches {
+        device: &device,
+        pipelines: &pipelines,
+        sampler: &sampler,
+        resources: &resources,
+        size_px: [WIDTH as f32, HEIGHT as f32],
+    };
+    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+    {
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("game pass"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &target_view,
+                resolve_target: None,
+                depth_slice: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        prepared.draw(&mut pass, &batches);
+    }
+    queue.submit([encoder.finish()]);
+    println!("{} draws prepared", prepared.plan().draws.len());
+    Ok(())
+}
+
+/// One pipeline per draw kind and blend mode. This host builds the default
+/// mode and repeats `blend_state` for additive, multiply and screen.
+struct Pipelines {
+    uniform: wgpu::BindGroupLayout,
+    atlas: wgpu::BindGroupLayout,
+    sprite: wgpu::RenderPipeline,
+    mesh: wgpu::RenderPipeline,
+    white: wgpu::TextureView,
+}
+
+impl Pipelines {
+    fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Self {
+        let uniform = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("uniform layout"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            }],
+        });
+        let texture = wgpu::BindingType::Texture {
+            sample_type: wgpu::TextureSampleType::Float { filterable: true },
+            view_dimension: wgpu::TextureViewDimension::D2,
+            multisampled: false,
+        };
+        let atlas = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("atlas layout"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: texture,
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
+        });
+        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("pipeline layout"),
+            bind_group_layouts: &[Some(&uniform), Some(&atlas)],
+            immediate_size: 0,
+        });
+        let shader = |source: &str| {
+            device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: None,
+                source: wgpu::ShaderSource::Wgsl(source.into()),
+            })
+        };
+        const CORNER: [wgpu::VertexAttribute; 1] = wgpu::vertex_attr_array![0 => Float32x2];
+        const INSTANCE: [wgpu::VertexAttribute; 5] = wgpu::vertex_attr_array![
+            1 => Float32x2, 2 => Float32x2, 3 => Float32x4, 4 => Float32x4, 5 => Float32x4
+        ];
+        let vertex: [wgpu::VertexAttribute; 2] = MESH_VERTEX_ATTRIBUTES.map(
+            |(shader_location, offset, _components)| wgpu::VertexAttribute {
+                format: wgpu::VertexFormat::Float32x2,
+                offset,
+                shader_location,
+            },
+        );
+        let sprite = pipeline(
+            device,
+            &layout,
+            (&shader(SPRITE_WGSL), "vs_sprite", "fs_sprite"),
+            &[
+                Some(wgpu::VertexBufferLayout {
+                    array_stride: 8,
+                    step_mode: wgpu::VertexStepMode::Vertex,
+                    attributes: &CORNER,
+                }),
+                Some(wgpu::VertexBufferLayout {
+                    array_stride: QuadInstance::BYTE_SIZE as u64,
+                    step_mode: wgpu::VertexStepMode::Instance,
+                    attributes: &INSTANCE,
+                }),
+            ],
+        );
+        let mesh = pipeline(
+            device,
+            &layout,
+            (&shader(MESH_WGSL), "vs_mesh", "fs_mesh"),
+            &[Some(wgpu::VertexBufferLayout {
+                array_stride: MESH_VERTEX_BYTES as u64,
+                step_mode: wgpu::VertexStepMode::Vertex,
+                attributes: &vertex,
+            })],
+        );
+        let white = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("placeholder texel"),
+            size: wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: FORMAT,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &white,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            &placeholder_texel(FORMAT),
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(4),
+                rows_per_image: Some(1),
+            },
+            wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
+        );
+        Self {
+            uniform,
+            atlas,
+            sprite,
+            mesh,
+            white: white.create_view(&wgpu::TextureViewDescriptor::default()),
+        }
+    }
+}
+
+fn pipeline(
+    device: &wgpu::Device,
+    layout: &wgpu::PipelineLayout,
+    (shader, vertex_entry, fragment_entry): (&wgpu::ShaderModule, &str, &str),
+    buffers: &[Option<wgpu::VertexBufferLayout<'_>>],
+) -> wgpu::RenderPipeline {
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: None,
+        layout: Some(layout),
+        vertex: wgpu::VertexState {
+            module: shader,
+            entry_point: Some(vertex_entry),
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            buffers,
+        },
+        primitive: wgpu::PrimitiveState::default(),
+        depth_stencil: None,
+        multisample: wgpu::MultisampleState::default(),
+        fragment: Some(wgpu::FragmentState {
+            module: shader,
+            entry_point: Some(fragment_entry),
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            targets: &[Some(wgpu::ColorTargetState {
+                format: FORMAT,
+                blend: blend_state(BlendMode::Normal),
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+        }),
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
+/// The host's answer to the renderer's per-batch request: bind the pipeline,
+/// the per-draw uniform and the atlas view that batch needs.
+struct Batches<'a> {
+    device: &'a wgpu::Device,
+    pipelines: &'a Pipelines,
+    sampler: &'a wgpu::Sampler,
+    resources: &'a RenderResources,
+    size_px: [f32; 2],
+}
+
+impl HostBatches for Batches<'_> {
+    fn begin_batch(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        key: &BatchKey,
+        kind: DrawKind,
+        tint: [f32; 4],
+        dark: [f32; 4],
+    ) {
+        let (view, inputs) = match &key.texture {
+            Some(asset) => match self.resources.batch_texture(asset) {
+                BatchTexture::Resident(texture) => {
+                    (texture.view(), batch_texture_inputs(key.region, Some(texture.size())))
+                }
+                BatchTexture::Missing(_) => {
+                    (&self.pipelines.white, batch_texture_inputs(key.region, None))
+                }
+            },
+            None => (&self.pipelines.white, batch_texture_inputs(key.region, None)),
+        };
+        let (pipeline, bytes) = match kind {
+            DrawKind::InstancedQuads => (
+                &self.pipelines.sprite,
+                SpriteUniforms::new(self.size_px, inputs.region, inputs.texture_px)
+                    .expect("valid sprite uniform")
+                    .to_le_bytes()
+                    .to_vec(),
+            ),
+            DrawKind::Triangles => (
+                &self.pipelines.mesh,
+                MeshUniforms::new(self.size_px, inputs.region, inputs.texture_px, tint, dark)
+                    .expect("valid mesh uniform")
+                    .to_le_bytes()
+                    .to_vec(),
+            ),
+        };
+        let buffer = self
+            .device
+            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: None,
+                contents: &bytes,
+                usage: wgpu::BufferUsages::UNIFORM,
+            });
+        let uniforms = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: &self.pipelines.uniform,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: buffer.as_entire_binding(),
+            }],
+        });
+        let atlas = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: &self.pipelines.atlas,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(view) },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(self.sampler),
+                },
+            ],
+        });
+        pass.set_pipeline(pipeline);
+        pass.set_bind_group(0, &uniforms, &[]);
+        pass.set_bind_group(1, &atlas, &[]);
+    }
+}
+```
+
+The pieces a host has to get right:
+
+- **Target format.** `TargetFormat::new` takes a non-sRGB colour format, here `Rgba8Unorm`, and rejects an sRGB, depth or stencil format, because the document and the editor preview blend in encoded channel space. The pipelines' `ColorTargetState::format` must be that same format. Texture uploads are always `Rgba8Unorm` too; substituting `Rgba8UnormSrgb` would decode on sample and change alpha-edge values.
+- **Textures.** The renderer never opens a file. A host decodes its PNG or WebP and passes straight-alpha RGBA8 to `TextureImage::from_rgba8`, which rejects a zero or above-2048 dimension and a buffer of the wrong length. `RenderResources::load` uploads one texture per stable asset id, `replace` swaps edited bytes under the same id, `release` and `clear` drop them, and `rebind` drops every texture after the host recreates its device. The sampler is linear, one mip level and `ClampToEdge` on every axis.
+- **Frame lifecycle.** `Frame::from_document` samples, resolves the meshes and builds the draw list in one call. `PreparedFrame::prepare` validates that list against the device's capabilities and limits, creates the frame's vertex, index, instance and uniform buffers and fills them with `Queue::write_buffer`; it submits nothing, so the writes flush with your next submit. `PreparedFrame::draw` records the batches into a pass you opened and never clears, ends or submits it. Prepare a new frame whenever the sampled time or the project changes and drop the previous one; textures and the atlas stay resident across frames.
+- **Host responsibilities.** Device and queue, the colour target and its view, the sprite and mesh pipelines built from `SPRITE_WGSL` and `MESH_WGSL` with the layouts `SPRITE_INSTANCE_ATTRIBUTES` and `MESH_VERTEX_ATTRIBUTES` publish, one pipeline per blend mode from `blend_state`, the per-batch bind groups `HostBatches::begin_batch` asks for, the load operation, viewport and scissor, the submission and the present or readback. A second animator instance in the same engine shares that device rather than creating another.
+- **Limits.** The renderer opens no window, creates no device and submits nothing, so it cannot stall or pick a backend. Everything before `PreparedFrame` is pure CPU work on `f64`, clipping included. Fragment output is premultiplied, which is why every mode is one fixed-function blend state. `Capabilities` and `DrawList::validate` reject a frame that needs an undeclared blend mode or an atlas region above the device limit, and `check_adapter` with `BASELINE_LIMITS` reports a mobile adapter's shortfall before you request a device.
+
+Read the [render guide](animator/crates/render/README.md) for the draw list, the sprite and mesh passes, the resource lifecycle and the mobile baseline, and the [native render contract](docs/native-render-contract.md) for the division of work. The executable end of that contract is the [native host](consumers/native-render-host/README.md), which samples a real project, renders two clips through one caller-owned device, verifies the readback pixels and rebinds after recreating the device.
+
 ## Developer tools
 
 The editor, the local MCP server and the batch command line share one document store and animation sampler: the Rust crates, compiled to WebAssembly for the first two. Start with the [format and sampling contract](animator/README.md) or the [development guide](AGENTS.md), and read the [release readiness audit](docs/release-readiness.md) for what this release delivers, what blocks it and the checks behind those claims.
