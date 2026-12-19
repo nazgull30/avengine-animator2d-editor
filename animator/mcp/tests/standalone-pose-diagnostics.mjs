@@ -28,7 +28,11 @@
 //  10. one sample evaluates exactly one pose at t=0 without a padded duplicate,
 //      while a two-sample non-looping clip still covers both endpoints;
 //  11. one locked or stale write is refused, a single key edit resolves one
-//      clip's defects without touching its sibling, and one undo is exact.
+//      clip's defects without touching its sibling, and one undo is exact;
+//  12. a defect keyed at t=0 is reported by a single sample for every check and
+//      for a looping clip, so the healthy t=0 fixture poses are not the proof;
+//  13. the 64-finding bound shortens only the list: counts stay complete and a
+//      dropped finding is still visible in its kind count.
 //
 // Run with: node --test animator/mcp/tests/standalone-pose-diagnostics.mjs
 
@@ -427,6 +431,105 @@ describe("standalone pose defect diagnostics", () => {
         .filter((finding) => finding.time_s === 1)
         .map((finding) => [finding.id, finding.time_s]),
     );
+  });
+
+  test("a defect keyed at t=0 is reported by a single sample", async () => {
+    // The fixture keeps its defects after t=0, so the healthy t=0 clips above
+    // cannot prove the t=0 sample runs the checks. Move each defect value to
+    // the t=0 key and ask for exactly one sample.
+    const variants = [
+      {
+        clip: "gap_open",
+        from: "[(time_s: 0.0, value: 0.0), (time_s: 1.0, value: 0.5)]",
+        to: "[(time_s: 0.0, value: 0.5), (time_s: 1.0, value: 0.5)]",
+        kinds: ["gap", "detached_part"],
+      },
+      {
+        clip: "clip_overlap",
+        from: "[(time_s: 0.0, value: 0.0), (time_s: 1.0, value: 1.6)]",
+        to: "[(time_s: 0.0, value: 1.6), (time_s: 1.0, value: 1.6)]",
+        kinds: ["clipping"],
+      },
+      {
+        clip: "unstable_weights",
+        from:
+          'node: "split",\n                rotation: [(time_s: 0.0, value: 0.0), (time_s: 1.0, value: 0.6)]',
+        to:
+          'node: "split",\n                rotation: [(time_s: 0.0, value: 0.6), (time_s: 1.0, value: 0.6)]',
+        kinds: ["unstable_weights"],
+      },
+      {
+        clip: "fold_inverted",
+        from: "(time_s: 0.0, offsets: []),",
+        to: "(time_s: 0.0, offsets: [(vertex: 2, offset: (x: 0.0, y: -2.0))]),",
+        kinds: ["inverted_triangle"],
+      },
+    ];
+    for (const variant of variants) {
+      const opened = await server.call("animator_open", {
+        content: RON.replace(variant.from, variant.to),
+      });
+      assert.equal(opened.ok, true, JSON.stringify(opened));
+      const report = await full(variant.clip, { sample_count: 1 });
+      assert.equal(report.healthy, false, `${variant.clip} owns a t=0 defect`);
+      assert.deepEqual(
+        [...new Set(report.findings.map((finding) => finding.time_s))],
+        [0],
+        `${variant.clip} reports the t=0 sample time`
+      );
+      for (const kind of variant.kinds) {
+        assert.ok(report.counts[kind] > 0, `${variant.clip} counts ${kind} at t=0`);
+        assert.ok(
+          report.findings.some((finding) => finding.kind === kind && finding.time_s === 0),
+          `${variant.clip} lists ${kind} at t=0`
+        );
+      }
+    }
+
+    // A looping clip keeps t=0 in its grid and wraps instead of sampling the
+    // duration end, so its defect still appears at the first sample.
+    const looping = RON.replace(
+      'id: "gap_open",\n            name: "gap_open",\n            duration_s: 1.0,\n            looping: false,',
+      'id: "gap_open",\n            name: "gap_open",\n            duration_s: 1.0,\n            looping: true,'
+    ).replace(
+      "[(time_s: 0.0, value: 0.0), (time_s: 1.0, value: 0.5)]",
+      "[(time_s: 0.0, value: 0.5), (time_s: 1.0, value: 0.5)]"
+    );
+    const opened = await server.call("animator_open", { content: looping });
+    assert.equal(opened.ok, true, JSON.stringify(opened));
+    const single = await full("gap_open", { sample_count: 1 });
+    assert.equal(single.looping, true);
+    assert.equal(single.healthy, false);
+    assert.deepEqual([...new Set(single.findings.map((finding) => finding.time_s))], [0]);
+    const pair = await full("gap_open", { sample_count: 2 });
+    assert.deepEqual(
+      [...new Set(pair.findings.map((finding) => finding.time_s))].sort((left, right) => left - right),
+      [0, 0.5],
+      "a looping grid wraps instead of sampling the duration end"
+    );
+  });
+
+  test("the 64-finding bound keeps counts and only shortens the list", async () => {
+    // Truncation is a list bound, not lost evidence: the dropped findings stay
+    // in their kind counts, so a caller reads `truncated` and the counts.
+    const report = await full("extreme_pose", { sample_count: 3 });
+    assert.equal(report.truncated, true);
+    assert.equal(report.findings.length, 64);
+    assert.equal(report.counts.clipping, 60);
+    assert.equal(report.counts.inverted_triangle, 7);
+    const listed = { clipping: 0, inverted_triangle: 0 };
+    for (const finding of report.findings) listed[finding.kind] += 1;
+    assert.deepEqual(listed, { clipping: 60, inverted_triangle: 4 });
+    assert.deepEqual(
+      [...new Set(report.findings.map((finding) => finding.time_s))].sort((left, right) => left - right),
+      [0.5, 1]
+    );
+
+    const page = await analyze({ clip: "extreme_pose", sample_count: 3, mode: "issues", limit: 64 });
+    assert.equal(page.finding_count, 64);
+    assert.equal(page.findings.length, 64);
+    assert.equal(page.findings_truncated, true);
+    assert.equal(page.truncated, true);
   });
 
   test("a locked or stale write is refused and one selective edit resolves one clip", async () => {
