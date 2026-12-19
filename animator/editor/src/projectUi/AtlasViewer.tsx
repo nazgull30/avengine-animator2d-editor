@@ -53,6 +53,18 @@ import {
   type AtlasSlot,
 } from "./atlasPages";
 import { AtlasAuthoringPanel, type DraftRegion } from "./AtlasAuthoringPanel";
+import { AtlasSuggestionPanel } from "./AtlasSuggestionPanel";
+import {
+  sameRect,
+  suggestRegions,
+  suggestionAttachmentIds,
+  suggestionDeclarationIds,
+  unionRect,
+  type SuggestionCorrection,
+  type SuggestionRect,
+  type SuggestionRegion,
+} from "./atlasSuggestions";
+import type { DeclarationRow } from "./atlasDeclarations";
 import {
   adjustCommand,
   densitySize,
@@ -117,6 +129,20 @@ export type AtlasViewerEdit = {
   readonly canUndo: boolean;
   readonly canRedo: boolean;
 };
+
+/**
+ * Staging access for accepted regions with no slot.
+ *
+ * The viewer hands the declarations it accepted to the project, which merges
+ * them into the atlas record the save and the ZIP already carry. Nothing is
+ * attached, and a refusal leaves the staged records untouched.
+ */
+export type AtlasViewerDeclare = (rows: readonly DeclarationRow[], page: {
+  readonly width: number;
+  readonly height: number;
+}) =>
+  | { readonly ok: true; readonly path: string; readonly text: string; readonly added: number }
+  | { readonly ok: false; readonly message: string };
 
 /** Project state the viewer reads; opening it never mutates the document. */
 export type AtlasViewerDocument = {
@@ -369,6 +395,7 @@ export function AtlasViewer({
   filename,
   close,
   edit,
+  declare,
   onSelect,
   selectedBone,
   skin,
@@ -383,6 +410,8 @@ export function AtlasViewer({
   close: () => void;
   /** Omitted by read-only mounts, which then hide every authoring control. */
   edit?: AtlasViewerEdit;
+  /** Omitted when the mount cannot stage a project record file. */
+  declare?: AtlasViewerDeclare;
   /** Selection relay; the stage-links work listens instead of duplicating it. */
   onSelect?: (region: AtlasPageRegion | null, asset: string) => void;
   /** Bone the stage or hierarchy has selected, so the page can follow it. */
@@ -454,6 +483,23 @@ export function AtlasViewer({
   const [draft, setDraft] = useState<DraftRegion | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  /**
+   * Alpha suggestions of an unmarked page. The preview is the decoded page
+   * plus an explicit correction list, so merging, splitting, rejecting and
+   * re-bounding a proposal stays declarative and never writes a document.
+   */
+  const [suggesting, setSuggesting] = useState(false);
+  const [corrections, setCorrections] = useState<SuggestionCorrection[]>([]);
+  const [activeHint, setActiveHint] = useState<SuggestionRect | null>(null);
+  const [activeId, setActiveId] = useState<string | null>(null);
+  const [checkedIds, setCheckedIds] = useState<string[]>([]);
+  const [suggestionSlot, setSuggestionSlot] = useState("");
+  /** The record a batch of accepted regions was staged in, if any. */
+  const [declaration, setDeclaration] = useState<{
+    path: string;
+    text: string;
+    added: number;
+  } | null>(null);
   /** `"applied"` is a code so the status follows the interface language. */
   const [message, setMessage] = useState<"applied" | null>(null);
   const [newSlot, setNewSlot] = useState("");
@@ -631,6 +677,14 @@ export function AtlasViewer({
     return isShared(region) ? `${name} · ${region.slotName}` : name;
   };
 
+  const fitted = useRef<{
+    asset: string;
+    width: number;
+    height: number;
+  } | null>(null);
+  /** Set by a person's pan or zoom, so a resize keeps their view. */
+  const handView = useRef(false);
+
   /** Fit the page inside the stage, centred, with a small margin. */
   const fit = useCallback(
     (page: AtlasPage | undefined = current, width = viewport.width, height = viewport.height) => {
@@ -650,6 +704,8 @@ export function AtlasViewer({
         x: (width - page.size.width * zoom) / 2,
         y: (height - page.size.height * zoom) / 2,
       });
+      fitted.current = { asset: page.asset, width, height };
+      handView.current = false;
     },
     [current, viewport],
   );
@@ -717,19 +773,34 @@ export function AtlasViewer({
   // alpha texels are reset by their own effect, so a later viewport measure
   // cannot drop a decode that already finished.
   //
-  // The fit happens once per page, not on every measurement: collapsing the
-  // viewer to its corner chip measures the stage at zero, and returning from
-  // it measures again, so a viewport-driven fit would drop the focused region
-  // and the highlight the stage is showing.
-  const fitted = useRef<string | null>(null);
+  // The fit follows the stage instead of only the page: a stacked narrow viewer
+  // or a resized window gives the stage another rectangle, and keeping the old
+  // magnification would leave a fitted sheet as a blank strip. A person's own
+  // pan or zoom wins and survives a resize, and collapsing to the corner chip
+  // measures a zero stage, which is skipped until the restore measures again.
   useEffect(() => {
     if (!current?.asset || !viewport.width || !viewport.height) return;
-    if (fitted.current === current.asset) return;
-    fitted.current = current.asset;
+    const previous = fitted.current;
+    if (previous?.asset === current.asset) {
+      if (handView.current) return;
+      if (
+        previous.width === viewport.width &&
+        previous.height === viewport.height
+      )
+        return;
+      fit(current, viewport.width, viewport.height);
+      return;
+    }
     setSelected(null);
     setProbe(null);
     setDraft(null);
     setDrawing(false);
+    setSuggesting(false);
+    setCorrections([]);
+    setActiveHint(null);
+    setActiveId(null);
+    setCheckedIds([]);
+    setDeclaration(null);
     fit(current, viewport.width, viewport.height);
   }, [current, viewport.width, viewport.height, fit]);
 
@@ -763,6 +834,42 @@ export function AtlasViewer({
       live = false;
     };
   }, [images, current?.asset, current?.size?.width, current?.size?.height]);
+
+  /**
+   * Segment the page with the shared alpha segmentation module. The proposal
+   * set is a pure function of the decoded texels and the explicit corrections,
+   * so the preview cannot drift from the apply: the same inputs always give the
+   * same proposal ids in the same order, and a refusal keeps its stable code.
+   */
+  const suggestion = useMemo(() => {
+    if (!suggesting || !pixels) return null;
+    try {
+      return {
+        result: suggestRegions(pixels, corrections),
+        problem: null as string | null,
+      };
+    } catch (failure) {
+      return {
+        result: null,
+        problem: failure instanceof Error ? failure.message : String(failure),
+      };
+    }
+  }, [suggesting, pixels, corrections]);
+  const proposed = useMemo(
+    () => suggestion?.result?.regions ?? [],
+    [suggestion],
+  );
+  const activeProposal = useMemo(() => {
+    if (!proposed.length) return null;
+    if (activeHint) {
+      const match = proposed.find((region) => sameRect(region.rect, activeHint));
+      if (match) return match;
+    }
+    return proposed.find((region) => region.id === activeId) ?? null;
+  }, [proposed, activeHint, activeId]);
+  const checkedProposals = proposed.filter((region) =>
+    checkedIds.includes(region.id),
+  );
 
   // A joint picked outside the viewer may own regions on another page. Follow
   // it there and drop the row this viewer had focused, so the highlight is the
@@ -831,6 +938,7 @@ export function AtlasViewer({
 
   const zoomAt = useCallback(
     (next: number, anchorX: number, anchorY: number) => {
+      handView.current = true;
       setView((previous) => {
         const zoom = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, next));
         const scale = zoom / previous.zoom;
@@ -848,6 +956,7 @@ export function AtlasViewer({
     (region: AtlasPageRegion) => {
       const source = region.source;
       if (!source || !viewport.width || !viewport.height) return;
+      handView.current = true;
       const zoom = Math.min(
         MAX_ZOOM,
         Math.max(
@@ -895,6 +1004,8 @@ export function AtlasViewer({
   }
 
   const writable = Boolean(edit);
+  /** A page with no authored region: the only page alpha suggestions serve. */
+  const unmarked = regions.length === 0;
 
   /** Page-space point of a pointer position, without clamping to the page. */
   function pagePoint(x: number, y: number) {
@@ -1065,6 +1176,130 @@ export function AtlasViewer({
       }),
     );
     if (applied) setDraft(null);
+  }
+
+  /** Start the preview from the already-decoded texels; nothing is written. */
+  function startSuggestions() {
+    setCorrections([]);
+    setActiveHint(null);
+    setActiveId(null);
+    setCheckedIds([]);
+    setDeclaration(null);
+    setSuggesting(true);
+  }
+
+  function stopSuggestions() {
+    setSuggesting(false);
+    setCorrections([]);
+    setActiveHint(null);
+    setActiveId(null);
+    setCheckedIds([]);
+    setDeclaration(null);
+  }
+
+  function focusSuggestion(region: SuggestionRegion) {
+    setActiveHint(region.rect);
+    setActiveId(region.id);
+  }
+
+  /** Append one declarative correction and point at what it produced. */
+  function correctSuggestion(
+    correction: SuggestionCorrection,
+    hint: SuggestionRect | null,
+  ) {
+    setCorrections((previous) => [...previous, correction]);
+    setActiveHint(hint);
+    setActiveId(null);
+    setCheckedIds([]);
+    setDeclaration(null);
+  }
+
+  function mergeSuggestions() {
+    const chosen = proposed.filter((region) => checkedIds.includes(region.id));
+    if (chosen.length < 2) return;
+    correctSuggestion(
+      { kind: "merge", ids: chosen.map((region) => region.id) },
+      unionRect(chosen),
+    );
+  }
+
+  /**
+   * Apply every kept proposal as one atomic batch: one revision and one undo
+   * step. Only new image attachments are created, so an existing, locked or
+   * whole-page attachment of the page is never rewritten or unlocked.
+   */
+  function applySuggestions() {
+    if (!edit || !current?.size || !proposed.length) return;
+    const slot = suggestionSlot || documentSlots()[0]?.id;
+    if (!slot) {
+      setError(text.noSlot);
+      return;
+    }
+    const taken = new Set(
+      (documentOf(projectDocument).skins as readonly AtlasSkin[]).flatMap(
+        (skin) =>
+          skin.slots.flatMap((slotSkin) =>
+            slotSkin.attachments.map((attachment) => attachment.id),
+          ),
+      ),
+    );
+    const ids = suggestionAttachmentIds(slot, current.asset, proposed.length, taken);
+    const commands = proposed.map((region, index) =>
+      drawCommand({
+        slot,
+        asset: current.asset,
+        attachment: ids[index],
+        rect: region.rect,
+        // An unmarked page declares no density, so the explicit rig size is
+        // its pixel rectangle. No pose, pivot or slot is inferred.
+        size: { x: region.rect.width, y: region.rect.height },
+      }),
+    );
+    if (run({ type: "batch", commands })) stopSuggestions();
+  }
+
+  /**
+   * Keep every accepted proposal as an unplaced declaration.
+   *
+   * No slot is needed and none is invented: the rows go into the atlas record
+   * the project already carries (or a fresh one) as regions the document does
+   * not sample, so nothing is attached and no dummy placement is written. The
+   * staging callback owns the merge, and the normal save and ZIP carry it.
+   */
+  function declareSuggestions() {
+    if (!declare || !current?.size || !proposed.length) return;
+    const ids = suggestionDeclarationIds(current.asset, proposed.length);
+    const rows: DeclarationRow[] = proposed.map((region, index) => ({
+      asset: ids[index],
+      path: textures[current.asset] ?? null,
+      rect: region.rect,
+    }));
+    const result = declare(rows, {
+      width: current.size.width,
+      height: current.size.height,
+    });
+    if (!result.ok) {
+      setError(result.message);
+      return;
+    }
+    setError(null);
+    setDeclaration({
+      path: result.path,
+      text: result.text,
+      added: result.added,
+    });
+  }
+
+  /** The staged record as a file, for a project with no writable folder. */
+  function downloadDeclaration() {
+    if (!declaration) return;
+    const blob = new Blob([declaration.text], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement("a");
+    anchor.href = url;
+    anchor.download = declaration.path.split("/").pop() ?? declaration.path;
+    anchor.click();
+    URL.revokeObjectURL(url);
   }
 
   // Paint: checkerboard, page bitmap, outlines, labels and the selection.
@@ -1301,8 +1536,61 @@ export function AtlasViewer({
     } else {
       element.dataset.draft = "";
     }
+
+    // Suggested regions of an unmarked page stay a preview: dashed, colour
+    // coded by confidence and never written. The focused proposal fills, and
+    // every rectangle is labelled with its own confidence.
+    if (size && suggestion?.result) {
+      context.setTransform(ratio, 0, 0, ratio, 0, 0);
+      context.font = "11px system-ui, sans-serif";
+      context.textBaseline = "top";
+      for (const region of suggestion.result.regions) {
+        const x = view.x + region.rect.x * view.zoom;
+        const y = view.y + region.rect.y * view.zoom;
+        const w = Math.max(1, region.rect.width * view.zoom);
+        const h = Math.max(1, region.rect.height * view.zoom);
+        const active = activeProposal?.id === region.id;
+        context.strokeStyle = active
+          ? SELECTED
+          : region.confidence >= 0.75
+            ? OUTLINE
+            : region.confidence >= 0.45
+              ? "#e5c76b"
+              : "#e88b8b";
+        context.lineWidth = active ? 2 : 1.25;
+        context.setLineDash([5, 3]);
+        context.strokeRect(
+          x + 0.75,
+          y + 0.75,
+          Math.max(1, w - 1.5),
+          Math.max(1, h - 1.5),
+        );
+        if (active) {
+          context.fillStyle = "#ffd16622";
+          context.fillRect(x, y, w, h);
+        }
+        const label = `${Math.round(region.confidence * 100)}%`;
+        const textWidth = context.measureText(label).width + 6;
+        if (w >= textWidth && h >= 14) {
+          context.fillStyle = "#101218cc";
+          context.fillRect(x, y, textWidth, 14);
+          context.fillStyle = active ? SELECTED : "#d9dce4";
+          context.fillText(label, x + 3, y + 2);
+        }
+      }
+      context.setLineDash([]);
+      element.dataset.suggestions = String(suggestion.result.regions.length);
+      element.dataset.suggestionActive = activeProposal?.id ?? "";
+      element.dataset.suggestionChecked = String(checkedProposals.length);
+    } else {
+      element.dataset.suggestions = "";
+      element.dataset.suggestionActive = "";
+      element.dataset.suggestionChecked = "0";
+    }
   }, [
+    activeProposal,
     alpha,
+    checkedProposals.length,
     current,
     draft,
     editing,
@@ -1318,6 +1606,7 @@ export function AtlasViewer({
     selected,
     selectedRegion,
     skin,
+    suggestion,
     unused.length,
     view,
     viewport,
@@ -1641,6 +1930,7 @@ export function AtlasViewer({
                   }
                   const active = drag.current;
                   if (active && active.id === event.pointerId) {
+                    handView.current = true;
                     setView((previous) => ({
                       ...previous,
                       x: active.vx + (event.clientX - active.x),
@@ -2037,6 +2327,72 @@ export function AtlasViewer({
                     setMessage(null);
                     edit.redo();
                   }}
+                />
+              ) : null}
+              {edit && unmarked && current.size ? (
+                <AtlasSuggestionPanel
+                  language={language}
+                  asset={current.asset}
+                  pageSize={current.size}
+                  slots={slots}
+                  slot={suggestionSlot || slots[0]?.id || ""}
+                  onSlot={setSuggestionSlot}
+                  unavailable={
+                    pixelProblem ?? (pixels ? null : "missing")
+                  }
+                  open={suggesting}
+                  result={suggestion?.result ?? null}
+                  active={activeProposal}
+                  checked={checkedIds}
+                  corrections={corrections.length}
+                  busy={busy}
+                  error={suggestion?.problem ?? error ?? null}
+                  onSuggest={startSuggestions}
+                  onClose={stopSuggestions}
+                  onActive={(id) => {
+                    const region = proposed.find((entry) => entry.id === id);
+                    if (region) focusSuggestion(region);
+                  }}
+                  onCheck={(id, checked) =>
+                    setCheckedIds((previous) =>
+                      checked
+                        ? [...new Set([...previous, id])]
+                        : previous.filter((entry) => entry !== id),
+                    )
+                  }
+                  onMerge={mergeSuggestions}
+                  onSplit={(axis, at) => {
+                    if (!activeProposal) return;
+                    correctSuggestion(
+                      { kind: "split", ids: [activeProposal.id], axis, at },
+                      null,
+                    );
+                  }}
+                  onReject={() => {
+                    if (!activeProposal) return;
+                    correctSuggestion(
+                      { kind: "reject", ids: [activeProposal.id] },
+                      null,
+                    );
+                  }}
+                  onBounds={(rect) => {
+                    if (!activeProposal) return;
+                    correctSuggestion(
+                      { kind: "rect", ids: [activeProposal.id], rect },
+                      rect,
+                    );
+                  }}
+                  onReset={() => {
+                    setCorrections([]);
+                    setActiveHint(null);
+                    setActiveId(null);
+                    setCheckedIds([]);
+                  }}
+                  onApply={applySuggestions}
+                  canDeclare={!!declare}
+                  declaration={declaration}
+                  onDeclare={declareSuggestions}
+                  onDownloadDeclaration={downloadDeclaration}
                 />
               ) : null}
             </aside>

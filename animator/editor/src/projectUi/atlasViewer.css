@@ -181,10 +181,14 @@
 }
 .atlasViewerSide {
   width: 320px;
+  max-width: 100%;
   flex: none;
   display: flex;
   flex-flow: column;
   min-height: 0;
+  /* A suggestion panel is taller than the list it replaces, so the whole
+     side column scrolls and the apply and declaration actions stay reachable. */
+  overflow: auto;
   background: #1b1f27;
 }
 .atlasViewerCount {
@@ -369,4 +373,28 @@
 }
 .atlasViewerSavedList button[data-saved-status="unplaced"] .atlasViewerName {
   color: #ffd28a;
+}
+
+/* A narrow viewer stacks the page above its controls.
+
+   The side column keeps a fixed 320 px width beside the page, so on a phone it
+   left the stage an 80 px strip where a fitted sheet had no room. Stacked, the
+   stage spans the whole body and keeps a usable height, the artwork refits to
+   it, and the controls below scroll as one column instead of squeezing the
+   page out of view. */
+@media (max-width: 720px) {
+  .atlasViewerBody {
+    flex-direction: column;
+  }
+  .atlasViewerStage {
+    flex: 1 1 52%;
+    min-height: 150px;
+    border-right: none;
+    border-bottom: 1px solid var(--line);
+  }
+  .atlasViewerSide {
+    flex: 1 1 48%;
+    width: 100%;
+    min-height: 0;
+  }
 }

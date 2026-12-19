@@ -325,6 +325,7 @@ describe("animator_atlas discovery", () => {
     assert.deepEqual(atlas.inputSchema.properties.operation.enum, [
       "pages",
       "regions",
+      "suggest",
       "preview",
       "links",
       "apply",
@@ -339,8 +340,9 @@ describe("animator_atlas discovery", () => {
     });
     assert.match(atlas.inputSchema.description, /regions defaults to 16 and caps at 64/);
     assert.match(atlas.inputSchema.description, /links defaults to 12 and caps at 32/);
+    assert.match(atlas.inputSchema.description, /suggest defaults to 8 and caps at 24/);
     assert.match(atlas.inputSchema.description, /preview defaults to 4 and caps at 12/);
-    assert.match(atlas.description, /links join never writes a revision/);
+    assert.match(atlas.description, /links join and every suggestion never write a revision/);
   });
 });
 
