@@ -33,6 +33,14 @@ const fixture = JSON.parse(
 );
 
 const node = (id) => ({ kind: "node", node: id });
+const hint = (id, role, side, rank, basis, confidence) => ({
+  node: node(id),
+  role,
+  side,
+  rank,
+  basis,
+  confidence,
+});
 
 const envelopeOf = (result) => {
   assert.equal(result.isError, false, result.content[0].text);
@@ -119,6 +127,35 @@ describe("standalone rig summary inspection", () => {
         ["root", "pelvis", "thigh.R", "shin.R"],
       ],
       total_chains: 5,
+      // No authored contact point, so no chain is load-bearing.
+      secondary_chains: [
+        ["root", "pelvis", "chest", "head"],
+        ["root", "pelvis", "chest", "upper_arm.L", "forearm.L"],
+        ["root", "pelvis", "chest", "upper_arm.R", "forearm.R"],
+        ["root", "pelvis", "thigh.L", "shin.L"],
+        ["root", "pelvis", "thigh.R", "shin.R"],
+      ],
+      total_secondary_chains: 5,
+      contact_intervals: [],
+      total_contact_intervals: 0,
+      // An annotation always wins over a hint, so the two annotated nodes stay
+      // absent here; a single-token id match is a 0.9 hint, a two-token id
+      // match a 1.0 one.
+      role_hints: [
+        hint("root", "root", null, 0, "id", 0.9),
+        hint("pelvis", "torso", null, 0, "id", 0.9),
+        hint("head", "head", null, 0, "id", 0.9),
+        hint("forearm.L", "forearm", "left", 0, "id", 0.9),
+        hint("upper_arm.R", "upperarm", "right", 0, "id", 1),
+        hint("forearm.R", "forearm", "right", 0, "id", 0.9),
+        hint("thigh.L", "thigh", "left", 0, "id", 0.9),
+        hint("shin.L", "shin", "left", 0, "id", 0.9),
+        hint("thigh.R", "thigh", "right", 0, "id", 0.9),
+        hint("shin.R", "shin", "right", 0, "id", 0.9),
+      ],
+      total_role_hints: 10,
+      ambiguous_role_hints: [],
+      total_ambiguous_role_hints: 0,
       unknown: [
         node("root"),
         node("pelvis"),
@@ -149,6 +186,13 @@ describe("standalone rig summary inspection", () => {
     assert.deepEqual(summary.symmetric_pairs, []);
     assert.equal(summary.total_symmetric_pairs, 0);
     assert.equal(summary.chains.length, 5);
+    assert.equal(summary.secondary_chains.length, 5);
+    assert.equal(summary.total_secondary_chains, 5);
+    assert.deepEqual(summary.contact_intervals, []);
+    assert.equal(summary.total_contact_intervals, 0);
+    assert.equal(summary.role_hints.length, 12);
+    assert.equal(summary.total_role_hints, 12);
+    assert.deepEqual(summary.ambiguous_role_hints, []);
     assert.equal(summary.unknown.length, 12);
     assert.equal(summary.total_unknown, 12);
     assert.equal(summary.truncated, false);
@@ -169,6 +213,12 @@ describe("standalone rig summary inspection", () => {
     assert.equal(bounded.total_chains, 5);
     assert.equal(bounded.unknown.length, 2);
     assert.equal(bounded.total_unknown, 10);
+    assert.equal(bounded.role_hints.length, 2);
+    assert.equal(bounded.total_role_hints, 10);
+    assert.equal(bounded.secondary_chains.length, 2);
+    assert.equal(bounded.total_secondary_chains, 5);
+    assert.equal(bounded.total_contact_intervals, 0);
+    assert.equal(bounded.total_ambiguous_role_hints, 0);
     assert.equal(bounded.truncated, true);
     assert.deepEqual(bounded.chains, [
       ["root", "pelvis", "chest", "head"],
@@ -187,7 +237,61 @@ describe("standalone rig summary inspection", () => {
     const summary = await rig();
     assert.equal(summary.total_roles, 12 * 8);
     assert.equal(summary.roles.length, 64);
+    assert.equal(summary.total_role_hints, 0);
+    assert.equal(summary.total_secondary_chains, 5);
     assert.equal(summary.truncated, true);
+  });
+
+  test("reports contact intervals, secondary chains and ambiguous hints", async () => {
+    const document = partial(false, false);
+    // One appended leaf whose name fits two different roles and whose id fits
+    // none: the name decides and the pair stays reported, never chosen.
+    const extra = structuredClone(document.skeleton.nodes[3]);
+    extra.id = "sigil";
+    extra.name = "Head Wing";
+    extra.parent = "chest";
+    document.skeleton.nodes.push(extra);
+    document.contact_points = [
+      { id: "heel", node: "shin.L", kind: "support", local: { x: 0, y: 0 } },
+      { id: "palm", node: "forearm.L", kind: "contact", local: { x: 0, y: 0 } },
+    ];
+    await open(document);
+    const before = await snapshot();
+
+    const summary = await rig();
+    assert.equal(summary.total_chains, 6);
+    assert.equal(summary.truncated, false);
+    assert.deepEqual(summary.contact_intervals, [
+      {
+        point: { kind: "point", point: "heel" },
+        node: node("shin.L"),
+        kind: "support",
+        chain: ["root", "pelvis", "thigh.L", "shin.L"],
+        depth: 3,
+      },
+      {
+        point: { kind: "point", point: "palm" },
+        node: node("forearm.L"),
+        kind: "contact",
+        chain: ["root", "pelvis", "chest", "upper_arm.L", "forearm.L"],
+        depth: 4,
+      },
+    ]);
+    assert.equal(summary.total_contact_intervals, 2);
+    assert.deepEqual(summary.secondary_chains, [
+      ["root", "pelvis", "chest", "head"],
+      ["root", "pelvis", "chest", "upper_arm.R", "forearm.R"],
+      ["root", "pelvis", "chest", "sigil"],
+      ["root", "pelvis", "thigh.R", "shin.R"],
+    ]);
+    assert.equal(summary.total_secondary_chains, 4);
+    assert.deepEqual(summary.ambiguous_role_hints, [
+      { node: node("sigil"), candidates: ["head", "wing"], basis: "name" },
+    ]);
+    assert.equal(summary.total_ambiguous_role_hints, 1);
+    assert.equal(summary.total_role_hints, 12);
+    assert.ok(!summary.role_hints.some((entry) => entry.node.node === "sigil"));
+    assert.deepEqual(await snapshot(), before);
   });
 
   test("closed validation rejects cross-mode, malformed and out-of-range requests", async () => {

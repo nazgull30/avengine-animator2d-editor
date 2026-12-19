@@ -929,12 +929,42 @@ export type RigRoleAssignment = {
   target: ObjectRef;
 };
 
+/** One derived role hint for a node that carries no annotation role. */
+export type RigRoleHint = {
+  node: ObjectRef;
+  role: string;
+  side: "left" | "right" | null;
+  rank: number;
+  basis: "id" | "name";
+  confidence: number;
+};
+
+/** One node whose id or name fits two different roles at equal strength. */
+export type RigAmbiguousRoleHint = {
+  node: ObjectRef;
+  candidates: string[];
+  basis: "id" | "name";
+};
+
+/** One authored contact or support point and the chain interval it sits on. */
+export type RigContactInterval = {
+  point: ObjectRef;
+  node: ObjectRef;
+  kind: ContactPoint["kind"];
+  chain: string[];
+  depth: number;
+};
+
 /**
  * Compact deterministic rig summary derived from the validated document:
  * sorted role assignments, document-order explicit symmetric pairs, depth-first
- * root-to-leaf kinematic chains and skeleton nodes with no annotation role.
- * Each list is bounded by the request limit and reports its complete total;
- * `truncated` is true when any list was cut.
+ * root-to-leaf kinematic chains, the chains that are secondary motion because
+ * they carry no authored contact point, each contact or support point with its
+ * root-to-node interval, derived role hints for nodes without an annotation
+ * role, ambiguous hints that were never resolved silently, and skeleton nodes
+ * with no annotation role. Each list is bounded by the request limit and
+ * reports its complete total; `truncated` is true when any list was cut.
+ * Authored annotations always win over a hint.
  */
 export type RigSummary = {
   roles: RigRoleAssignment[];
@@ -943,6 +973,14 @@ export type RigSummary = {
   total_symmetric_pairs: number;
   chains: string[][];
   total_chains: number;
+  secondary_chains: string[][];
+  total_secondary_chains: number;
+  contact_intervals: RigContactInterval[];
+  total_contact_intervals: number;
+  role_hints: RigRoleHint[];
+  total_role_hints: number;
+  ambiguous_role_hints: RigAmbiguousRoleHint[];
+  total_ambiguous_role_hints: number;
   unknown: ObjectRef[];
   total_unknown: number;
   truncated: boolean;

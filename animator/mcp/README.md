@@ -1585,13 +1585,17 @@ ordinary `apply_command_json` path.
 `animator_inspect { mode: "rig" }` reads one unfamiliar rig without returning
 the document body. The adapter reuses the existing schema and document
 semantics: object annotation roles, explicit `symmetric_pairs`, maximal
-root-to-leaf kinematic chains from parent references, and the typed `ObjectRef`
-vocabulary for unknown nodes. No new tool, document field or role vocabulary is
-added, and the read never changes the document, revision or history.
+root-to-leaf kinematic chains from parent references, authored contact and
+support points, and the typed `ObjectRef` vocabulary for unknown nodes. Role
+hints reuse the editor's own joint vocabulary from
+`animator/editor/src/jointMap.ts` without writing it into the document, so no
+new tool or document field is added, and the read never changes the document,
+revision or history.
 
 The request is closed to `{ mode: "rig", limit? }`; `limit` bounds each returned
-list to `1..=256` entries and defaults to `64`. The reply carries four lists,
-each sorted deterministically and each accompanied by its complete total:
+list to `1..=256` entries and defaults to `64`. The reply carries every list
+below, each sorted deterministically and each accompanied by its complete
+total:
 
 - `roles` is every role assignment from `annotations`, sorted by role label then
   `ObjectRef`; a target carrying several roles appears once under each role, and
@@ -1601,11 +1605,34 @@ each sorted deterministically and each accompanied by its complete total:
 - `chains` is the maximal root-to-leaf node-id chains in depth-first sibling
   order from the skeleton's `nodes` array, independent of node names or ids.
   `total_chains` counts every chain.
+- `secondary_chains` is the subset of `chains` whose nodes carry no authored
+  contact or support point, so follow-through appendages separate from the
+  load-bearing limbs; a rig without contact points therefore reports every
+  chain as secondary. `total_secondary_chains` counts them all.
+- `contact_intervals` has one entry per `contact_points` entry in document
+  order: `{ point, node, kind, chain, depth }`, where `chain` is the unique
+  root-to-node interval of that point and `depth` its length minus one.
+  `total_contact_intervals` counts every point. These are rig-structure
+  intervals, not clip time windows: the read never samples and never reads a
+  clip.
+- `role_hints` suggests `{ node, role, side, rank, basis, confidence }` for
+  every skeleton node without an annotation role, in skeleton array order. The
+  id is tried before the name (`basis: "id"` or `"name"`), and adjacent tokens
+  before single tokens, matching the editor's joint mapping. `confidence` is
+  fixed by that basis and pass: `1.0` id two-token, `0.9` id single token,
+  `0.8` name two-token, `0.7` name single token. A hint never replaces an
+  authored annotation. `total_role_hints` counts every hint.
+- `ambiguous_role_hints` reports `{ node, candidates, basis }` for a node whose
+  id or name fits two different roles at the strongest pass. The node is *not*
+  also listed in `role_hints`, so no candidate is chosen silently.
+  `total_ambiguous_role_hints` counts them.
 - `unknown` is the `ObjectRef`s of skeleton nodes with no annotation role, in
-  skeleton array order; a tag-only annotation does not classify a node.
-  `total_unknown` counts every such node.
+  skeleton array order; a tag-only annotation does not classify a node. A node
+  listed here that appears in neither hint list is unsupported, meaning its id
+  and name say nothing the shared vocabulary knows. `total_unknown` counts
+  every such node.
 
-`truncated` is true when any of the four lists was cut by `limit`. For example,
+`truncated` is true when any of these lists was cut by `limit`. For example,
 a rig with a two-role chest, a socket on `upper_arm.L`, one clip role and two
 pairs returns:
 
@@ -1628,6 +1655,19 @@ pairs returns:
  "chains": [["root", "pelvis", "chest", "head"],
             ["root", "pelvis", "chest", "upper_arm.L", "forearm.L"]],
  "total_chains": 5,
+ "secondary_chains": [["root", "pelvis", "chest", "head"],
+                      ["root", "pelvis", "chest", "upper_arm.L", "forearm.L"]],
+ "total_secondary_chains": 5,
+ "contact_intervals": [],
+ "total_contact_intervals": 0,
+ "role_hints": [
+   {"node": {"kind": "node", "node": "root"}, "role": "root", "side": null,
+    "rank": 0, "basis": "id", "confidence": 0.9},
+   {"node": {"kind": "node", "node": "pelvis"}, "role": "torso", "side": null,
+    "rank": 0, "basis": "id", "confidence": 0.9}],
+ "total_role_hints": 10,
+ "ambiguous_role_hints": [],
+ "total_ambiguous_role_hints": 0,
  "unknown": [{"kind": "node", "node": "root"},
              {"kind": "node", "node": "pelvis"}],
  "total_unknown": 10,
@@ -1636,7 +1676,8 @@ pairs returns:
 
 An empty or partial rig simply returns empty `roles`, `symmetric_pairs` or
 `unknown` lists as applicable; an unnamed branching skeleton still enumerates
-chains from its parent links. Unknown request fields, cross-mode fields,
+chains from its parent links and its hints from the ids alone. Unknown request
+fields, cross-mode fields,
 non-integer or out-of-range `limit` values and extra members fail as
 `parse_error` or `invalid_argument` without writing. In WASM the same
 inspection is `rig_summary_json(request)` with the same closed request and

@@ -444,8 +444,10 @@ export class AnimatorSession {
 
   /**
    * Compact deterministic rig summary: sorted role assignments, explicit
-   * symmetric pairs, kinematic chains and unannotated skeleton nodes, each
-   * bounded by `limit`. Read-only; reuses the WASM adapter's ordering.
+   * symmetric pairs, kinematic chains, secondary chains, contact intervals,
+   * derived role hints with ambiguous ones reported separately, and
+   * unannotated skeleton nodes, each bounded by `limit`. Read-only; reuses the
+   * WASM adapter's ordering.
    */
   rigSummary(request: RigSummaryRequest = {}): RigSummary {
     const backend = this.alive();
@@ -461,6 +463,14 @@ export class AnimatorSession {
       total_symmetric_pairs: response.total_symmetric_pairs,
       chains: response.chains,
       total_chains: response.total_chains,
+      secondary_chains: response.secondary_chains,
+      total_secondary_chains: response.total_secondary_chains,
+      contact_intervals: response.contact_intervals,
+      total_contact_intervals: response.total_contact_intervals,
+      role_hints: response.role_hints,
+      total_role_hints: response.total_role_hints,
+      ambiguous_role_hints: response.ambiguous_role_hints,
+      total_ambiguous_role_hints: response.total_ambiguous_role_hints,
       unknown: response.unknown,
       total_unknown: response.total_unknown,
       truncated: response.truncated,

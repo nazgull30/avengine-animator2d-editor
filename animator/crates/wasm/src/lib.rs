@@ -38,6 +38,8 @@ use avengine_animator_schema::{
 use serde::{Deserialize, Serialize};
 use wasm_bindgen::prelude::*;
 
+mod rig_roles;
+
 /// Maximum integer exactly representable by a JS `number`.
 const MAX_JS_SAFE_INTEGER: f64 = 9_007_199_254_740_991.0;
 
@@ -229,6 +231,35 @@ struct RigRoleWire<'a> {
     target: ObjectRef,
 }
 
+/// One unambiguous role hint for a skeleton node without an annotation role.
+#[derive(Serialize)]
+struct RigRoleHintWire {
+    node: ObjectRef,
+    role: &'static str,
+    side: Option<&'static str>,
+    rank: u8,
+    basis: &'static str,
+    confidence: f64,
+}
+
+/// One node whose id and name name two different roles at equal strength.
+#[derive(Serialize)]
+struct RigAmbiguousRoleHintWire {
+    node: ObjectRef,
+    candidates: Vec<&'static str>,
+    basis: &'static str,
+}
+
+/// One authored contact or support point and the chain interval it sits on.
+#[derive(Serialize)]
+struct RigContactIntervalWire<'a> {
+    point: ObjectRef,
+    node: ObjectRef,
+    kind: &'static str,
+    chain: Vec<&'a str>,
+    depth: usize,
+}
+
 #[derive(Serialize)]
 struct RigSummarySuccess<'a> {
     ok: bool,
@@ -239,6 +270,14 @@ struct RigSummarySuccess<'a> {
     total_symmetric_pairs: usize,
     chains: Vec<KinematicChain>,
     total_chains: usize,
+    secondary_chains: Vec<KinematicChain>,
+    total_secondary_chains: usize,
+    contact_intervals: Vec<RigContactIntervalWire<'a>>,
+    total_contact_intervals: usize,
+    role_hints: Vec<RigRoleHintWire>,
+    total_role_hints: usize,
+    ambiguous_role_hints: Vec<RigAmbiguousRoleHintWire>,
+    total_ambiguous_role_hints: usize,
     unknown: Vec<ObjectRef>,
     total_unknown: usize,
     truncated: bool,
@@ -949,10 +988,18 @@ impl AnimatorWasm {
     /// annotation role assignment sorted by role label then `ObjectRef`;
     /// `symmetric_pairs` lists explicit pairs in document order; `chains` lists
     /// maximal root-to-leaf kinematic chains in depth-first sibling order;
-    /// `unknown` lists skeleton nodes with no annotation role in skeleton array
-    /// order. Each list reports its complete total and one shared `truncated`
-    /// flag says whether any list was cut. Read-only: revision and history
-    /// never change.
+    /// `secondary_chains` lists the chains that carry no authored contact or
+    /// support point, so follow-through appendages separate from load-bearing
+    /// limbs; `contact_intervals` lists each authored point with the
+    /// root-to-node interval it terminates; `role_hints` suggests a role, side,
+    /// rank, basis and fixed confidence for skeleton nodes that carry no
+    /// annotation role, and `ambiguous_role_hints` reports nodes whose id or
+    /// name fits two different roles instead of choosing one; `unknown` lists
+    /// skeleton nodes with no annotation role in skeleton array order, so a
+    /// node there that appears in neither hint list is unsupported. Each list
+    /// reports its complete total and one shared `truncated` flag says whether
+    /// any list was cut. Authored annotations always win over a hint. Read-only:
+    /// revision and history never change.
     pub fn rig_summary_json(&self, request_json: &str) -> String {
         let Some(store) = &self.store else {
             return not_loaded_json();
@@ -1022,6 +1069,27 @@ impl AnimatorWasm {
         let returned_pairs = total_symmetric_pairs.min(limit);
         let symmetric_pairs = &document.symmetric_pairs[..returned_pairs];
 
+        // A chain is load-bearing when one of its nodes carries an authored
+        // contact or support point; every other chain is secondary motion. This
+        // reads the complete enumeration, before any list is cut by `limit`.
+        let contact_nodes: BTreeSet<&str> = document
+            .contact_points
+            .iter()
+            .map(|point| point.node.as_str())
+            .collect();
+        let mut secondary_chains: Vec<KinematicChain> = chains
+            .iter()
+            .filter(|chain| {
+                !chain
+                    .nodes()
+                    .iter()
+                    .any(|node| contact_nodes.contains(node.as_str()))
+            })
+            .cloned()
+            .collect();
+        let total_secondary_chains = secondary_chains.len();
+        secondary_chains.truncate(limit);
+
         let total_chains = chains.len();
         let mut chains = chains;
         chains.truncate(limit);
@@ -1039,9 +1107,83 @@ impl AnimatorWasm {
         let mut unknown = all_unknown;
         unknown.truncate(limit);
 
+        // User annotations stay authoritative: only nodes that carry no
+        // annotation role receive a derived hint, and an ambiguous id or name
+        // is reported instead of being settled by table order.
+        let mut role_hints = Vec::new();
+        let mut ambiguous_role_hints = Vec::new();
+        for node in &document.skeleton.nodes {
+            if role_nodes.contains(node.id.as_str()) {
+                continue;
+            }
+            match rig_roles::resolve_role(node.id.as_str(), &node.name) {
+                rig_roles::RoleResolution::Hint(hint) => role_hints.push(RigRoleHintWire {
+                    node: ObjectRef::Node {
+                        node: node.id.clone(),
+                    },
+                    role: hint.role,
+                    side: hint.side,
+                    rank: hint.rank,
+                    basis: hint.basis.as_str(),
+                    confidence: hint.confidence,
+                }),
+                rig_roles::RoleResolution::Ambiguous { candidates, basis } => {
+                    ambiguous_role_hints.push(RigAmbiguousRoleHintWire {
+                        node: ObjectRef::Node {
+                            node: node.id.clone(),
+                        },
+                        candidates,
+                        basis: basis.as_str(),
+                    });
+                }
+                rig_roles::RoleResolution::Unsupported => {}
+            }
+        }
+        let total_role_hints = role_hints.len();
+        role_hints.truncate(limit);
+        let total_ambiguous_role_hints = ambiguous_role_hints.len();
+        ambiguous_role_hints.truncate(limit);
+
+        // The chain interval of one point is its unique root-to-node path, so a
+        // point on a shared ancestor of several chains reports the same
+        // interval for each of them once.
+        let parents: BTreeMap<&str, Option<&str>> = document
+            .skeleton
+            .nodes
+            .iter()
+            .map(|node| (node.id.as_str(), node.parent.as_ref().map(NodeId::as_str)))
+            .collect();
+        let mut contact_intervals = Vec::new();
+        for point in &document.contact_points {
+            let mut chain = vec![point.node.as_str()];
+            let mut cursor = parents.get(point.node.as_str()).copied().flatten();
+            while let Some(parent) = cursor {
+                chain.push(parent);
+                cursor = parents.get(parent).copied().flatten();
+            }
+            chain.reverse();
+            contact_intervals.push(RigContactIntervalWire {
+                point: ObjectRef::Point {
+                    point: point.id.clone(),
+                },
+                node: ObjectRef::Node {
+                    node: point.node.clone(),
+                },
+                kind: point.kind.as_str(),
+                depth: chain.len() - 1,
+                chain,
+            });
+        }
+        let total_contact_intervals = contact_intervals.len();
+        contact_intervals.truncate(limit);
+
         let truncated = total_roles > limit
             || total_symmetric_pairs > limit
             || total_chains > limit
+            || total_secondary_chains > limit
+            || total_contact_intervals > limit
+            || total_role_hints > limit
+            || total_ambiguous_role_hints > limit
             || total_unknown > limit;
         serde_json::to_string(&RigSummarySuccess {
             ok: true,
@@ -1052,6 +1194,14 @@ impl AnimatorWasm {
             total_symmetric_pairs,
             chains,
             total_chains,
+            secondary_chains,
+            total_secondary_chains,
+            contact_intervals,
+            total_contact_intervals,
+            role_hints,
+            total_role_hints,
+            ambiguous_role_hints,
+            total_ambiguous_role_hints,
             unknown,
             total_unknown,
             truncated,

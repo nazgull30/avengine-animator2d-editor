@@ -247,10 +247,18 @@ export class Animator {
      * annotation role assignment sorted by role label then `ObjectRef`;
      * `symmetric_pairs` lists explicit pairs in document order; `chains` lists
      * maximal root-to-leaf kinematic chains in depth-first sibling order;
-     * `unknown` lists skeleton nodes with no annotation role in skeleton array
-     * order. Each list reports its complete total and one shared `truncated`
-     * flag says whether any list was cut. Read-only: revision and history
-     * never change.
+     * `secondary_chains` lists the chains that carry no authored contact or
+     * support point, so follow-through appendages separate from load-bearing
+     * limbs; `contact_intervals` lists each authored point with the
+     * root-to-node interval it terminates; `role_hints` suggests a role, side,
+     * rank, basis and fixed confidence for skeleton nodes that carry no
+     * annotation role, and `ambiguous_role_hints` reports nodes whose id or
+     * name fits two different roles instead of choosing one; `unknown` lists
+     * skeleton nodes with no annotation role in skeleton array order, so a
+     * node there that appears in neither hint list is unsupported. Each list
+     * reports its complete total and one shared `truncated` flag says whether
+     * any list was cut. Authored annotations always win over a hint. Read-only:
+     * revision and history never change.
      */
     rig_summary_json(request_json: string): string;
     /**

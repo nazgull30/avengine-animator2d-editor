@@ -144,7 +144,7 @@ Every call below returns a JSON string; `JSON.parse` it. On success:
 | `evaluation_order_json()` | `{ ok: true, revision, order }` with the dependency-ordered `driver_prepass` and the document-ordered `constraint_stack`; read-only, `code: "sample_error"` for a duplicate driver writer or cycle |
 | `rotation_limits_json(request)` | `{ ok: true, revision, node, clip?, time_s?, rotation_rad?, limits }` for one node's authored `rotation_limit` entries; read-only, `invalid_argument` when only one of `clip`/`time_s` is supplied |
 | `symmetry_json(request)` | `{ ok: true, revision, pairs, total_pairs, truncated, target?, resolution? }` for explicit symmetric pairs and optional deterministic counterpart resolution; read-only |
-| `rig_summary_json(request)` | `{ ok: true, revision, roles, total_roles, symmetric_pairs, total_symmetric_pairs, chains, total_chains, unknown, total_unknown, truncated }` for the bounded deterministic rig summary; read-only |
+| `rig_summary_json(request)` | `{ ok: true, revision, roles, total_roles, symmetric_pairs, total_symmetric_pairs, chains, total_chains, secondary_chains, total_secondary_chains, contact_intervals, total_contact_intervals, role_hints, total_role_hints, ambiguous_role_hints, total_ambiguous_role_hints, unknown, total_unknown, truncated }` for the bounded deterministic rig summary; read-only |
 | `contact_points_json(request)` | `{ ok: true, revision, clip?, time_s?, points }` resolving every authored contact and support point to document-space `world` positions; read-only, `invalid_argument` when only one of `clip`/`time_s` is supplied |
 | `balance_json(request)` | `{ ok: true, revision, clip?, pose?, skin, time_s, report }` evaluating the shared runtime balance report on that sampled pose; read-only, `balance_error` carries the runtime error `kind` and message |
 | `apply_command_json(request)` | `{ ok: true, revision }` |
@@ -201,9 +201,16 @@ Every call below returns a JSON string; `JSON.parse` it. On success:
   each list bounded by `limit` with its complete total and one shared
   `truncated` flag: `roles` as `{ role, target }` assignments sorted by role
   label then `ObjectRef`, `symmetric_pairs` in document order, maximal
-  root-to-leaf `chains` in depth-first skeleton sibling order and `unknown`
-  skeleton nodes without an annotation role in skeleton array order. It never
-  mutates the document, revision or history.
+  root-to-leaf `chains` in depth-first skeleton sibling order, the
+  `secondary_chains` whose nodes carry no authored contact or support point,
+  one `contact_intervals` entry per authored point with its root-to-node
+  interval, `role_hints` as `{ node, role, side, rank, basis, confidence }` for
+  skeleton nodes without an annotation role, `ambiguous_role_hints` as
+  `{ node, candidates, basis }` for a node whose id or name fits two roles, and
+  `unknown` skeleton nodes without an annotation role in skeleton array order.
+  A hint never replaces an authored annotation role, and an ambiguous node is
+  reported instead of being resolved by table order. It never mutates the
+  document, revision or history.
 - `contact_points_json` takes `{ clip?, time_s? }` and returns every point in
   `document.contact_points` order as `{ id, node, kind, local, world }`.
   `world` is `node.world * local` from the shared authored sampler (before the
