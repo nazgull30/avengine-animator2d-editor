@@ -134,10 +134,89 @@ const projectDocument = {
 
 const textures = { sheet: "parts/sheet.png", loose: "parts/loose.png" };
 
+/**
+ * Two skins over one page: `hand.open` and `hand.fist` share a packed
+ * rectangle across skins, `body.torso` sits on another bone and another cell,
+ * and the alternate skin's region is unused while the default skin is drawn.
+ */
+const linkedDocument = {
+  slots: [
+    { id: "hand", name: "Hand", bone: "hand.bone" },
+    { id: "body", name: "Body", bone: "body.bone" },
+  ],
+  skins: [
+    {
+      id: "default",
+      name: "Default",
+      slots: [
+        {
+          slot: "hand",
+          attachments: [
+            {
+              id: "hand.open",
+              name: "open hand",
+              pivot: pivot(3.5, 2),
+              kind: {
+                kind: "image",
+                asset: "sheet",
+                region: [8, 8, 24, 16],
+                size: { x: 12, y: 8 },
+              },
+            },
+          ],
+        },
+        {
+          slot: "body",
+          attachments: [
+            {
+              id: "body.torso",
+              name: "torso",
+              pivot: pivot(0, 6),
+              kind: {
+                kind: "image",
+                asset: "sheet",
+                region: [40, 4, 20, 20],
+                size: { x: 10, y: 10 },
+              },
+            },
+          ],
+        },
+      ],
+    },
+    {
+      id: "alternate",
+      name: "Alternate",
+      slots: [
+        {
+          slot: "hand",
+          attachments: [
+            {
+              id: "hand.fist",
+              name: "fist",
+              pivot: pivot(3.5, 2),
+              kind: {
+                kind: "image",
+                asset: "sheet",
+                region: [8, 8, 24, 16],
+                size: { x: 12, y: 8 },
+              },
+            },
+          ],
+        },
+      ],
+    },
+  ],
+};
+
 window.fixture = {
   get images() {
     return images;
   },
+  /** Bone the viewer's region pick sent to the editor. */
+  selectedBone: null,
+  /** Last highlight the viewer published for the stage. */
+  atlasHighlight: null,
+  closed: false,
   async load() {
     await images.load(
       "sheet",
@@ -155,8 +234,15 @@ window.fixture = {
     textures: declared = textures,
     document: doc = projectDocument,
     filename = "hero.ron",
+    selectedBone,
+    skin,
+    selectBone,
+    onHighlight,
   } = {}) {
     viewerRoot?.unmount();
+    window.fixture.closed = false;
+    window.fixture.selectedBone = null;
+    window.fixture.atlasHighlight = null;
     viewerRoot = createRoot(host("viewer-host"));
     viewerRoot.render(
       <AtlasViewer
@@ -164,6 +250,16 @@ window.fixture = {
         textures={declared}
         document={doc}
         filename={filename}
+        selectedBone={selectedBone}
+        skin={skin}
+        selectBone={(bone) => {
+          window.fixture.selectedBone = bone;
+          selectBone?.(bone);
+        }}
+        onHighlight={(next) => {
+          window.fixture.atlasHighlight = next;
+          onHighlight?.(next);
+        }}
         close={() => {
           window.fixture.closed = true;
         }}
@@ -256,8 +352,15 @@ window.fixture = {
       alpha: canvas.dataset.alpha,
       selected: canvas.dataset.selected,
       captions: canvas.dataset.captions,
+      caption: canvas.dataset.caption,
+      followedInView: canvas.dataset.followedInView,
+      links: canvas.dataset.links,
+      followed: canvas.dataset.followed,
+      unused: canvas.dataset.unused,
     };
   },
+  /** The linked two-skin fixture document, without touching the base one. */
+  linkedDocument,
   /** The fixture project exactly as the viewer received it. */
   documentState() {
     return JSON.stringify({ document: projectDocument, textures });

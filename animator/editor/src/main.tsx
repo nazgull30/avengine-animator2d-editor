@@ -91,6 +91,7 @@ import { previewPosePlan } from "./video/capture/preview";
 import { documentAssets } from "./capture/assets";
 import { SilhouetteProbe } from "./capture/silhouette";
 import { ProjectFiles, type PortableGuard, type Project } from "./ProjectFiles";
+import type { AtlasHighlight } from "./projectUi/atlasPages";
 import { RigSetup, SetupBones } from "./RigSetup";
 import { RigSemantics } from "./RigSemantics";
 import { ConstraintSetup } from "./modifiers/Host";
@@ -360,6 +361,9 @@ function AnimatorEditor({
   );
   const [frame, setFrame] = useState(0),
     [loop, setLoop] = useState(clip?.looping ?? false);
+  // Attachment ids the atlas viewer links to the current stage/hierarchy
+  // selection, painted as an outline over the live sample. UI state only.
+  const [atlasLinks, setAtlasLinks] = useState<AtlasHighlight | null>(null);
   const playback = usePlayback(session, revision, clip, loop, setFrame, report);
   const { playing, play } = playback;
   const pauseForHelp = React.useCallback(() => play(false), [play]);
@@ -956,7 +960,7 @@ function AnimatorEditor({
         noteIndex !== null ||
         document.querySelector(".helpGuide[open], .shortcutGuide[open], .videoDialog[open]") ||
         (e.target instanceof Element && e.target.closest(".helpLaunch, .shortcutLaunch, .videoLaunch, .ghostControls")) ||
-        (e.target instanceof Element && e.target.closest(".motionPanel, .clipLibrary dialog, .poseLibrary, .layerManager, .layerLaunch")) ||
+        (e.target instanceof Element && e.target.closest(".motionPanel, .clipLibrary dialog, .poseLibrary, .layerManager, .layerLaunch, .atlasViewer")) ||
         e.target instanceof HTMLInputElement ||
         e.target instanceof HTMLSelectElement ||
         e.target instanceof HTMLTextAreaElement ||
@@ -1262,6 +1266,10 @@ function AnimatorEditor({
           dirty={dirty}
           pauseForHelp={pauseForHelp}
           images={images}
+          selected={selected}
+          skin={skin}
+          select={select}
+          onAtlasHighlight={setAtlasLinks}
           video={
             <VideoExport
               key={revision}
@@ -1598,6 +1606,7 @@ function AnimatorEditor({
                     ? !!(angle.active && angle.view.bones)
                     : bones
                 }
+                atlas={atlasLinks}
                 camera={camera}
                 pixelsPerUnit={doc.units.pixels_per_unit}
                 mirrored={angle.active && angle.view.mirrored}

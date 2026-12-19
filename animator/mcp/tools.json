@@ -6498,10 +6498,10 @@
   },
   {
     "name": "animator_atlas",
-    "description": "Atlas pages and authoring for the standalone project server: summarises named avengine.texture-atlas records, returns one bounded page of compact region rows with page coordinates, original dimensions, trim, quarter turns and measured alpha coverage, copies selected regions into one bounded labelled PNG, or applies an ordered list of create, crop, rename, adjust and import changes to one record and to the attachments that sample its sheet. A preview runs the identical record edits and the identical document batch without writing either side; a commit proves the document batch at base_revision, re-reads the record bytes it planned against, writes the record atomically and then commits one revision that one undo step reverts, restoring the record when the store refuses. animator_undo and animator_redo move the record back in step with the placements they restore: the journal mirrors the document history one state at a time, a record-only edit keeps its bytes on the current state, and a paired animator_checkpoint restore is planned like a new edit. A step whose destination the journal cannot pair is refused with atlas_unreconciled before the document moves, and a record written outside the session is refused with atlas_changed instead of reverted. lock and unlock bind attachment authoring locks in the same batch, and an empty changes list is accepted only beside them. Paths stay inside the configured project root with no browser and no rig snapshot in the reply.",
+    "description": "Atlas pages, links and authoring for the standalone project server: summarises named avengine.texture-atlas records, returns one bounded page of compact region rows with page coordinates, original dimensions, trim, quarter turns and measured alpha coverage, copies selected regions into one bounded labelled PNG whose cells carry the asset name, page coordinates and source dimensions with alpha preserved, joins those regions with the open document's skins in both directions, or applies an ordered list of create, crop, rename, adjust and import changes to one record and to the attachments that sample its sheet. A preview runs the identical record edits and the identical document batch without writing either side; a commit proves the document batch at base_revision, re-reads the record bytes it planned against, writes the record atomically and then commits one revision that one undo step reverts, restoring the record when the store refuses. animator_undo and animator_redo move the record back in step with the placements they restore: the journal mirrors the document history one state at a time, a record-only edit keeps its bytes on the current state, and a paired animator_checkpoint restore is planned like a new edit. A step whose destination the journal cannot pair is refused with atlas_unreconciled before the document moves, and a record written outside the session is refused with atlas_changed instead of reverted. lock and unlock bind attachment authoring locks in the same batch, and an empty changes list is accepted only beside them. Paths stay inside the configured project root with no browser and no rig snapshot in the reply, and the links join never writes a revision.",
     "inputSchema": {
       "type": "object",
-      "description": "Name one or more project-relative atlas metadata JSON files with path or paths. operation: \"pages\" summarises them; \"regions\" returns a bounded, filtered page of region rows; \"preview\" returns one labelled PNG for up to 12 regions named by id, or the same filter paged from cursor; \"apply\" writes one record and its document attachments at base_revision. Region ids are \"<page path>#<asset>\", every sheet path is read relative to the record that names it, and placements name the attachments that sample the sheet so a region is created or re-pointed in one revision.",
+      "description": "Name one or more project-relative atlas metadata JSON files with path or paths. operation: \"pages\" summarises them; \"regions\" returns a bounded, filtered page of region rows; \"preview\" returns one labelled PNG for up to 12 regions named by id, or the same filter paged from cursor; \"links\" joins the regions with the open document's skins, from regions to the skin, slot, bone and attachment that draw them or from slot, bone or attachment to the regions they draw; an attachment that declares a region rectangle draws only the packed region at exactly that rectangle, while one without a rectangle covers the whole page.; \"apply\" writes one record and its document attachments at base_revision. Region ids are \"<page path>#<asset>\", one attachment identity is \"<skin>/<slot>#<attachment>\", and every sheet path is read relative to the record that names it, and placements name the attachments that sample the sheet so a region is created or re-pointed in one revision. limit is per operation: regions defaults to 16 and caps at 64, links defaults to 12 and caps at 32 because a page also stops at 16 KiB of rows, and preview defaults to 4 and caps at 12.",
       "additionalProperties": false,
       "properties": {
         "operation": {
@@ -6509,6 +6509,7 @@
             "pages",
             "regions",
             "preview",
+            "links",
             "apply"
           ]
         },
@@ -6571,6 +6572,21 @@
             "minLength": 1,
             "maxLength": 1200
           }
+        },
+        "slot": {
+          "type": "string",
+          "pattern": "^[A-Za-z_][A-Za-z0-9_.:-]{0,127}$"
+        },
+        "bone": {
+          "type": "string",
+          "pattern": "^[A-Za-z_][A-Za-z0-9_.:-]{0,127}$"
+        },
+        "attachment": {
+          "type": "string",
+          "pattern": "^[A-Za-z_][A-Za-z0-9_.:-]{0,127}$"
+        },
+        "unused": {
+          "type": "boolean"
         },
         "cell_width": {
           "type": "integer",

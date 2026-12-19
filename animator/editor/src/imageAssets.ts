@@ -182,6 +182,46 @@ export class ImageAssets {
     return true;
   }
 
+  /**
+   * Move one binding to a new asset id without re-reading its bytes.
+   *
+   * Renaming a document asset changes the textures key, not the file or its
+   * path, so the decoded bitmap and the exact bytes stay valid under the new
+   * id. A pending load moves with it, and a failed decode keeps its message.
+   */
+  rename(from: AssetId, to: AssetId): boolean {
+    if (
+      this.disposed ||
+      from === to ||
+      this.entries.has(to) ||
+      this.pending.has(to) ||
+      this.failures.has(to)
+    )
+      return false;
+    const entry = this.entries.get(from);
+    const pending = this.pending.get(from);
+    const failure = this.failures.get(from);
+    if (!entry && pending === undefined && failure === undefined) return false;
+    if (entry) {
+      this.entries.delete(from);
+      this.entries.set(to, entry);
+      const revision = this.revisions.get(from);
+      this.revisions.delete(from);
+      if (revision !== undefined) this.revisions.set(to, revision);
+    }
+    if (pending !== undefined) {
+      this.pending.delete(from);
+      this.pending.set(to, pending);
+    }
+    if (failure !== undefined) {
+      this.failures.delete(from);
+      this.failures.set(to, failure);
+    }
+    this.published += 1;
+    this.notify();
+    return true;
+  }
+
   /** The decoded image a GPU upload reads; borrowed until replacement. */
   decoded(id: AssetId): DecodedImage | undefined {
     const entry = this.entries.get(id);
@@ -227,4 +267,42 @@ export class ImageAssets {
     this.notify();
     this.listeners.clear();
   }
+}
+
+/**
+ * Move browser bindings across an asset rename in the document.
+ *
+ * `rename_asset` changes the textures key but never the path or the file
+ * bytes, so a binding loaded for the old id is still the right image for the
+ * new id. `previous` and `next` are the document textures maps on either
+ * side of one revisioned command; the return value counts moved bindings.
+ */
+export function adoptAssetRenames(
+  images: ImageAssets,
+  previous: Readonly<Record<string, string>>,
+  next: Readonly<Record<string, string>>,
+): number {
+  const declared = new Set(Object.keys(next));
+  const previousByPath = new Map<string, string[]>();
+  for (const [id, path] of Object.entries(previous)) {
+    if (declared.has(id)) continue;
+    const ids = previousByPath.get(path);
+    if (ids) ids.push(id);
+    else previousByPath.set(path, [id]);
+  }
+  const nextByPath = new Map<string, string[]>();
+  for (const [id, path] of Object.entries(next)) {
+    const ids = nextByPath.get(path);
+    if (ids) ids.push(id);
+    else nextByPath.set(path, [id]);
+  }
+  let moved = 0;
+  for (const [path, ids] of previousByPath) {
+    const target = nextByPath.get(path);
+    if (ids.length !== 1 || target?.length !== 1) continue;
+    const [from] = ids;
+    const [to] = target;
+    if (from !== to && images.rename(from, to)) moved += 1;
+  }
+  return moved;
 }
