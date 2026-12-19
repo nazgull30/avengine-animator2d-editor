@@ -1,4 +1,4 @@
-import { useState, type PointerEvent } from "react";
+import { useEffect, useState, type PointerEvent } from "react";
 import { Correctives } from "./Correctives";
 import type { MeshCorrectiveCommand, MeshVertexCommand } from "./session/commands";
 import type { Layer, MeshDraw, Vec2 } from "./session/types";
@@ -44,6 +44,24 @@ function Editor({ sample, layers, revision, apply, mesh, view, pan, picker }: Me
   const [adding, add] = useState(false);
   const [selection, select] = useState<{ revision: number } & ({ vertex: number } | { edge: string })>();
   const [drag, setDrag] = useState<Drag>();
+  // Alt belongs to the stage: holding it turns any drag into a camera pan, so
+  // the vertex layer must stop taking the pointer instead of swallowing the
+  // gesture this layer deliberately refuses.
+  const [alt, setAlt] = useState(false);
+  useEffect(() => {
+    const key = (event: KeyboardEvent) => {
+      if (event.key === "Alt") setAlt(event.type === "keydown");
+    };
+    const blur = () => setAlt(false);
+    window.addEventListener("keydown", key);
+    window.addEventListener("keyup", key);
+    window.addEventListener("blur", blur);
+    return () => {
+      window.removeEventListener("keydown", key);
+      window.removeEventListener("keyup", key);
+      window.removeEventListener("blur", blur);
+    };
+  }, []);
   const [failure, setFailure] = useState<{ revision: number; message: string }>();
   const report = (message: string) => setFailure(message ? { revision, message } : undefined);
   const error = failure?.revision === revision ? failure.message : "";
@@ -123,7 +141,7 @@ function Editor({ sample, layers, revision, apply, mesh, view, pan, picker }: Me
       </>}
     </div>
     <svg aria-label="Mesh vertices" width="100%" height="100%"
-      style={{ position: "absolute", inset: 0, zIndex: 2, pointerEvents: pan || (!correcting && blocked) ? "none" : "auto", cursor: adding ? "crosshair" : "default" }}
+      style={{ position: "absolute", inset: 0, zIndex: 2, pointerEvents: pan || alt || (!correcting && blocked) ? "none" : "auto", cursor: adding ? "crosshair" : "default" }}
       onPointerDown={(e) => {
         if (e.button !== 0 || e.altKey || drag) return;
         const target = e.target as SVGElement;

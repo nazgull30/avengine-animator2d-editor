@@ -218,6 +218,17 @@ async function runRatio(deviceScaleFactor) {
   assert(moved - cx > 20, `${dpr} dragging a handle moves the rest vertex (${cx} to ${moved})`);
   assert.match(await page.locator(".meshTools").innerText(), /Vertex 0/);
 
+  await button("Undo").click();
+  await page.waitForFunction(
+    (before) => Math.abs(Number(document.querySelector('[data-vertex="0"]')?.getAttribute("cx")) - before) < 0.5,
+    cx,
+  );
+  await button("Redo").click();
+  await page.waitForFunction(
+    (after) => Math.abs(Number(document.querySelector('[data-vertex="0"]')?.getAttribute("cx")) - after) < 0.5,
+    moved,
+  );
+
   await button("Done").click();
   await button("Animate").click();
   await page.waitForTimeout(300);
@@ -226,7 +237,8 @@ async function runRatio(deviceScaleFactor) {
   const animated = await projection(page);
   assert.equal(animated.markers, 3, `${dpr} the influence overlay stays visible in Animate`);
 
-  const keys = page.locator('[aria-label="Mesh deformation"]');
+  const slotKeys = page.getByRole("region", { name: "Slot keys" });
+  const keys = slotKeys.getByRole("group", { name: "Mesh deformation" });
   await keys.waitFor();
   await keys.locator("select").first().selectOption("1");
   await keys.locator('input[name="x"]').fill("5");
@@ -239,6 +251,21 @@ async function runRatio(deviceScaleFactor) {
   );
   assert.match(await keys.innerText(), /1 offsets/, `${dpr} the deform key is listed`);
   assert.equal(await page.locator("[data-vertex]").count(), 0, `${dpr} keying adds no handles`);
+
+  await button("Undo").click();
+  await page.waitForFunction(
+    () => Number(document.querySelector(".meshOverlays")?.dataset.deform) === 0,
+    undefined,
+    { timeout: 10_000 },
+  );
+  assert.doesNotMatch(await keys.innerText(), /1 offsets/, `${dpr} undo removes the deform key`);
+  await button("Redo").click();
+  await page.waitForFunction(
+    () => Number(document.querySelector(".meshOverlays")?.dataset.deform) === 1,
+    undefined,
+    { timeout: 10_000 },
+  );
+  assert.match(await keys.innerText(), /1 offsets/, `${dpr} redo restores the deform key`);
 
   if (deviceScaleFactor === 2) {
     await button("Help").click();
@@ -253,6 +280,7 @@ async function runRatio(deviceScaleFactor) {
     assert.match(text, /Bone influence/);
     assert.match(text, /Mesh deformation/);
     assert.match(text, /Set key/);
+    assert.match(text, /overlay rather than drag handles/);
     await page.getByRole("button", { name: "Close Help" }).click();
   }
 
