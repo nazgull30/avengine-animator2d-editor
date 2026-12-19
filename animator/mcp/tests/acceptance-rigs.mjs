@@ -26,15 +26,16 @@
 //      selection from disk for the browser half.
 //
 // Every request is measured on its own: cold start, first call, warm call
-// times, tool calls, text bytes and image bytes. Provider tokens are recorded
-// as `null` with the reason, because a tool-only run has no observable
-// provider; the byte columns are what the server moved over stdio and the
-// receipt says so instead of estimating a token count.
+// times, tool calls, wire request and response bytes, text bytes and image
+// bytes. `acceptance-tokens.mjs` then reads the JSONL transcript this check
+// writes and adds a reproducible tiktoken `o200k_base` proxy for the serialized
+// text, labelled a proxy because a tool-only run has no observable provider and
+// nothing here is a billed token count.
 
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { appendFile, cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -51,6 +52,7 @@ const FIXTURES = resolve(
 const EVIDENCE = resolve(
   process.env.AVENGINE_ANIMATOR_ACCEPTANCE_EVIDENCE ?? join(repo, "runs/acceptance/rigs"),
 );
+const TRANSCRIPT = join(EVIDENCE, "transcript");
 const CLIP = "swing";
 const REST_CLIP = "hold";
 const SKIN = "default";
@@ -63,6 +65,8 @@ const LIMITS = Object.freeze({
   warm_call_ms: 30_000,
   tool_calls: 60,
   text_bytes: 400_000,
+  request_bytes: 400_000,
+  response_bytes: 400_000,
   image_bytes: 10_000,
 });
 
@@ -92,7 +96,8 @@ const ledger = [];
 before(async () => {
   fixture("build", FIXTURES);
   expected = JSON.parse(await readFile(join(FIXTURES, "expected.json"), "utf8"));
-  await mkdir(EVIDENCE, { recursive: true });
+  await rm(TRANSCRIPT, { recursive: true, force: true });
+  await mkdir(TRANSCRIPT, { recursive: true });
 });
 
 /**
@@ -115,8 +120,9 @@ async function openSession(scene, folder, source = join(FIXTURES, folder)) {
     const phase = first ? "cold" : "warm";
     first = false;
     const began = performance.now();
-    const result = await server.callRaw(name, args);
+    const wire = await server.callWire(name, args);
     const ms = performance.now() - began;
+    const result = wire.reply;
     const text = (result.content ?? [])
       .filter((part) => part.type === "text")
       .map((part) => part.text ?? "")
@@ -137,11 +143,36 @@ async function openSession(scene, folder, source = join(FIXTURES, folder)) {
       tool: name,
       phase,
       ms: round(ms),
+      request_bytes: Buffer.byteLength(wire.request, "utf8"),
+      response_bytes: Buffer.byteLength(wire.response, "utf8"),
       text_bytes: Buffer.byteLength(text, "utf8"),
+      binary_bytes: imageBytes,
       image_bytes: imageBytes,
       ok: body.ok !== false && result.isError !== true,
     };
     calls.push(entry);
+    // One transcript row per call: the exact request line and the reply line
+    // with base64 image data replaced, so the tokenizer reads text and the
+    // binary payload is reported separately.
+    const counted = wire.response.replace(/"data":"[A-Za-z0-9+/=]{32,}"/g, '"data":"<binary>"');
+    // The per-session temporary folder is random, and some replies echo it, so
+    // it becomes a stable placeholder before counting; the byte columns keep
+    // the actual wire lengths.
+    const stable = (text) => text.split(root).join("<project>");
+    await appendFile(
+      join(TRANSCRIPT, `${scene.split("/")[0]}.jsonl`),
+      `${JSON.stringify({
+        scene,
+        tool: name,
+        phase,
+        request: stable(wire.request),
+        response: stable(counted),
+        request_bytes: entry.request_bytes,
+        response_bytes: entry.response_bytes,
+        text_bytes: entry.text_bytes,
+        binary_bytes: imageBytes,
+      })}\n`,
+    );
     return { body, text, textBytes: entry.text_bytes, imageBytes, isError: entry.ok === false };
   };
   const ok = async (name, args) => {
@@ -240,7 +271,10 @@ function summarize(scene, coldStartMs, calls) {
     warm_median_ms: round(median(warm.map((entry) => entry.ms))),
     warm_max_ms: round(warm.reduce((best, entry) => Math.max(best, entry.ms), 0)),
     tool_calls: calls.length,
+    request_bytes: calls.reduce((total, entry) => total + entry.request_bytes, 0),
+    response_bytes: calls.reduce((total, entry) => total + entry.response_bytes, 0),
     text_bytes: calls.reduce((total, entry) => total + entry.text_bytes, 0),
+    binary_bytes: calls.reduce((total, entry) => total + entry.binary_bytes, 0),
     image_bytes: calls.reduce((total, entry) => total + entry.image_bytes, 0),
     tools: calls.map((entry) => entry.tool),
   };
@@ -647,13 +681,18 @@ test("the three-archetype run stays inside its ceilings and writes its receipt",
       assert.ok(row.warm_max_ms <= LIMITS.warm_call_ms, `${archetype}/${scene} warm call`);
       assert.ok(row.tool_calls <= LIMITS.tool_calls, `${archetype}/${scene} tool calls`);
       assert.ok(row.text_bytes <= LIMITS.text_bytes, `${archetype}/${scene} text bytes`);
+      assert.ok(row.request_bytes <= LIMITS.request_bytes, `${archetype}/${scene} request bytes`);
+      assert.ok(row.response_bytes <= LIMITS.response_bytes, `${archetype}/${scene} response bytes`);
       assert.ok(row.image_bytes <= LIMITS.image_bytes, `${archetype}/${scene} image bytes`);
       rows.push({ archetype, scene, ...row });
     }
   }
   const totals = {
     tool_calls: rows.reduce((total, row) => total + row.tool_calls, 0),
+    request_bytes: rows.reduce((total, row) => total + row.request_bytes, 0),
+    response_bytes: rows.reduce((total, row) => total + row.response_bytes, 0),
     text_bytes: rows.reduce((total, row) => total + row.text_bytes, 0),
+    binary_bytes: rows.reduce((total, row) => total + row.binary_bytes, 0),
     image_bytes: rows.reduce((total, row) => total + row.image_bytes, 0),
   };
   const table = rows
@@ -661,7 +700,8 @@ test("the three-archetype run stays inside its ceilings and writes its receipt",
       (row) =>
         `| ${row.archetype} | ${row.scene} | ${row.cold_start_ms} | ${row.first_call_ms} | ` +
         `${row.warm_calls} | ${row.warm_median_ms} | ${row.warm_max_ms} | ${row.tool_calls} | ` +
-        `${row.text_bytes} | ${row.image_bytes} |`,
+        `${row.request_bytes} | ${row.response_bytes} | ${row.binary_bytes} | ${row.text_bytes} | ` +
+        `${row.image_bytes} |`,
     )
     .join("\n");
   const projects = ARCHETYPES.map(
@@ -698,19 +738,23 @@ region.
 ## Measured calls
 
 Every request is measured on its own. Times in milliseconds; the byte columns
-are the text and image payloads the server moved over stdio.
+are the exact JSON-RPC request lines and reply lines the server moved over
+stdio, with the text and binary payload parts reported separately.
 
-| Archetype | Scene | cold start | first call | warm calls | warm median | warm max | tool calls | text bytes | image bytes |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Archetype | Scene | cold start | first call | warm calls | warm median | warm max | tool calls | request bytes | response bytes | binary bytes | text bytes | image bytes |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 ${table}
-| **total** | | | | | | | **${totals.tool_calls}** | **${totals.text_bytes}** | **${totals.image_bytes}** |
+| **total** | | | | | | | **${totals.tool_calls}** | **${totals.request_bytes}** | **${totals.response_bytes}** | **${totals.binary_bytes}** | **${totals.text_bytes}** | **${totals.image_bytes}** |
 
 ## Provider tokens
 
-\`null\`. This run drives MCP tools only: no model, judge or paid API is started,
-so no provider is directly observable and no number is estimated from the byte
-columns. The method is therefore "measured bytes over stdio, billed tokens not
-observable", not a token count.
+\`null\`. This run starts no model, judge or paid API, so no billed token count is
+observable and the charged column stays \`null\`. Beside the byte columns the
+pair records a reproducible proxy: \`acceptance-tokens.mjs\` reads the JSONL
+transcript written here and counts the exact request and response lines with
+\`tiktoken\`'s \`o200k_base\` encoding in a temporary environment. The result lands
+in \`tokens.md\` and \`tokens.json\`, labelled a proxy for text volume, not billing;
+binary image payloads are removed before counting and reported as bytes.
 
 ## Saved and exported projects
 
@@ -761,12 +805,23 @@ ${Object.entries(findings.biped.tiles)
           text_bytes: rows
             .filter((row) => row.archetype === archetype)
             .reduce((total, row) => total + row.text_bytes, 0),
+          request_bytes: rows
+            .filter((row) => row.archetype === archetype)
+            .reduce((total, row) => total + row.request_bytes, 0),
+          response_bytes: rows
+            .filter((row) => row.archetype === archetype)
+            .reduce((total, row) => total + row.response_bytes, 0),
+          binary_bytes: rows
+            .filter((row) => row.archetype === archetype)
+            .reduce((total, row) => total + row.binary_bytes, 0),
           image_bytes: rows
             .filter((row) => row.archetype === archetype)
             .reduce((total, row) => total + row.image_bytes, 0),
           billed_tokens: null,
+          token_proxy: null,
           token_method:
-            "no provider is observable in a tool-only run; stdio payload bytes are measured, tokens are not estimated",
+            "no provider is observable in a tool-only run; run acceptance-tokens.mjs for a " +
+            "reproducible tiktoken o200k_base proxy over the serialized text, not billing",
         },
       },
     ]),

@@ -32,8 +32,11 @@
 //
 // Captures and `ui.md`/`ui.json` land in the evidence directory. Every number
 // in the receipt is text read from the page or computed from a decoded capture;
-// no image is attached to the report, and billed tokens are recorded as `null`
-// with the reason because no provider is observable in a browser run.
+// no image is attached to the report. Beside the served byte columns the check
+// records a reproducible tokenizer proxy: the same-origin request lines and the
+// served text bodies are counted with tiktoken's `o200k_base` encoding in a
+// temporary environment, while binary payloads (wasm, images, fonts) are
+// reported as bytes. The proxy is text volume, not provider billing.
 
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
@@ -43,6 +46,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { decodePng } from "./png-metrics.mjs";
+import { createTokenCounter, PROXY_NOTE } from "../../../reference/acceptance/tokenizer.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repo = resolve(here, "../../..");
@@ -93,6 +97,57 @@ function comparePixels(left, right) {
 /** The three fixtures' independent slots as the MCP half recorded them. */
 async function expectedReadings() {
   return JSON.parse(await readFile(mcpReceipt, "utf8"));
+}
+
+/**
+ * Count the served wire text with the tokenizer proxy.
+ *
+ * `wire.assets` maps each same-origin URL to how many responses the page read,
+ * so bytes and tokens count every response while the body is fetched once. The
+ * fetch runs against the same static server the page used, so the buffer is the
+ * serialized response the page received. Binary bodies stay in their own column.
+ */
+const TEXT_CONTENT = /^(text\/|application\/(json|javascript|xml|.*\+json)|image\/svg)/;
+
+async function countWire(wire, counter) {
+  const assets = new Map();
+  let textBytes = 0;
+  let binaryBytes = 0;
+  let responseTokens = 0;
+  for (const [url, occurrences] of wire.assets) {
+    if (!assets.has(url)) {
+      assets.set(
+        url,
+        fetch(url)
+          .then(async (response) => {
+            const type = (response.headers.get("content-type") ?? "").split(";")[0].trim();
+            const buffer = Buffer.from(await response.arrayBuffer());
+            return { type, buffer };
+          })
+          .catch(() => null),
+      );
+    }
+    const asset = await assets.get(url);
+    if (!asset) continue;
+    if (TEXT_CONTENT.test(asset.type)) {
+      textBytes += asset.buffer.length;
+      const [tokens] = await counter.count([asset.buffer.toString("utf8")]);
+      responseTokens += tokens * occurrences;
+    } else {
+      binaryBytes += asset.buffer.length;
+    }
+  }
+  const requestTokens = await counter.count(wire.requests);
+  return {
+    requests: [...wire.assets.values()].reduce((total, count) => total + count, 0),
+    bytes: textBytes + binaryBytes,
+    text_bytes: textBytes,
+    binary_bytes: binaryBytes,
+    request_tokens: requestTokens.reduce((total, count) => total + count, 0),
+    response_tokens: responseTokens,
+    token_method: PROXY_NOTE,
+    billed_tokens: null,
+  };
 }
 
 /** Open one folder through the OS picker, exactly as a person does. */
@@ -280,10 +335,12 @@ async function main() {
     { name: "webkit", engine: webkit, launch: { headless: false } },
   ];
   const results = {};
+  const counter = await createTokenCounter();
   try {
     for (const host of hosts) {
       const browser = await host.engine.launch(host.launch);
       const readings = { host: host.name, archetypes: {}, requests: 0, bytes: 0 };
+      const wire = { requests: [], assets: new Map() };
       try {
         for (const archetype of ARCHETYPES) {
           const want = expected[archetype];
@@ -301,9 +358,14 @@ async function main() {
             if (message.type() === "error") consoleErrors.push(message.text());
           });
           page.on("websocket", (socket) => sockets.push(socket.url()));
+          page.on("request", (request) =>
+            wire.requests.push(`${request.method()} ${request.url()}`),
+          );
           page.on("response", (response) => {
             requests += 1;
             requestBytes += Number(response.headers()["content-length"] ?? 0);
+            const url = response.url();
+            wire.assets.set(url, (wire.assets.get(url) ?? 0) + 1);
           });
           await page.route("**/*", (route) => {
             const url = route.request().url();
@@ -501,9 +563,10 @@ async function main() {
       } finally {
         await browser.close();
       }
-      results[host.name] = readings;
+      results[host.name] = { ...readings, ...(await countWire(wire, counter)) };
     }
   } finally {
+    await counter.close();
     await new Promise((done) => server.httpServer.close(done));
   }
 
@@ -559,18 +622,22 @@ static preview server; no launcher, bridge, MCP server or native sidecar ran.
 
 ## Hosts
 
-| Host | Requests | Response bytes | Billed tokens |
-| --- | --- | --- | --- |
+| Host | Requests | Response bytes | Text bytes | Binary bytes | Request tokens | Response tokens |
+| --- | --- | --- | --- | --- | --- | --- |
 ${hosts
   .map(
     (host) =>
-      `| ${host.name} | ${results[host.name].requests} | ${results[host.name].bytes} | \`null\` |`,
+      `| ${host.name} | ${results[host.name].requests} | ${results[host.name].bytes} | ` +
+      `${results[host.name].text_bytes} | ${results[host.name].binary_bytes} | ` +
+      `${results[host.name].request_tokens} | ${results[host.name].response_tokens} |`,
   )
   .join("\n")}
 
 Billed tokens are \`null\`: a browser run starts no model or paid provider, so no
-provider is directly observable. The method is "requests and response bytes
-counted from the page, billed tokens not observable", not a token estimate.
+provider is directly observable. The token columns are a reproducible proxy, not
+billing: ${PROXY_NOTE}. Request tokens count the page's same-origin request
+lines, response tokens the decoded text bodies it read, while wasm, image and
+font bodies are reported as binary bytes.
 
 ## Pair comparison
 

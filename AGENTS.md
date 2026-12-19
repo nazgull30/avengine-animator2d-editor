@@ -64,6 +64,7 @@ node --test animator/mcp/tests/standalone-reach.mjs
 node --test reference/projects.test.mjs
 node --test reference/review.test.mjs
 node --test animator/mcp/tests/acceptance-rigs.mjs
+node animator/mcp/tests/acceptance-tokens.mjs
 node --test animator/mcp/tests/standalone-native-preview.mjs
 node --test animator/mcp/tests/standalone-motion-library.mjs
 node --test animator/mcp/tests/standalone-mesh-defects.mjs

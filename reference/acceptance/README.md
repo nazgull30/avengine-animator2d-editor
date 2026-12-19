@@ -260,11 +260,19 @@ what the page shows.
 
 ```sh
 node --test animator/mcp/tests/acceptance-rigs.mjs
+node animator/mcp/tests/acceptance-tokens.mjs --commit reference/acceptance/token-proxy.json
 
 cd animator/editor
 NODE_PATH="<playwright-modules>" PLAYWRIGHT_BROWSERS_PATH="<browsers>" \
   CHROMIUM_PATH="<chromium>" node tests/acceptance-rig-ui.mjs
 ```
+
+The token step reads the JSONL transcript the MCP run writes beside its receipt
+and counts it with `tiktoken`'s `o200k_base` encoding. It reuses a Python that
+already imports `tiktoken` through `AVENGINE_TIKTOKEN_PYTHON`; otherwise it
+creates a throwaway virtual environment under the OS temp folder, caches the
+encoding there and removes it when the count finishes. Only the vocabulary file
+is downloaded and no measured payload leaves the machine.
 
 The browser halves need the built bundle with both Rust GPU packages beside the
 page (`webgpu/` and `webgl2/`), exactly as the polish check does. The MCP half
@@ -292,11 +300,47 @@ The packed-region check compared the stage capture of each project with its
 no pixel differed on either host, so the packed region and the individual image
 rendered identically rather than approximately.
 
+### Token proxy
+
+Neither half starts a model, judge or paid API, so no billed token count is
+observable and both receipts keep `null` in their billing column. Instead both
+halves count the text they actually serialized with a named tokenizer,
+`tiktoken`'s `o200k_base` encoding, in a temporary environment; the numbers are
+a reproducible proxy for text volume, not provider billing. Calls, wire bytes
+and binary payloads stay in their own columns so nothing is folded together.
+
+Methods: [`animator/mcp/tests/acceptance-tokens.mjs`](../../animator/mcp/tests/acceptance-tokens.mjs)
+reads the exact JSON-RPC lines in the MCP run's `transcript/` and writes
+`tokens.md`, `tokens.json` and the committed
+[`token-proxy.json`](token-proxy.json);
+[`tokenizer.mjs`](tokenizer.mjs) provisions the temporary environment;
+[`acceptance-rig-ui.mjs`](../../animator/editor/tests/acceptance-rig-ui.mjs)
+counts each page's same-origin request lines and the decoded text bodies the
+static server sent it, with wasm, image and font bodies in the binary column.
+
+| Archetype | Calls | Request bytes | Response bytes | Binary bytes | Request tokens | Response tokens | Total tokens |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| biped | 47 | 7 024 | 193 807 | 0 | 2 108 | 65 200 | 67 308 |
+| nonhuman | 47 | 7 012 | 187 061 | 0 | 2 099 | 61 899 | 63 998 |
+| mechanical | 47 | 7 027 | 144 510 | 0 | 2 100 | 47 231 | 49 331 |
+| **total** | **141** | **21 063** | **525 378** | **0** | **6 307** | **174 330** | **180 637** |
+
+| Host | Requests | Text bytes | Binary bytes | Request tokens | Response tokens |
+| --- | --- | --- | --- | --- | --- |
+| chromium | 27 | 1 789 537 | 10 778 702 | 582 | 1 846 713 |
+| webkit | 24 | 1 841 674 | 14 647 842 | 546 | 1 898 646 |
+
+The browser figures are dominated by the bundle the page loads, not by the
+archetype files: the page opens each project from the OS folder picker, so the
+project data never crosses HTTP. They are reported because they are what the
+browser half actually serialized, not because they attribute authoring work.
+
 ### Gaps this pair keeps
 
-- **Provider tokens.** Both halves record `null` with the reason: the MCP half
-  observes only stdio payload bytes and the browser half only requests and
-  response bytes, so no billed token count is claimed or estimated.
+- **Provider tokens.** Both halves keep billed tokens at `null` because no
+  provider is directly observable. The proxy tables above are a tokenizer
+  reading of the serialized text, labelled as such, and are not a billing
+  comparison.
 - **Rig-only art.** The art is an 8x8 solid tile per slot. It proves region
   sampling, pivot and draw order, not a textured character.
 - **One machine, one capture per cell.** The pixel comparison is same-host and

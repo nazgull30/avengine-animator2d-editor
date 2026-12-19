@@ -28,6 +28,7 @@ export async function openMcpServer({ env = {} } = {}) {
   let nextId = 1;
   let buffer = "";
   const pending = new Map();
+  const rawReplies = new Map();
   const stderr = [];
   child.stderr.setEncoding("utf8");
   child.stderr.on("data", (chunk) => stderr.push(chunk));
@@ -43,6 +44,7 @@ export async function openMcpServer({ env = {} } = {}) {
         const entry = pending.get(message.id);
         if (entry) {
           pending.delete(message.id);
+          rawReplies.set(message.id, line);
           if (message.error) entry.reject(new Error(JSON.stringify(message.error)));
           else entry.resolve(message.result);
         }
@@ -77,6 +79,27 @@ export async function openMcpServer({ env = {} } = {}) {
     return send({ jsonrpc: "2.0", id: nextId++, method: "tools/call", params: { name, arguments: args } });
   }
 
+  /**
+   * Call one tool and return the exact wire lines the server shipped.
+   *
+   * `request` is the newline-terminated JSON-RPC line written to stdin and
+   * `response` is the matched stdout line, byte for byte, so a tokenizer can
+   * count what the transport serialized rather than a rebuilt object.
+   */
+  async function callWire(name, args = {}) {
+    const message = {
+      jsonrpc: "2.0",
+      id: nextId++,
+      method: "tools/call",
+      params: { name, arguments: args },
+    };
+    const request = `${JSON.stringify(message)}\n`;
+    const reply = await send(message);
+    const line = rawReplies.get(message.id) ?? "";
+    rawReplies.delete(message.id);
+    return { request, response: `${line}\n`, reply };
+  }
+
   /** Call one tool and return the parsed JSON envelope of its text content. */
   async function call(name, args = {}) {
     const reply = await send({
@@ -96,7 +119,7 @@ export async function openMcpServer({ env = {} } = {}) {
     await new Promise((resolveClose) => child.on("exit", resolveClose));
   }
 
-  return { call, callRaw, close };
+  return { call, callRaw, callWire, close };
 }
 
 /** Repository root, resolved from this file. */
