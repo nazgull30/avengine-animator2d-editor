@@ -878,7 +878,12 @@ layout.
   Inferred candidates come from a caller-supplied suffix vocabulary and/or
   explicit references, are filtered to existing objects, and are reported in
   deterministic `ObjectRef` order, with ties marked ambiguous instead of
-  chosen. No new MCP tool, UI surface or document field is added.
+  chosen. `animator_inspect { mode: "contact_windows", clip }` is the separate
+  temporal read for one clip: authored `foot_lock` intervals stay explicit and
+  stationary authored contact or support points become bounded inferred
+  windows in seconds, while entries without evidence are reported as
+  unsupported instead of a guessed interval. No new MCP tool, UI surface or
+  document field is added.
 - Limitations: pairs carry no mirror axis, sign, weight or per-role override;
   there is no transitive or group symmetry, no inference from annotations and
   no constraint that mirrored objects share a parent or kind. Mirroring a
