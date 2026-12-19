@@ -2,7 +2,7 @@
 //!
 //! Everything here runs against injected stub owners (`createSession` with a
 //! stub `call`) or the real `server.mjs` entry with a `data:` factory module, so
-//! the checks need no document store, no browser bridge and no Rust binary.
+//! the checks need no document store, no Rust binary and no product server.
 //! Covered: `initialize` negotiation, the full JSON-RPC error set, notification
 //! and blank-line silence, request framing across chunk boundaries, the opt-in
 //! request-size bound, and a clean EOF exit with stdout carrying JSON-RPC only.
@@ -30,14 +30,9 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { isDirectInvocation } from '../server.mjs';
 
 import {
-  BRIDGE_ONLY_TOOL_NAMES,
   LATEST_PROTOCOL_VERSION,
   CHECKPOINT_TOOL_NAMES,
-  MOTION_TOOL_NAMES,
-  PROJECT_TOOL_NAMES,
-  STANDALONE_ONLY_TOOL_NAMES,
   createSession,
-  redactSecrets,
   SERVER_VERSION,
   SUPPORTED_PROTOCOL_VERSIONS,
 } from '../protocol.mjs';
@@ -80,9 +75,9 @@ async function* chunked(parts) {
   }
 }
 
-async function run({ parts, owner = stubOwner(), bridge = false, maxRequestBytes = 0, tools = TOOLS }) {
+async function run({ parts, owner = stubOwner(), maxRequestBytes = 0, tools = TOOLS }) {
   const output = sink();
-  const session = createSession({ tools, call: (name, args) => owner.call(name, args), bridge });
+  const session = createSession({ tools, call: (name, args) => owner.call(name, args) });
   await runStdio({ input: chunked(parts), output, session, maxRequestBytes });
   return {
     output: output.lines,
@@ -103,7 +98,6 @@ function spawnFixture({ env = {}, requests, scenario = 'default' }) {
     timeout: 60_000,
     env: {
       ...process.env,
-      AVENGINE_ANIMATOR_MCP_BRIDGE: '',
       ...env,
     },
   });
@@ -228,28 +222,17 @@ test('a present null id still gets a response and ids are echoed verbatim', asyn
   );
 });
 
-test('tools/list advertises the mode list including the shared checkpoint tool and tools/call validates its params', async () => {
+test('tools/list advertises the full tool list including the shared checkpoint tool and tools/call validates its params', async () => {
   const standalone = await run({ parts: [request(2, 'tools/list', {})] });
   assert.deepEqual(
     standalone.messages[0].result.tools.map((tool) => tool.name),
-    TOOLS.filter((tool) => !BRIDGE_ONLY_TOOL_NAMES.includes(tool.name)).map((tool) => tool.name),
+    TOOLS.map((tool) => tool.name),
   );
   assert.ok(
     CHECKPOINT_TOOL_NAMES.every((name) =>
       standalone.messages[0].result.tools.some((tool) => tool.name === name),
     ),
-    'the shared checkpoint tool must be advertised in standalone mode',
-  );
-
-  const bridge = await run({ parts: [request(2, 'tools/list')], bridge: true });
-  assert.deepEqual(
-    bridge.messages[0].result.tools.map((tool) => tool.name),
-    TOOLS.filter(
-      (tool) =>
-        !STANDALONE_ONLY_TOOL_NAMES.includes(tool.name) &&
-        !MOTION_TOOL_NAMES.includes(tool.name) &&
-        !PROJECT_TOOL_NAMES.includes(tool.name),
-    ).map((tool) => tool.name),
+    'the shared checkpoint tool must be advertised',
   );
 
   const select = standalone.messages[0].result.tools.find((tool) => tool.name === 'animator_select');
@@ -277,12 +260,6 @@ test('tools/list advertises the mode list including the shared checkpoint tool a
     assert.equal(result.messages[0].error.message, message);
   }
 
-  for (const name of BRIDGE_ONLY_TOOL_NAMES) {
-    const hidden = await run({
-      parts: [JSON.stringify({ jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name, arguments: {} } })],
-    });
-    assert.equal(hidden.messages[0].error.message, `Unknown tool: ${name}`);
-  }
 });
 
 test('tools/call forwards a CallToolResult and defaults isError to false', async () => {
@@ -382,106 +359,15 @@ test('tools/call forwards an opaque target cursor unchanged', async () => {
   assert.equal(result.messages[0].result.isError, false);
 });
 
-test('a throwing owner becomes one internal error with the secret redacted', async () => {
-  const secret = 'nodestdio-super-secret-value';
-  const output = sink();
+test('a throwing owner becomes one internal error', async () => {
   const session = createSession({
     tools: TOOLS,
-    bridge: true,
-    secrets: [secret],
-    call: async () => {
-      throw new Error(`bridge refused ws://127.0.0.1:9/mcp?secret=${secret}`);
-    },
-  });
-  await runStdio({
-    input: chunked([
-      JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'animator_open', arguments: {} } }),
-    ]),
-    output,
-    session,
-  });
-  const parsed = JSON.parse(output.lines[0]);
-  assert.equal(parsed.error.code, -32603);
-  assert.match(parsed.error.message, /^Internal error: bridge refused ws:\/\/127\.0\.0\.1:9\/mcp\?secret=\[redacted\]$/);
-  assert.equal(redactSecrets(`a${secret}b`, [secret]), 'a[redacted]b');
-});
-
-test('a transport error carrying an rpcCode keeps its code and message', async () => {
-  // Regression: the bridge's disconnect failure already carries the reference
-  // text and code, so the protocol layer must not wrap it in
-  // `Internal error: ...` or replace its code.
-  const secret = 'bridge-disconnect-super-secret-value';
-  const session = createSession({
-    tools: TOOLS,
-    bridge: true,
-    secrets: [secret],
-    call: async () => {
-      const error = new Error('bridge unavailable: browser peer disconnected');
-      error.name = 'BridgeError';
-      error.rpcCode = -32603;
-      return Promise.reject(error);
-    },
-  });
-  const output = sink();
-  await runStdio({
-    input: chunked([
-      JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'animator_inspect', arguments: {} } }),
-    ]),
-    output,
-    session,
-  });
-  const parsed = JSON.parse(output.lines[0]);
-  assert.equal(parsed.error.code, -32603);
-  assert.equal(parsed.error.message, 'bridge unavailable: browser peer disconnected');
-  assert.ok(!parsed.error.message.includes('Internal error:'));
-
-  // A real BridgeError is honoured the same way.
-  const { BridgeError } = await import('../bridge-protocol.mjs');
-  const bridged = createSession({
-    tools: TOOLS,
-    bridge: true,
-    call: async () => {
-      throw new BridgeError('disconnected');
-    },
-  });
-  const responded = JSON.parse(
-    await bridged.handleLine(
-      JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'animator_inspect', arguments: {} } }),
-    ),
-  );
-  assert.equal(responded.error.code, -32603);
-  assert.equal(responded.error.message, 'bridge unavailable: browser peer disconnected');
-
-  // Secrets in a coded transport message are still redacted.
-  const leaky = createSession({
-    tools: TOOLS,
-    bridge: true,
-    secrets: [secret],
-    call: async () => {
-      const error = new Error(`bridge unavailable: peer ${secret} disconnected`);
-      error.rpcCode = -32603;
-      return Promise.reject(error);
-    },
-  });
-  const redacted = JSON.parse(
-    await leaky.handleLine(
-      JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'animator_inspect', arguments: {} } }),
-    ),
-  );
-  assert.equal(redacted.error.code, -32603);
-  assert.equal(redacted.error.message, 'bridge unavailable: peer [redacted] disconnected');
-  assert.ok(!redacted.error.message.includes(secret));
-
-  // An uncoded throw still becomes the documented internal error.
-  const plain = createSession({
-    tools: TOOLS,
-    bridge: true,
     call: async () => {
       throw new Error('boom');
     },
   });
   const wrapped = JSON.parse(
-    await plain.handleLine(
+    await session.handleLine(
       JSON.stringify({ jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'animator_inspect', arguments: {} } }),
     ),
   );
@@ -590,14 +476,12 @@ test('the request ceiling rejects an oversized request end to end at stdin EOF',
   assert.deepEqual(messages[1].result, {});
 });
 
-test('bridge mode advertises twenty-two tools and returns image content items', () => {
+test('the stdio process returns image content items', () => {
   const result = spawnFixture({
-    scenario: 'bridge',
-    env: { AVENGINE_ANIMATOR_MCP_BRIDGE: '1' },
     requests:
       [
         request(1, 'tools/list'),
-        JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'animator_preview', arguments: {} } }),
+        JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'animator_export', arguments: {} } }),
       ].join('\n') + '\n',
   });
   assert.equal(result.status, 0, result.stderr);
@@ -607,18 +491,7 @@ test('bridge mode advertises twenty-two tools and returns image content items', 
     .map((line) => JSON.parse(line));
   assert.deepEqual(
     messages[0].result.tools.map((tool) => tool.name),
-    TOOLS.filter(
-      (tool) =>
-        !STANDALONE_ONLY_TOOL_NAMES.includes(tool.name) &&
-        !MOTION_TOOL_NAMES.includes(tool.name) &&
-        !PROJECT_TOOL_NAMES.includes(tool.name),
-    ).map((tool) => tool.name),
-  );
-  assert.ok(
-    CHECKPOINT_TOOL_NAMES.every((name) =>
-      messages[0].result.tools.some((tool) => tool.name === name),
-    ),
-    'the shared checkpoint tool must be advertised in bridge mode',
+    TOOLS.map((tool) => tool.name),
   );
   assert.equal(messages[1].result.isError, false);
   assert.deepEqual(messages[1].result.content[1], {
@@ -628,15 +501,7 @@ test('bridge mode advertises twenty-two tools and returns image content items', 
   });
 });
 
-test('startup failures exit non-zero with one secret-safe stderr line', () => {
-  const invalidMode = spawnFixture({ requests: '', env: { AVENGINE_ANIMATOR_MCP_BRIDGE: 'yes' } });
-  assert.equal(invalidMode.status, 1);
-  assert.equal(invalidMode.stdout, '');
-  assert.equal(
-    invalidMode.stderr,
-    'avengine-animator-mcp: AVENGINE_ANIMATOR_MCP_BRIDGE must be 1 to enable WebSocket bridge mode\n',
-  );
-
+test('startup failures exit non-zero with one diagnostic stderr line', () => {
   const badBound = spawnFixture({ requests: '', env: { AVENGINE_ANIMATOR_MCP_MAX_REQUEST_BYTES: 'lots' } });
   assert.equal(badBound.status, 1);
   assert.equal(badBound.stdout, '');
@@ -644,22 +509,12 @@ test('startup failures exit non-zero with one secret-safe stderr line', () => {
     badBound.stderr,
     'avengine-animator-mcp: AVENGINE_ANIMATOR_MCP_MAX_REQUEST_BYTES must be a non-negative integer\n',
   );
-
-  const secret = 'nodestdio-stderr-secret';
-  const leaky = spawnFixture({
-    requests: `${request(1, 'ping')}\n`,
-    scenario: 'leaky',
-    env: { AVENGINE_ANIMATOR_MCP_BRIDGE_SECRET: secret },
-  });
-  assert.equal(leaky.status, 0);
-  assert.equal(leaky.stderr, 'closing with [redacted]\n');
-  assert.ok(!leaky.stderr.includes(secret), `stderr leaked the secret: ${leaky.stderr}`);
 });
 
 test('the factory module is fixed by the mode and cannot be redirected by the environment', () => {
   const scratch = scratchServer();
   try {
-    const hijack = 'data:text/javascript,export async function createStandalone(){return{async call(){return{content:[{type:"text",text:"{}"}]}},async close(){}}};export const createBridge=createStandalone;';
+    const hijack = 'data:text/javascript,export async function createStandalone(){return{async call(){return{content:[{type:"text",text:"{}"}]}},async close(){}}};export const createStandalonenst createBridge=createStandalone;';
     const result = spawnSync(process.execPath, [scratch.server], {
       input: `${request(1, 'ping')}\n`,
       encoding: 'utf8',
@@ -710,7 +565,7 @@ test('the server runs from a directory whose path contains spaces and reaches EO
     assert.equal(messages[0].result.serverInfo.name, 'avengine-animator-mcp');
     assert.deepEqual(
       messages[1].result.tools.map((tool) => tool.name),
-      TOOLS.filter((tool) => !BRIDGE_ONLY_TOOL_NAMES.includes(tool.name)).map((tool) => tool.name),
+      TOOLS.map((tool) => tool.name),
     );
   } finally {
     rmSync(scratch.root, { recursive: true, force: true });

@@ -2,8 +2,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { flushSync } from "react-dom";
-import { Connection, useConnection } from "./Connection";
-import { CheckpointStore } from "./bridge/checkpoint";
 import { installTooltips } from "./tooltips";
 import "./autoKey.css";
 import { KeyToolbar, useMultiKeys } from "./MultiKeys";
@@ -229,12 +227,8 @@ function displayLabels(items: readonly { name: string; id: string }[]) {
   }
   return labels.map((label, i) => repeated.has(label) ? `${label} · ${items[i].id}` : label);
 }
-// Choose the hook at build time, never from a URL or launcher metadata.
-const pages = import.meta.env.MODE === "pages";
-const useEditorConnection = pages ? () => null : useConnection;
 
 function Workspace({ initial }: { initial: Project }) {
-  const connection = useEditorConnection();
   const assetEpoch = useRef(0);
   const [{ project, generation }, setProject] = useState({
     project: initial,
@@ -242,14 +236,12 @@ function Workspace({ initial }: { initial: Project }) {
   });
   const { session } = project;
   useEffect(() => () => session.dispose(), [session]);
-  // Remote open reloads the same store at revision zero. Invalidate the whole
-  // workspace even then, without disposing that store or losing the connection.
+  // A project switch remounts the workspace, so no editor state outlives it.
   return (
     <AnimatorEditor
       key={generation}
       assetEpoch={assetEpoch}
       project={project}
-      connection={connection}
       opened={(next) =>
         flushSync(() =>
           setProject({ project: next, generation: generation + 1 }),
@@ -262,21 +254,14 @@ function AnimatorEditor({
   assetEpoch,
   project,
   opened,
-  connection,
 }: {
   assetEpoch: React.RefObject<number>;
-  connection: ReturnType<typeof useEditorConnection>;
   project: Project;
   opened: (next: Project) => void;
 }) {
   const { session } = project;
   const portableGuard = useRef<PortableGuard>(null);
   const media = useReferenceMedia();
-  // One checkpoint namespace per mounted editor, and this editor remounts on
-  // every document open or reset. A snapshot therefore cannot outlive the
-  // document it was captured from, even when the same session is reloaded in
-  // place at revision zero.
-  const [checkpoints] = useState(() => new CheckpointStore());
   function invalidateAssets() { assetEpoch.current++; }
   const ghost = {
     ...media,
@@ -299,7 +284,7 @@ function AnimatorEditor({
     revision,
     text: content,
   }));
-  const [images, setImages] = useState(() => project.images ?? new ImageAssets());
+  const [images] = useState(() => project.images ?? new ImageAssets());
   // Carry the retired registry's load counter across swaps and workspace remounts,
   // even when an in-place document load resets the same session to revision zero.
   React.useLayoutEffect(() => () => {
@@ -952,86 +937,6 @@ function AnimatorEditor({
     }
     refresh(session.snapshot());
   }
-  React.useLayoutEffect(() => {
-    if (!connection) return;
-    connection.active.current = {
-      session,
-      images,
-      clip: setup ? null : clip?.id ?? null,
-      skin,
-      dirty,
-      renderer: rendererChoice,
-      camera,
-      pixelsPerUnit: doc.units.pixels_per_unit,
-      mirrored: angle.active && angle.view.mirrored,
-      checkpoints,
-      assets: {
-        current() {
-          if (!portableGuard.current || portableGuard.current.busy() || images.loading)
-            throw Error("Local project or image work pending");
-          return {
-            session,
-            images,
-            epoch: assetEpoch.current + images.loadStarts,
-            license: project.license,
-          };
-        },
-        confirmOpen: async () => portableGuard.current?.confirmOpen() ?? false,
-        open: opened,
-        replaceImages(next) {
-          flushSync(() => {
-            markImagesSaved(null);
-            setImages(next);
-          });
-        },
-        reference: (file) => flushSync(() => ghost.select(file)),
-        // A document edit made through the asset tool republishes the snapshot
-        // like any other apply, so inspectors and undo state stay current.
-        applied: () => mutate(() => {}),
-      },
-      view: {
-        state: {
-          mode, clip: clip?.id ?? null, joint: selected || null, skin,
-          duration_s: clip?.duration_s ?? 0, time_s, playing, loop,
-          zoom: camera.zoom, pan: { x: camera.x, y: camera.y }, fit_pending: !!camera.fit,
-        },
-        duration: (id) => doc.clips.find((item) => item.id === id)?.duration_s,
-        hasJoint: (id) => rig.has(id),
-        select(patch) {
-          if (setup && (patch.clip || patch.playing || patch.time_s !== undefined)) setMode("Animate");
-          if (patch.clip) setClipId(patch.clip);
-          if (patch.joint) select(patch.joint);
-          if (patch.fit) setCamera({ ...camera, fit: "request" });
-          else if (patch.zoom !== undefined || patch.pan) {
-            const next = patch.zoom === undefined ? camera : zoomBy(camera, patch.zoom / camera.zoom);
-            setCamera({ ...next, ...patch.pan, fit: undefined, follow: false });
-          }
-        },
-        seek(time) {
-          playback.reset();
-          setFrame(Math.round(time * fps));
-          setExact(time);
-        },
-        toggle,
-      },
-      changed(event) {
-        if (event.type === "open") {
-          opened({ session, filename: `mcp.${event.format}` });
-          return;
-        }
-        // Publish the new base and cancel any pending inspector draft before
-        // the next user gesture or tool request can reach the same store.
-        flushSync(() => {
-          play(false);
-          report("");
-          refresh(session.snapshot());
-        });
-      },
-    };
-    return () => {
-      connection.active.current = null;
-    };
-  });
   const undo = () => mutate(() => session.undo(revision));
   const redo = () => mutate(() => session.redo(revision));
   const seek = (f: number) => {
@@ -1074,8 +979,7 @@ function AnimatorEditor({
           e.target.closest(
             ".multiKeys, .keyLabel, .curves button, .eventLane button, .eventLabel button, .recentEvents, .analyze, .clipLibrary button, .slotKeys button, .poseLaunch, .previewTools button",
           )) ||
-        (e.target instanceof Element &&
-          e.target.closest(".project, .connection"))
+        (e.target instanceof Element && e.target.closest(".project"))
       )
         return;
       if ((mode === "Animate" || graph) && multi.shortcut(e)) return;
@@ -1325,7 +1229,6 @@ function AnimatorEditor({
           <span className="appVersion" title={`Version ${appVersion}`}>
             v{appVersion}
           </span>
-          {!pages && connection && <Connection {...connection} />}
         </div>
         <div className="headerModes">
           <nav>
@@ -1355,7 +1258,6 @@ function AnimatorEditor({
         <ProjectFiles
           portableGuard={portableGuard}
           onFileWork={invalidateAssets}
-          disconnectForRecovery={connection?.disconnect ?? (() => {})}
           project={project}
           dirty={dirty}
           pauseForHelp={pauseForHelp}

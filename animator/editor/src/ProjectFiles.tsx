@@ -79,7 +79,6 @@ export function ProjectFiles({
   project,
   portableGuard,
   onFileWork,
-  disconnectForRecovery,
   dirty,
   pauseForHelp,
   video,
@@ -91,7 +90,6 @@ export function ProjectFiles({
   project: Project;
   portableGuard?: React.Ref<PortableGuard>;
   onFileWork?: () => void;
-  disconnectForRecovery: () => void;
   dirty: boolean;
   pauseForHelp: () => void;
   video: React.ReactNode;
@@ -350,7 +348,6 @@ export function ProjectFiles({
       }
       // Example confirmation already ran before reading; other sources check here.
       if (!example && !confirmDiscard(filename)) return;
-      if (draft) disconnectForRecovery();
       if (controller) abortIfRequested(controller.signal);
       opened({
         session: candidate,

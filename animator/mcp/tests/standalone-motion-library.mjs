@@ -327,15 +327,12 @@ describe("standalone motion library", () => {
     }
   });
 
-  test("advertises one standalone-only tool and keeps the bridge surface apart", async () => {
+  test("advertises one file-backed tool in the standalone surface", async () => {
     const names = advertised.map((tool) => tool.name);
     assert.ok(names.includes("animator_motion_library"));
-    const standalone = createSession({ tools: advertised, call: async () => ({ content: [] }), bridge: false });
-    const bridge = createSession({ tools: advertised, call: async () => ({ content: [] }), bridge: true });
-    assert.ok(standalone.toolNames().includes("animator_motion_library"));
-    assert.equal(bridge.toolNames().includes("animator_motion_library"), false);
-    assert.ok(bridge.toolNames().includes("animator_library"));
-    assert.equal(standalone.toolNames().includes("animator_library"), false);
+    const session = createSession({ tools: advertised, call: async () => ({ content: [] }) });
+    assert.deepEqual(session.toolNames(), names);
+    assert.equal(names.includes("animator_library"), false);
   });
 
   test("saves only an open clip at the caller's revision", async () => {

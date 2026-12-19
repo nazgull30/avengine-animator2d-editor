@@ -2,7 +2,7 @@
   "name": "avengine-animator2d-editor",
   "version": "1.0.1",
   "private": true,
-  "description": "Node entry points for the Animator 2D studio: one launcher command, the CLI bridge and their Node test suites.",
+  "description": "Node entry points for the Animator 2D studio: one launcher command and its Node test suite, plus the standalone MCP stdio server.",
   "engines": {
     "node": ">=22.12"
   },
@@ -11,13 +11,11 @@
     "pack:web": "node scripts/pack-web.mjs",
     "sums:release": "node scripts/release-sums.mjs",
     "animator": "node animator/launcher/start.mjs",
-    "animator:call": "node animator/launcher/call.mjs",
     "mcp": "node animator/mcp/server.mjs",
     "native-preview:diagnostics": "node animator/mcp/native-preview-discovery.mjs",
     "animator:test": "node --test animator/launcher/start.test.mjs",
     "test:animator-launcher": "node --test animator/launcher/server.test.mjs",
-    "test:animator-export": "node --test animator/launcher/export.test.mjs",
-    "test:launcher": "node --test animator/launcher/start.test.mjs animator/launcher/server.test.mjs animator/launcher/export.test.mjs",
+    "test:launcher": "node --test animator/launcher/start.test.mjs animator/launcher/server.test.mjs",
     "test:animator-bench": "node --test animator/bench/tests/project.test.mjs animator/bench/tests/mesh-consistency.test.mjs animator/bench/tests/skinning-workload.test.mjs animator/bench/tests/stage-report.test.mjs",
     "bench:animator-project": "node animator/bench/run.mjs",
     "bench:animator-browser": "node animator/bench/browser-metrics.mjs",

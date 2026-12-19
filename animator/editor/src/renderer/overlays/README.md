@@ -146,7 +146,7 @@ A clean stage screenshot has no canvas to read, so
 [`../../capture/overlay.ts`](../../capture/overlay.ts) consumes the same
 descriptions: it derives a device-pixel `ViewTransform` from the capture target,
 builds the bones and motion guide from the capture's own seek and paints them
-with the shared Canvas2D painter over the Rust readback. `animator_screenshot`
+with the shared Canvas2D painter over the Rust readback. The editor's stage capture
 therefore keeps its requested overlays on the captured frame without mounting a
 stage or reading a presented canvas.
 

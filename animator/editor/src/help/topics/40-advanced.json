@@ -389,46 +389,43 @@
     ]
   },
   {
-    "id": "mcp-bridge",
-    "title": "Connect a local MCP server",
-    "summary": "Opting in to the loopback automation bridge, what it can do to your project, and the safety limits around the secret.",
+    "id": "mcp-standalone",
+    "title": "Work with an AI assistant",
+    "summary": "The editor has no connection panel: an assistant works on a saved project folder through the standalone MCP server.",
     "sections": [
       {
-        "title": "What the connection is",
+        "title": "What the server is",
         "paragraphs": [
-          "An external local server can drive the editor through a loopback bridge. You start that server yourself in bridge mode with the exact editor origin, a loopback port and a fresh random secret, then tell the editor the same port and secret.",
-          "This is strictly opt in. The editor is fully usable while disconnected, and nothing is shared until you connect."
+          "Automation uses the standalone MCP stdio server (`node animator/mcp/server.mjs`, or `npm run mcp`). It owns its own document, needs no browser and no running launcher, and runs on Node with the prebuilt WebAssembly package.",
+          "The editor and the server never share a live session. Save the project folder, let the assistant work on it, then open it again to see the result."
         ]
       },
       {
-        "title": "Connect and disconnect",
+        "title": "Give the server a project folder",
         "steps": [
-          "Press **MCP** in the toolbar to open the local panel.",
-          "Enter the same port and secret the server was started with.",
-          "Press **Connect**. The status line reports Connecting, then Connected.",
-          "Press **MCP** to open the local panel and press **Disconnect** there to stop sharing without closing the project."
+          "Set **AVENGINE_ANIMATOR_MCP_PROJECT_ROOT** to the absolute project folder before starting the server.",
+          "Open the project with **animator_project** `{ operation: \"open\", path: \"animator.ron\" }`.",
+          "Bind or refresh textures with **animator_assets**; paths stay inside that folder.",
+          "Save with **animator_project** `{ operation: \"save\", base_revision }`."
         ],
         "paragraphs": [
-          "The editor connects only to the loopback address, clears the masked secret field on submission or dismissal and never saves the secret. A small dot on the button indicates a connected peer.",
-          "A wrong port, a wrong secret or a mismatched origin fails the handshake and reports that the port, origin and secret should be checked. Nothing falls back to a private store."
+          "Without a configured root the project and asset tools answer `project_unavailable`. The motion library uses the same root, and **AVENGINE_ANIMATOR_NATIVE_PREVIEW** with **AVENGINE_ANIMATOR_NATIVE_PREVIEW_ROOT** enables preview PNGs.",
+          "Only one process should own a folder at a time. A file changed elsewhere is refused instead of overwritten."
         ]
       },
       {
         "title": "What the server can do",
         "paragraphs": [
-          "A connected server acts on the editor's current session, revision and undo history. It can open a project, inspect and export the document, sample motion, analyse motion, apply commands, undo and redo, generate a breathing or walk cycle loop, and request a preview image.",
-          "Remote edits pause playback and discard uncommitted inspector drafts, so a field you are still typing can be lost. Incoming opens ask before discarding unsaved changes, and cancelling preserves the project and its history. A replacement starts at revision zero with fresh selection and image bindings.",
-          "Keys the server writes are ordinary keys. Refine a mask outline, a shear value, path placement or deformation, or a tint end in the same **Animate** panels, and each committed field or stage gesture is one undo step. Undo restores the exact value the server left and advances the revision, so the next command must use the revision reported afterwards.",
-          "The preview tool renders offscreen and includes locally bound images. It accepts up to twelve times and can include the skeleton overlay, and it never seeks the playhead, changes the selection or adds history.",
-          "Opening a local project while connected shares that project with the server. Disconnect before opening private work."
+          "It can inspect and export the document, sample and analyse motion, apply atomic command batches, undo and redo, generate clips, plan storyboards and comparisons, save snapshots and render native previews.",
+          "Keys it writes are ordinary revisions in the document you reopen. Each committed batch is one undo step.",
+          "No tool encodes video or writes image files to a path, and there is no live view, stage screenshot or overlay over MCP. Those stay editor features."
         ]
       },
       {
         "title": "Safety and limits",
         "paragraphs": [
-          "Only grant access to a trusted server. A connected server can read, export and change the active project, and it inherits the same undo history you do.",
-          "The secret must be at least sixteen bytes without control characters and is sent once during the handshake. A missing or wrong secret leaves the connection closed, and a disconnect makes further tool calls fail instead of moving edits somewhere else.",
-          "Automation changes are ordinary revisions, so a remote edit is visible in **Undo** and is reversible like any edit you make yourself."
+          "Only point the server at folders you are willing to share with the assistant. Everything it reads goes to that assistant's provider.",
+          "Keep project roots narrow, do not run two writers on one folder, and stop the server when the task ends."
         ]
       }
     ]

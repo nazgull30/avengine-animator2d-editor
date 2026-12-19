@@ -735,8 +735,8 @@ describe("composed storyboard tool over a real document", () => {
 });
 
 describe("storyboard argument validation", () => {
-  const invalid = (args, pattern, mode = "standalone") => {
-    const parsed = parseStoryboardArgs(args, { mode });
+  const invalid = (args, pattern) => {
+    const parsed = parseStoryboardArgs(args);
     assert.equal(parsed.ok, false, JSON.stringify(args));
     assert.match(parsed.message, pattern);
   };
@@ -779,72 +779,5 @@ describe("storyboard argument validation", () => {
     invalid({ clip: "wave" }, /project must be a nonempty string/);
     invalid({ project: "p", clip: "wave", handle: "sb-1-deadbeef" }, /handle replay accepts only handle/);
     invalid({ project: "p", clip: "wave", handle: "short" }, /handle must be a frame map handle/);
-    invalid({ project: "p", clip: "wave" }, /project locates sidecar assets and is standalone-only/, "bridge");
-  });
-
-  test("a bridge request never carries a sidecar project", () => {
-    const parsed = parseStoryboardArgs(
-      {
-        clip: "wave",
-        skin: "default",
-        sample_count: 2,
-        start_s: 0,
-        end_s: 1,
-        layout: { columns: 2, cell_width: 128, cell_height: 128 },
-        image_budget: { max_pixels: 100_000, max_bytes: 90_000 },
-      },
-      { mode: "bridge" },
-    );
-    assert.equal(parsed.ok, true, parsed.message);
-    assert.equal(Object.hasOwn(parsed.request, "project"), false);
-    assert.deepEqual(parsed.request.image_budget, { max_pixels: 100_000, max_bytes: 90_000 });
-  });
-
-  test("bridge mode forwards to animator_preview and keeps the schema", async () => {
-    const calls = [];
-    const tool = composeStoryboard(
-      {
-        async call(name, args) {
-          calls.push({ name, args });
-          if (name === "animator_inspect") {
-            return {
-              content: [{ type: "text", text: JSON.stringify({ ok: true, revision: 2, summary: { default_skin: "default" } }) }],
-            };
-          }
-          if (name === "animator_analyze") {
-            return {
-              content: [
-                {
-                  type: "text",
-                  text: JSON.stringify({
-                    ok: true,
-                    revision: 2,
-                    summary: { duration_s: 2, looping: false, issue_count: 0 },
-                  }),
-                },
-              ],
-            };
-          }
-          return {
-            content: [
-              { type: "text", text: JSON.stringify({ ok: true, revision: 2, times_s: args.times_s }) },
-              {
-                type: "image",
-                data: png(
-                  args.columns * args.cell_width,
-                  Math.ceil(args.times_s.length / args.columns) * args.cell_height,
-                ).toString("base64"),
-                mimeType: "image/png",
-              },
-            ],
-          };
-        },
-      },
-      { mode: "bridge" },
-    );
-    const envelope = envelopeOf(await tool.call(STORYBOARD_TOOL, { clip: "wave", sample_count: 3 }));
-    assert.equal(envelope.revision, 2);
-    assert.deepEqual(envelope.frames.map((frame) => frame.time_s), [0, 1, 2]);
-    assert.equal(calls.at(-1).name, "animator_preview");
   });
 });

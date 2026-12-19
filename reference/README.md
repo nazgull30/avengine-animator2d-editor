@@ -401,11 +401,9 @@ fixtures, needs no renderer, and writes one deterministic text page under
 - `walk_cycle` feedback covers enabled `ik` and `two_bone_ik` constraints only.
   It does not flag `foot_lock` or `transform` entries, a target that a later
   constraint or parameter driver moves, or a `blend` below `1` where the solver
-  only dominates the authored channel. Both `animator_generate` surfaces apply
-  the same rule from the loaded document, in Node for standalone and in the
-  page for the browser bridge, and
-  `animator/editor/tests/generate-feedback-bridge.mjs` compares their complete
-  envelopes over the real loopback bridge in Chromium.
+  only dominates the authored channel. `animator_generate` applies
+  the same rule from the loaded document, and the standalone stdio server and
+  the parity oracle compare their complete envelopes.
 - `joint_limits` in `animator_analyze` compare the absolute local rotation with
   the given window, not the deviation from the rest pose. A narrow window such
   as `+-0.6` rad therefore reports the marionette's resting bent leg as already

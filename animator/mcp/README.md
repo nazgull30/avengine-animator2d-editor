@@ -32,7 +32,7 @@ result with `isError: true` and a canonical JSON envelope in `content[0].text`.
 `AVENGINE_ANIMATOR_MCP_SCOPE_CLIP` is the standalone-only authorized layer clip
 described in
 [Bounded clip pages and the authorized layer scope](#bounded-clip-pages-and-the-authorized-layer-scope);
-bridge mode resolves the same scope from the editor selection instead.
+There is no editor selection in a standalone session.
 `AVENGINE_ANIMATOR_MCP_SCOPED_EDITING=1` (or `true`) is the host's explicit
 opt-in to strict scoped editing: every write that cannot be proven inside that
 clip and mask is then refused before the store is touched.
@@ -81,49 +81,32 @@ host sets these; no tool argument chooses the executable or the root.
 | `image-alpha.mjs` | Independent PNG alpha coverage for standalone conversion: header bounds, row-major decoding with `node:zlib`, explicit-region checks and the conversion cap |
 | `assets.mjs` | Standalone `animator_assets`: project-relative listing, binding, byte replacement, region checks, unbinding and alpha-extracted image-to-mesh conversion over the shared project guards |
 | `frame-selection.mjs` | Representative frame selection for `animator_storyboard`: category mapping over summary peaks, motion-report findings and contact windows, an even-context reservation and a bounded cell budget |
-| `bridge.mjs` | Loopback WebSocket client transport; `createBridge()` |
-| `bridge-protocol.mjs`, `bridge-validators.mjs` | Bridge wire types, framing, auth and argument/result validation |
-| `tools.json` | The single copy of the twenty-six `tools/list` definitions, mode-only tools last |
+| `tools.json` | The single copy of the twenty-one `tools/list` definitions |
 | `tests/` | Node test suites, including the optional external-oracle parity check |
 
-Both owner factories resolve to `{ call(name, args), close() }`, where
+The owner factory resolves to `{ call(name, args), close() }`, where
 `await call` returns an MCP `CallToolResult` (`content`, optional `isError`) and
-`close` may be async. `server.mjs` imports the factory lazily from the module the
-environment selects, so the stdio layer, the store, the bridge and any external
-oracle binary stay independent.
+`close` may be async. `server.mjs` imports the factory lazily, so the stdio
+layer, the store and any external oracle binary stay independent.
 
-Module resolution is Node builtins only. `bridge.mjs` implements the loopback
-WebSocket transport on `node:net`, so no dependency is needed; if one is ever
-declared it belongs in an `animator/mcp/package.json` pair with its lockfile,
-must be pure JavaScript with no native addon, and is shipped from
+Module resolution is Node builtins only, so no dependency is needed; if one is
+ever declared it belongs in an `animator/mcp/package.json` pair with its
+lockfile, must be pure JavaScript with no native addon, and is shipped from
 `animator/mcp/node_modules` by the [portable packer](../../scripts/portable.md).
 
 ## Tools
 
-`tools/list` advertises all twenty-six definitions. Standalone mode filters
-the five bridge-only names and advertises the twenty-one tools it can actually
-serve, including `animator_native_preview`, `animator_motion_library`,
-`animator_motion`, `animator_project` and the shared `animator_assets`; bridge
-mode filters the four standalone-only names and advertises the other
-twenty-two, including `animator_preview`, `animator_export_video`,
-`animator_view`, `animator_library` and `animator_screenshot`. The nine
-standalone tools keep their names, arguments, results and error codes; the
-additive names, `animator_checkpoint`, `animator_reach`, `animator_variants`,
-`animator_native_preview`, `animator_motion_library`, `animator_motion`,
-`animator_storyboard`, `animator_compare`, `animator_project` and the shared
-`animator_assets` are the additions, with no protocol revision change.
-`animator_native_preview`, `animator_motion_library`, `animator_motion` and
-`animator_project` are standalone-only names because a connected editor already
-serves `animator_preview` from its live stage, keeps browser-local motions
-behind its own `animator_library`, the parametric layer needs the private
-document store, and the bridge has no document store to open a file into while
-the editor owns its own project files; `animator_assets` is live in both modes
-through one compatible schema whose `oneOf` branches dispatch by session: bridge
-branches carry `revision` and the connection `state`, standalone branches carry
-`base_revision` and project-relative paths. The one additive argument is
-`animator_apply`'s optional `preview` switch, together with the `variants` and
-`sample` members that compare two proposals; each changes nothing when it is
-omitted. See [Previewing a batch](#previewing-a-batch) and
+`tools/list` advertises all twenty-one definitions, every one
+of them served by the standalone store: the nine original document tools,
+`animator_select` and `animator_patch`, `animator_checkpoint`,
+`animator_reach`, `animator_variants`, `animator_native_preview`,
+`animator_motion_library`, `animator_motion`, `animator_storyboard`,
+`animator_compare`, `animator_project` and `animator_assets`. The nine
+original tools keep their names, arguments, results and error codes; the
+additions need no protocol revision change and no mode switch. The one additive
+argument is `animator_apply`'s optional `preview` switch, together with the
+`variants` and `sample` members that compare two proposals; each changes
+nothing when it is omitted. See [Previewing a batch](#previewing-a-batch) and
 [Comparing two proposals](#comparing-two-proposals).
 
 `animator_select` and `animator_patch` are composed in `server.mjs` from the
@@ -131,7 +114,7 @@ legacy tools: one `animator_inspect { mode: "snapshot" }` read, then a local
 `selectTargets`/`patchTargets` call from `targets.mjs`, then at most one
 `animator_apply { command: { type: "replace_document" } }` at the caller's
 `base_revision`. A refused operation or a stale revision therefore writes
-nothing, and the bridge only ever sees the two legacy calls. The composed calls
+nothing, and the store only ever sees the two legacy calls. The composed calls
 are serialized with every other tool call, so no request can land between the
 read and the write. See [tests/targets.md](tests/targets.md) for the shapes.
 
@@ -139,44 +122,22 @@ read and the write. See [tests/targets.md](tests/targets.md) for the shapes.
 `animator_inspect { mode: "snapshot" }` read, one dry `animator_sample` of the
 root frame, one atomic `animator_apply` `replace_document` that adds the target
 node and IK constraint, and one `animator_sample` that evaluates the solved
-tip. The bridge therefore sees only legacy tool names, and the same code path
-serves standalone and bridge sessions.
+tip. The store therefore sees only legacy tool names.
 
-`animator_checkpoint` is advertised in both modes, but the two owners keep
-the snapshots in different places. Standalone stdio holds them in the MCP
-process, beside the document store they capture; bridge mode forwards the call
-to the connected editor, which owns one isolated namespace per loaded document
-and clears it on every document open or reset. Both owners apply the same
-bounds (8 snapshots, 64-character names, 4 MiB of document text) and the same
-revision guard: `save` records the revision it captured, and `restore` commits
-the snapshot as one `replace_document` at the caller's `base_revision`, so a
-stale request writes nothing and a successful restore stays one undo step.
-Neither has a local fallback when its owner is missing: standalone reports
-`not_loaded` and bridge mode reports that no editor is connected. A save never
-replaces a name without `replace: true` and never drops another snapshot to make
-room, so a refused save leaves the old snapshot and both history stacks intact.
-room, so a refused save leaves the old snapshot and both history stacks intact.
+`animator_checkpoint` keeps its snapshots in the MCP process,
+beside the document store they capture. The owner applies fixed bounds
+(8 snapshots, 64-character names, 4 MiB of document text) and one revision
+guard: `save` records the revision it captured, and `restore` commits the
+snapshot as one `replace_document` at the caller's `base_revision`, so a stale
+request writes nothing and a successful restore stays one undo step. A save
+never replaces a name without `replace: true` and never drops another snapshot
+to make room, so a refused save leaves the old snapshot and both history stacks
+intact.
 
-
-`animator_view` is bridge-only and carries the editor's own live-view schema
-(`animator/editor/src/bridge/view.schema.json`) verbatim: `{}` reads the view,
-any allowed field updates it. `server.mjs` passes it through to the bridge
-unchanged; a standalone session rejects it like any other bridge-only tool.
-
-`animator_library` and `animator_screenshot` are bridge-only and carry the
-editor's schema verbatim
-(`animator/editor/src/bridge/{library,screenshot}.schema.json`). The connected
-editor owns their behaviour, arguments, transfers and approvals; the MCP layer
-only forwards the call and validates the result shape. See
-[the library bridge](../editor/src/bridge/library.md) and
-[the stage screenshot](../editor/src/bridge/screenshot.md).
-
-`animator_assets` is shared. The bridge side carries the editor's own
-[asset schema](../editor/src/bridge/assets.schema.json) and keeps its
-`revision`/`state` transfer contract, including the `convert` action that
-turns one bound image attachment into a mesh in the editor session. The
-standalone side serves the same tool name from project files and needs no
-browser; see
+`animator_assets` serves project files and needs no browser: it lists
+declared textures with their file state, binds a project-relative PNG or WebP,
+replaces bound bytes while holding every declared region, unbinds a declaration
+and converts one image attachment to a mesh from the bound PNG bytes. See
 [project assets without a browser](#project-assets-without-a-browser).
 
 All other tool results are canonical JSON envelopes serialized into a single text
@@ -318,7 +279,7 @@ Stable error codes match the document store: `stale_revision`,
   bounded `unresolved` list of the findings the attempt left with a
   `report.findings[N]` detail each. Measured on the flawed motion-quality
   fixture, the accepted drift step turned 1 unaccepted error into 0 with two new
-  warnings and reported 1544 B before and 1833 B after bridged evidence in a
+  warnings and reported 1544 B before and 1833 B after report evidence in a
   1903 B reply, the same request without `motion_repair` was 87 B, and the
   rejected loop correction was undone inside the reply at revision 2. A
   `motion_repair` call is mutually exclusive with `motion_delta`, `preview`,
@@ -329,7 +290,7 @@ Stable error codes match the document store: `stale_revision`,
   store keeps the last 64 undo states, so a long editing run can age out the
   document you started from; `animator_checkpoint` is the way back.
 - `animator_checkpoint { operation, name?, base_revision?, replace? }` —
-  in-session snapshots in both modes. `operation: "save"` captures the
+  in-session snapshots. `operation: "save"` captures the
   validated document text at the current revision under `name` (1 to 64
   characters); `operation: "list"` reports `{ ok, revision, operation,
   checkpoints, limit, total_bytes }` with the snapshots sorted by name;
@@ -346,9 +307,9 @@ Stable error codes match the document store: `stale_revision`,
   to it. A missing name is `invalid_argument` with `unknown checkpoint <name>`.
   `operation: "compare"` is the read-only inspection described under
   [Comparing a checkpoint](#comparing-a-checkpoint) below.
-  Snapshots belong to the loaded document: standalone starts an empty namespace
-  after a successful `animator_open` (a failed open keeps it), and the bridged
-  editor keeps one namespace per mounted document, cleared on every open or
+  Snapshots belong to the loaded document: the store starts an empty namespace
+  after a successful `animator_open` (a failed open keeps it), and no snapshot
+  outlives that open or shares revisions or history with another document. Typical
   reset. Two surfaces never share snapshots, revisions or history. Typical
   recovery: save `initial` right after `animator_open`, edit freely, then
   `restore` `initial` at the current `base_revision`. The operations do not
@@ -356,7 +317,7 @@ Stable error codes match the document store: `stale_revision`,
   whose schemas must stay byte-identical to the previous server. The separate
   tool is therefore the compatible shape, and its measured incremental cost is
   1856 B (1855 B of definition plus its list separator) inside a dedicated
-  2 KiB budget instead of a raised legacy or bridge ceiling.
+  2 KiB budget instead of a raised legacy ceiling.
 - `animator_reach { base_revision, chain, target, skin, time_s, clip?, pose?, pole?, iterations?, tolerance? }` —
   reach a document-space IK target point with one parent-to-child `chain`
   (root-to-tip, excluding the skeleton root) at the requested sample. Adds one
@@ -371,8 +332,8 @@ Stable error codes match the document store: `stale_revision`,
   fail before any write, and a stale `base_revision` returns `revision_conflict`
   with `expected`/`actual`. One `animator_undo` removes both the target node and
   the constraint. See [Reaching an IK target](#reaching-an-ik-target).
-- Bridge recovery therefore has both paths: the checkpoint tool above, whose
-  snapshots live in the connected editor and never in the MCP process, and the
+- Recovery has both paths: the checkpoint tool above, whose snapshots live
+  in the MCP process, and the tool-free path where
   tool-free path where `animator_inspect { mode: "snapshot" }` captures the
   document text and one `animator_apply` with `replace_document` at the exact
   `base_revision` restores it as an ordinary revision. Both refuse a stale base
@@ -667,6 +628,7 @@ wrists sit among the legs. It saves the sheets and a text report under
 `runs/walk-gait-native/`.
 
 `tests/standalone-walk-cycle-gait.mjs` drives the real request on three
+node --test animator/mcp/tests/standalone-walk-phase-defaults.mjs # walk-cycle phases: alternating default, explicit overrides, drift, seam
 proportion variants of one biped, with the same relative style on each:
 `leg_swing_rad` 0.4, `arm_swing_rad` 0.3, `stride_units` one third of leg
 length, `support_fraction` 0.6, `lift_units` 0.21 of leg length and
@@ -706,7 +668,7 @@ unset, empty or not absolute every call answers `project_unavailable` with that
 variable named and the in-memory `animator_open { content }` /
 `animator_export { format }` pair stays the only way to move a document.
 Setting the variable is the whole opt-in; it is never read from a tool
-argument, and bridge mode neither composes the tool nor advertises it.
+argument; it is the only way the tool is enabled.
 
 The operations are `context`, `open` and `save`, and they never replace a
 document operation:
@@ -796,8 +758,8 @@ the authorized clip and mask, while `open` still passes through the same store
 load the scope layer already gates.
 
 The tool never opens a browser or a socket: it reads and writes the one file
-and delegates every document operation to the owner below it, so no bridge,
-launcher or port is involved. See
+and delegates every document operation to the owner below it, so no launcher
+or port is involved. See
 [`tests/standalone-project.mjs`](tests/standalone-project.mjs) for the disk
 reopen, overwrite, external-edit, failed-write and browser-free checks.
 
@@ -888,8 +850,8 @@ cells and then the columns until the sheet fits, refuses a budget that cannot
 hold the smallest accepted sheet (`image_budget_exceeded`), and refuses a
 render that encodes above `max_bytes` with the measured size. `max_pixels` is
 capped at the 12 x 512 x 512 sheet bound and `max_bytes` at the 4,718,592-byte
-base64 transport ceiling the bridge and the CLI both enforce, so a budget can
-never ask for a reply the transport would drop.
+base64 ceiling one MCP text item can carry, so a budget can never ask for a
+reply the session would drop.
 
 The envelope also carries a `handle` of the form `sb-<revision>-<token>`.
 Passing `{ "handle": ... }` replays the stored frame map without a second render;
@@ -950,42 +912,23 @@ and the measured size.
 ### Measured overhead
 
 Apple Silicon macOS, Node 24, the committed Orbit project and `wave` (2 s,
-looping) rendered by both real owners: the editor's WebGPU clean capture over
-the bridge and the native preview sidecar over wgpu/Metal. Neither run uses a
-stub renderer. A four-cell 256 px sheet, so the image bytes are real artwork
-rather than a solid fill:
+looping) rendered by the native preview sidecar over wgpu/Metal. A four-cell
+256 px sheet of real artwork measures:
 
 ```text
-bridge:  1024x296 4 cells, artwork 1024x256, 40 px captions, PNG 68,592 B, text 1,794 B, base64 91,456 B
 native:  1024x296 4 cells, artwork 1024x256, 40 px captions, PNG 74,074 B, text 1,794 B, base64 98,768 B
-bridge discovery:  inspect 396 B, analyze 973 B, 4-7 ms per warm read
 native discovery:  inspect 458 B, analyze 971 B, 1-32 ms per warm read
-snapshot:         13,695 B (bridge) / 21,893 B (native) for the same document
+snapshot:         21,893 B for the same document
 handle replay:    one inspect summary read, no render, no analyze
-bridge detail:    192x232 crop 13,241 B PNG, 660 B text, one inspect read, no render
-bridge strip:     576x232 3 cells 27,348 B PNG, 1,176 B text, no render
-bridge onion:     192x232 ghosts 0/2/3 22,038 B PNG, 2,067 B text, no render
 native detail:    192x232 crop 14,180 B PNG, 29,374 B strip, 21,483 B onion, no sidecar spawn
 labels:           caption band 40 px below 256 px artwork, scale 2, 20:1 contrast, no extra image
 ```
 
 So one sheet costs one to two bounded metadata reads between 0.8 KB and 1.4 KB
-and one render whose PNG is returned once as base64, against the 13.7 KB to
-21.9 KB snapshot the same clip metadata would otherwise cost. The sheet's text
-envelope stays under 1 KB on both owners. The byte counts are stable; the
-wall-clock figures vary with host load and a first analyze on a cold page also
-pays the WebAssembly start.
-A detail request costs less than that: one inspect summary read and no render,
-because it copies cells the sheet already paid for. Over the Chromium bridge a
-4-cell 192 px sheet is 41,924 client bytes; from its handle a crop answered in
-13,901 B, a three-cell strip in 28,524 B and a two-ghost onion skin in
-24,105 B, so 32-67% below refetching the sheet, and each reply spent 660-2,067 B
-of text against 1,369 B for the plan's `animator_inspect` and `animator_analyze`.
-`animator/editor/tests/storyboard-bridge.mjs` compares those pixels with the
-sheet's own cells and checks that an edited document and an unknown handle are
-refused; it measured a one-cell render at 14,538 B and 350.6 ms against the
-17.7 ms crop. Wall clock varies, and the native lines above replay the same
-detail from one sidecar sheet without spawning it again.
+and one render whose PNG is returned once as base64. A detail request costs
+less: one inspect summary read and no render, because it copies cells the sheet
+already paid for. The byte counts are stable; wall-clock figures vary with host
+load and a first analyze on a cold process also pays the WebAssembly start.
 
 ## Review cost budgets
 
@@ -1069,9 +1012,7 @@ preview rows, so one camera is fitted over the phase grid of every clip of the
 document and the two rows cannot drift apart in camera or scale: the same world
 landmark lands on the same pixel in either row. The receipt records
 `framing: "document"`, and each row is pixel-identical to a direct
-document-framed render at the same times. A connected-editor comparison keeps
-the bridge preview's own per-row fit, because `animator_preview` does not
-advertise framing, so the receipts record `framing: "clip"` there.
+document-framed render at the same times, with one shared camera and framing.
 
 ### Measured overhead
 
@@ -1361,13 +1302,12 @@ by `VARIANT_LIMITS` in `preview.mjs`: 16 times, 32 nodes, 16 slots and 64 listed
 fields, every time entry reports its own `truncated`, and `difference_count`
 keeps counting what a bound cut.
 
-Bridge mode forwards the same arguments to the editor, which runs the same
-three-throwaway-store comparison through its WASM session and returns the same
+The standalone tool runs the same three-throwaway-store comparison through its
+WASM session and returns the same
 envelopes, including `variant` on a refused batch and the indexed parse-error
 message. The live document, revision, UI, undo/redo stacks and staged redo entry
 stay untouched; `tests/preview-apply.mjs` covers the editor module over the
-committed WASM package and `bridge-simulated-peer.mjs` checks verbatim
-forwarding with its comparison and refusal envelopes echoed.
+committed WASM package.
 
 ## Comparing a checkpoint
 
@@ -1394,8 +1334,7 @@ track, reports `null` times and still appears with its change count. The diff
 uses the preview bounds and the summary caps node ids at 32, clips at 16,
 node ids per clip at 32, channels per clip at 8 and detail references per clip
 at 8; any cap sets `truncated`.
-Bridge mode forwards the same comparison to the editor's checkpoint namespace,
-so both owners answer the same schema.
+The same comparison is available from the snapshot store's checkpoint action.
 
 A refusal is the store's own failure envelope at the live revision and the same
 `isError` result a commit returns, so an invalid late command in a batch reports
@@ -1403,10 +1342,9 @@ the store's code and message (for example, `unknown_id` and the missing node nam
 `base_revision` reports `stale_revision` with `expected`/`actual`. Omitting
 `preview` or passing `false` keeps the commit path byte-identical to before.
 
-The browser bridge answers the same switch from the editor's own document store.
-It forwards the request unchanged and the editor applies it to a throwaway copy
-of the live snapshot, so the bridge commits nothing and the live revision,
-document, UI and both history stacks stay untouched. Standalone and bridge
+The standalone tool applies the request to a throwaway copy of the private
+snapshot, so nothing is committed and the live revision and document stay
+untouched.
 previews therefore share the validation, refusal envelopes and bounded diff
 shape; only the store that runs the proposal differs.
 
@@ -1533,8 +1471,7 @@ and must be positive. The request is closed and `chain` must name existing
 nodes in parent-to-child order without duplicates; it may not include the
 single skeleton root, because the new target node is parented to that root.
 
-The tool is composed from the legacy tools only, so standalone and bridged
-sessions share one path. It reads one `animator_inspect` snapshot, dry-samples
+The tool is composed from the legacy tools only, over one private store path. It reads one `animator_inspect` snapshot, dry-samples
 the root frame to convert the document-space target into the root's local
 frame, then commits one atomic `animator_apply` `replace_document` adding the
 new root-parented target node (the first free `ik_target`, `ik_target_2`, ...)
@@ -1566,8 +1503,8 @@ nodes, chains including the skeleton root, out-of-range iterations or tolerance
 and unknown arguments fail before any write. A stale `base_revision` returns
 `revision_conflict` with `expected`/`actual` and the current `revision`. The
 tool's closed `tools/list` definition is budgeted separately at 2 KiB (measured
-1095 B alone, 1094 B appended). Standalone, stdio and simulated-bridge coverage
-lives in `tests/standalone-reach.mjs`:
+1095 B alone, 1094 B appended). Standalone and stdio coverage lives in
+`tests/standalone-reach.mjs`:
 
 ```sh
 node --test animator/mcp/tests/standalone-reach.mjs
@@ -1682,8 +1619,8 @@ node animator/editor/tests/stack-mcp.mjs
 
 Expected exit status `0`, output
 `PASS: stdio MCP, 9 tools, v1 open, 7 modifier commands, stale revision, v2 influence, bake parity (mid-frame max deviation 1.77e-5)`.
-Set `AVENGINE_ANIMATOR_MCP_BIN` to run the same client against an external bridge
-binary instead of the bundled Node entry point.
+Set `AVENGINE_ANIMATOR_MCP_BIN` to run the same client against an externally
+built server binary instead of the bundled Node entry point.
 
 `tools/list` advertises the apply shape instead of an opaque object: `command`
 and every `commands[]` item are `$ref` to one shared `#/$defs/command`, which
@@ -1724,50 +1661,13 @@ anchor and link operation in the additive patch schema. The slot blend mode
 adds one shared `$defs.blendMode` reference to the slot create and update
 schemas. The shared `objectRef` definition reused by `animator_inspect`'s
 `symmetry` mode and the symmetric pair commands keeps that projection complete.
-The merged standalone surface including order inspection, the jerk threshold,
-limit inspection, the closed symmetric pair commands, the bounded symmetry and
-rig summary inspection modes, the contact point commands and the variant
-comparison arguments measures 31086 B, inside the 31 KiB ceiling (31744 B, 658 B
-of headroom). Measured against main at be55e36, the identical additive and
-checkpoint schema groups are unchanged at 10137 B and 1857 B, keeping their
-10 KiB and 2 KiB limits. The legacy standalone group grew from 26503 B to
-30691 B and the seventeen-name bridge group from 47343 B to 51531 B, each
-exactly +4188 B from the closed symmetric pair and symmetry inspection surface;
-main's 26/47 KiB ceilings cannot hold that surface, so the minimal increases
-are 30 KiB and 51 KiB with no other limit changed and no extra slack added.
-Compacting the shared descriptions absorbed the merge without dropping the
-switch command names, the reparent variant, the mask fields, the annotation
-operations, the jerk threshold, the limit reading, the pair or contact point
-commands, the symmetry inspection fields, the variant comparison arguments,
-the blend mode reference or the closed build_skeleton anchor and link shapes
-from discovery. The additive tools keep their 10 KiB budget (measured 10210 B,
-30 B of headroom). The shared `animator_checkpoint` tool is budgeted on its own
-2 KiB increment (measured 1857 B alone, 1856 B appended, 191 B of headroom)
-instead of being folded into either mode's ceiling, and the shared
-`animator_reach` tool is likewise budgeted on its own 2 KiB increment (measured
-1095 B alone, 1094 B appended, 953 B of headroom) and the shared
-`animator_variants` tool on a third 2 KiB increment (measured 1667 B alone,
-1666 B appended, 381 B of headroom) rather than growing the legacy, additive or
-bridge ceilings, and the standalone-only `animator_motion` tool on a fourth
-2 KiB increment (measured 1953 B alone). The closed motion-variant request, its channel and support
-shapes and the `bake_motion_variant`/`bake_procedural_motion` commands add
-1690 B to the shared apply schema, moving the legacy list to 32776 B, so the
-legacy ceiling took one 1 KiB step from 31 to 33 KiB (33792 B, 1016 B of
-headroom). The bridge projection, which repeats the
-document, switch, mask, annotation, build_skeleton, preview, analyze threshold,
-limit-reading, symmetry, contact point and variant schemas for the bridge-only
-tools, measures 54312 B for its seventeen original names inside 55 KiB (56320 B,
-2008 B of headroom); appending the same checkpoint definition makes the
-eighteen-tool bridge list 56168 B and appending reach and the variant tool
-makes the full twenty-tool list 58928 B, i.e. those 55 KiB plus the documented
-2 KiB checkpoint, 2 KiB reach and 2 KiB variant incremental listing caps rather
-than a raised blanket ceiling. The additive and checkpoint limits are unchanged
-from main and reach keeps the same 2 KiB limit; the legacy
-and bridge limits are the minimal 1 KiB steps above main's 26/47 KiB required
-by the +4188 B symmetry surface; the later contact point and preview overlay
-merges added 402 B and 696 B, so the bridge ceiling took further 1 KiB steps to
-55 KiB while every closed variant stays discoverable and
-the jerk threshold stays advertised on both surfaces. The
+The advertised standalone surface, including order and limit inspection, the
+closed symmetric pair commands, the bounded symmetry and rig summary modes, the
+contact point commands, the variant comparison arguments and the parametric
+motion tool, is budgeted in blocks: a 43 KiB legacy ceiling, a 12 KiB additive
+patch group, and 2 KiB increments for the checkpoint, reach, variant, native
+preview, motion and comparison owners, each measured on its own.
+
 additive patch schema declares the nullable animator ID reference once as
 `$defs.idOrNull` and reuses it for the parent, mask and default-attachment
 fields instead of repeating that `anyOf` eight times.
@@ -2442,7 +2342,7 @@ composed patch commits the whole list as one `replace_document` at the caller's
 them; a stale revision or an invalid later target writes nothing and leaves the
 document and history unchanged. `animator_select` node targets carry `local` and
 `rest`, so the same two additive tools read and write multi-node poses in both
-standalone and bridged sessions. The request shape and refusal rules are in
+private-session reads and writes. The request shape and refusal rules are in
 [tests/targets.md](tests/targets.md#patchtargets).
 
 ## Mirroring a pose
@@ -2484,7 +2384,7 @@ patch stale and it is refused without changing the document.
 skeleton nodes from explicit rest-space anchors and parent/child links. It needs
 no image, attachment geometry or recognition result, adds no tool name, and
 compiles to ordinary node `create` operations before the patch is submitted as
-one `replace_document` in either standalone or bridge mode.
+one `replace_document` in the private store.
 ```json
 {
   "base_revision": 2,
@@ -2585,7 +2485,7 @@ the adapter already forwards whole command JSON to the document store.
 `document.clip_notes` is commentary anchored to one clip and
 `document.clips[].transform_tracks` holds its keys; neither read changes a
 pose, key or event. Two additive behaviours sit above the document owner in
-[`scope.mjs`](scope.mjs) and work the same way in both modes.
+[`scope.mjs`](scope.mjs) and run over the private store.
 
 ### Reading a clip's notes
 
@@ -2653,13 +2553,9 @@ lock semantics. The gate resolves the authorized layer itself and refuses
 before the store is touched, so a rejection changes neither document, revision
 nor history:
 
-- bridge mode reads `animator_view` and uses the clip the editor has selected
-  (its animation layer), then reads the clip's mask from the document
-  snapshot. A caller-supplied `clip` inside the command never authorizes
-  itself.
-- standalone stdio has no editor selection, so the host launcher sets
-  `AVENGINE_ANIMATOR_MCP_SCOPE_CLIP` to the layer's source clip. Without it a
-  scoped edit is refused with `scope_unavailable`.
+- The host sets `AVENGINE_ANIMATOR_MCP_SCOPE_CLIP` to the layer's source clip.
+  Without it a scoped edit is refused with `scope_unavailable`. A
+  caller-supplied `clip` inside the command never authorizes itself.
 - Every edit and every selection must name the scope clip, and every named
   node must be admitted by the clip mask (`nodes.includes(node) !=
   mask.invert`), matching the sampler and the mixer's clip-mask semantics.
@@ -2688,15 +2584,12 @@ neither document, revision nor history:
   more than one command and a command mixed with a selected edit are refused.
 - `animator_undo`, `animator_redo`, `animator_checkpoint` (including every
   restore), `animator_patch`, `animator_reach`, `animator_generate`,
-  `animator_variants`, `animator_motion_library` and `animator_library` are
-  refused as a whole. `animator_motion_library` writes snapshot files and
+  `animator_variants` and `animator_motion_library` are refused as a whole. `animator_motion_library` writes snapshot files and
   inserts a reused clip, so the same name-based rule refuses its read-only
   `list` and `read` actions too.
-  `animator_view` is refused because it can move the editor selection that
-  authorizes the scope, so the caller cannot widen it. The gate is name-based,
-  so `animator_motion` is refused as a whole with its read-only `catalogue` and
-  `preview` operations too: use `animator_inspect` and `animator_select` for
-  reads.
+  The gate is name-based, so `animator_motion` is refused as a whole with its
+  read-only `catalogue` and `preview` operations too: use `animator_inspect`
+  and `animator_select` for reads.
 - `animator_project` keeps `context` available because it only reports the
   configured root and the open file, and refuses `save` with `unscoped_write`
   before the file is touched. A second `open` that would replace the loaded
@@ -2708,11 +2601,9 @@ neither document, revision nor history:
   writes no document, so it needs this check in the asset owner itself.
 - Reads stay available: `animator_inspect` (including `clip_notes`),
   `animator_select`, `animator_sample`, `animator_analyze`, `animator_export`,
-  `animator_preview`, `animator_native_preview`, `animator_storyboard`,
-  `animator_compare`, `animator_screenshot` and `animator_export_video`.
-- A clip that the editor's mixer stack lists in several layers is still
-  authorized by the selected clip and that clip's own document mask. The stack's
-  layer masks are editor-local and can neither widen nor replace it.
+  `animator_native_preview`, `animator_storyboard` and `animator_compare`.
+- The configured clip is authorized by its own document mask. No other mode or
+  stack setting can widen or replace that scope.
 - Strict refusals are reported before any snapshot, so they carry no
   `revision`; an accepted selected edit still commits one revision and one undo
   step, and the store's locks apply inside the authorized layer.
@@ -2729,8 +2620,8 @@ and `tests/scope.test.mjs`:
   validation and authoring locks. An agent that must stay inside one layer
   should use the selected-edit command.
 - The authorization is the editor's selected clip, not the mixer's weight or
-  mode. The mixer stack is editor-local `localStorage`, so a stack that points
-  several layers at the same clip is not visible over the bridge; the
+mode. The configured clip is the single trusted scope and the caller
+cannot widen it.
   selection is the single trusted scope and the caller cannot widen it.
 - There is no per-note edit command. The editor writes notes through
   `replace_document`, which remains a full-document write outside the scope
@@ -3038,7 +2929,7 @@ successful metric reports endpoint drift before and after the bake plus
 back with a failed batch, rejects an unknown point/node/clip/skin/pose/target,
 invalid windows, mutually exclusive or missing point/node and clip masks that
 exclude the node, and a stale revision writes nothing. Constraints applied after
-the clip and non-linear interpolation at the right bridge boundary are not
+the clip and non-linear interpolation at the correction boundary are not
 re-solved; see [the document contract](../crates/document/README.md#motion-corrections)
 for the exact limitations.
 
@@ -3114,7 +3005,7 @@ is itself undoable, so nothing is lost silently.
 
 Measured on the committed `reference/motion-quality/flawed` fixture at 65
 samples: the accepted `correct_contact_drift` step turned 1 unaccepted error
-into 0 and added 2 warnings, reported 1544 B before and 1833 B after bridged
+into 0 and added 2 warnings, reported 1544 B before and 1833 B after report
 report evidence in a 1903 B reply, and the same request without `motion_repair`
 was 87 B. A `correct_contact_drift` on `broken_loop` raised warnings from 3 to
 4 with no error gain, so it was undone inside the reply at revision 2 and the
@@ -3122,9 +3013,7 @@ document stayed byte-identical. An `animator_checkpoint` restore after a
 store-refused second step put the fixture back at revision 2 with the
 pre-repair document. `node --test animator/mcp/tests/standalone-motion-repair.mjs`
 covers those decisions, the lock and protected-node refusals, the stale
-revision, the step budget and the restore; `node tests/motion-repair-bridge.mjs`
-from `animator/editor` repeats the improvements, the rejection, the preserved
-exception, the refusals and the restore through the real Chromium bridge.
+revision, the step budget and the restore.
 
 ## Intent-based timing and motion edits
 
@@ -3258,8 +3147,8 @@ is checked like any other edit; a track, key or time-range lock names an
 existing clip and this operation never writes one. A rig without the roles a
 template needs is refused as `missing_roles` with `details.missing`, and
 `catalogue` reports that before any `apply`. The tool is standalone-only: it
-needs the private document store, so bridge mode keeps `animator_generate`
-and never advertises it, which leaves the bridge `tools/list` unchanged.
+needs the private document store, so `animator_generate` stays the procedural
+counterpart.
 
 ```json
 {
@@ -3314,7 +3203,7 @@ await server.call("animator_apply", { base_revision: next, commands: clip.comman
 [`tests/standalone-motion.mjs`](tests/standalone-motion.mjs) is the check for
 the advertised surface: it spawns the real stdio server and speaks JSON-RPC
 itself, importing neither this layer, a helper client, a browser nor the
-bridge. It covers `tools/list` discovery, the bounded catalogue, a preview
+session. It covers `tools/list` discovery, the bounded catalogue, a preview
 that leaves the revision and the document bytes unchanged, the measured key
 times above, one-revision apply with one undo, stale and missing revisions, an
 existing clip id, a bone lock, a rig that misses roles, the two-stage
@@ -3424,291 +3313,6 @@ stretch and a bounded squash constraint, measures the world root, mid and tip
 origins and the tip bone end across the switch at the documented tolerance,
 proves only the switch frame gains keys, and covers the mask, easing and stale
 revision refusals together with undo, redo and a snapshot reopen.
-## Optional browser bridge transport
-
-The default process stays standalone offline stdio with a private in-process
-store over the WebAssembly package. It opens no socket. Set
-`AVENGINE_ANIMATOR_MCP_BRIDGE=1` to opt into a loopback WebSocket bridge to one
-browser peer instead; in that mode `initialize`, `notifications/initialized`,
-`ping` and `tools/list` remain local, while every `tools/call` is proxied to the
-browser. The browser owns the sole authoritative WASM store. The MCP process never
-creates a private store in bridge mode and never falls back to one on disconnect.
-
-`tools/list` is local in both modes and advertises the same schemas, so the
-optional `animator_analyze` `target` and `thresholds` members and the reported
-`issues` / `truncated` fields need no bridge change: `tools/call` arguments and
-results are forwarded verbatim, and the browser WASM adapter accepts the same
-request shapes (`diagnose_motion_json`, `diagnose_mesh_triangles_json`).
-
-The launcher starts this child for you; see the [launcher
-contract](../launcher/server.md#bridge-child) for its command line, environment,
-startup timeout and shutdown behaviour. `--mcp-bin <path>` or
-`AVENGINE_ANIMATOR_MCP_BIN` replaces the bundled entry point with an external
-custom bridge binary.
-
-### Configuration and discovery
-
-Bridge mode is enabled only by these environment variables:
-
-- `AVENGINE_ANIMATOR_MCP_BRIDGE=1` — required opt-in. Unset, empty or `0` runs
-  standalone stdio. Any other value fails startup rather than silently falling
-  back.
-- `AVENGINE_ANIMATOR_MCP_BRIDGE_ORIGIN` — required exact browser `Origin`
-  header value. It must be a local origin such as `http://127.0.0.1:5173`,
-  `http://localhost:5173` or `https://[::1]:8443`, with no path, query,
-  fragment or user info. The upgrade `Origin` header must equal this string
-  byte-for-byte.
-- `AVENGINE_ANIMATOR_MCP_BRIDGE_SECRET` — required per-session random secret,
-  at least 16 bytes (generate e.g. 32 random bytes encoded as hex/base64url for
-  each MCP session and give the same value to the browser peer). It is never
-  logged, printed or included in error messages.
-- `AVENGINE_ANIMATOR_MCP_BRIDGE_PORT` — optional loopback port `0..=65535`;
-  `0` or omitted selects an ephemeral port.
-
-The listener binds `127.0.0.1` only. On startup it prints one non-secret
-discovery line to stderr:
-
-```text
-avengine-animator-mcp: bridge listening on ws://127.0.0.1:<port>/mcp
-```
-
-### Wire contract (protocol `avengine-animator-mcp-bridge-v1`)
-
-The transport is RFC 6455 WebSocket over TCP loopback with text (UTF-8 JSON)
-messages only, no subprotocol and no negotiated extensions. The exact upgrade
-request is:
-
-```http
-GET /mcp HTTP/1.1
-Host: 127.0.0.1:<port>
-Upgrade: websocket
-Connection: Upgrade
-Sec-WebSocket-Key: <base64 nonce>
-Sec-WebSocket-Version: 13
-Origin: <exact AVENGINE_ANIMATOR_MCP_BRIDGE_ORIGIN>
-```
-
-Wrong/missing/duplicate `Origin` or a non-exact value gets `HTTP/1.1 403
-Forbidden`; other malformed upgrade requests get `400 Bad Request`. A valid
-upgrade returns `101 Switching Protocols` with the standard
-`Sec-WebSocket-Accept`. A rejected handshake does not consume the single peer
-slot.
-
-1. **Browser → server first message (authentication).** The first WebSocket text
-   message must be exactly this JSON object, with no unknown fields:
-
-   ```json
-   {
-     "type": "bridge_auth",
-     "protocol": "avengine-animator-mcp-bridge-v1",
-     "secret": "<AVENGINE_ANIMATOR_MCP_BRIDGE_SECRET>"
-   }
-   ```
-
-   Wrong type/protocol, malformed JSON or a different secret (including any
-   wrong length) receives WebSocket close code `1008` and no acknowledgement;
-   the secret is never echoed or logged. A wrong-token attempt does not consume
-   the single peer slot. On success the server sends:
-
-   ```json
-   {
-     "type": "bridge_auth_ok",
-     "protocol": "avengine-animator-mcp-bridge-v1"
-   }
-   ```
-
-   Only after this acknowledgement is the connection the single browser peer.
-   Later connections are not accepted; reconnect is not part of v1.
-
-2. **Server → browser tool request.** Each MCP `tools/call` for a known tool
-   with an object `arguments` value sends one message with a server-generated
-   string correlation id (monotonic decimal string):
-
-   ```json
-   {
-     "type": "tool_request",
-     "id": "1",
-     "name": "animator_open",
-     "arguments": { "content": "<same MCP tools/call arguments object>" }
-   }
-   ```
-
-   `name` and `arguments` are exactly the existing MCP tool name and argument
-   object (`arguments` omitted or `null` in MCP is normalized to `{}`); the
-   browser must validate and execute them through its WASM shared store with
-   the same document-store contract and canonical envelopes as standalone mode.
-   Only one request may be pending at a time. `initialize` and `tools/list`
-   never produce bridge messages.
-
-### Browser execution of `animator_generate`
-
-The bridge forwards `animator_generate` exactly like the other standalone
-tools; the browser owns the shared WASM store and must execute this request
-itself. The forwarded `tool_request` message is:
-
-```json
-{
-  "type": "tool_request",
-  "id": "7",
-  "name": "animator_generate",
-  "arguments": {
-    "base_revision": 2,
-    "kind": "breathing",
-    "request": {
-      "clip": "breath_loop",
-      "name": "Breathing",
-      "torso": "spine",
-      "duration_s": 2.4,
-      "torso_translation_units": { "x": 0.0, "y": 0.5 },
-      "torso_rotation_rad": 0.04,
-      "easing": {
-        "control1": { "x": 0.37, "y": 0.0 },
-        "control2": { "x": 0.63, "y": 1.0 }
-      }
-    }
-  }
-}
-```
-
-The walk-cycle form uses `"kind": "walk_cycle"` and this request object:
-
-```json
-{
-  "clip": "walk_loop",
-  "name": "Walk",
-  "bindings": {
-    "left_leg": "thigh.L",
-    "right_leg": "thigh.R",
-    "left_arm": "upper_arm.L",
-    "right_arm": "upper_arm.R",
-    "torso": "spine"
-  },
-  "duration_s": 1.0,
-  "leg_swing_rad": 0.5,
-  "arm_swing_rad": 0.3,
-  "torso_bob_units": { "x": 0.0, "y": 0.15 },
-  "phases": {
-    "leg_phase_offset_cycles": 0.5,
-    "arm_phase_offset_cycles": 0.5,
-    "torso_phase_offset_cycles": 0.0
-  },
-  "easing": {
-    "control1": { "x": 0.37, "y": 0.0 },
-    "control2": { "x": 0.63, "y": 1.0 }
-  }
-}
-```
-
-The anticipation and follow-through kinds use the same envelope with
-`"kind": "anticipation"` or `"kind": "follow_through"` and these requests:
-
-```json
-{
-  "clip": "anticipation",
-  "node": "upper_arm.L",
-  "duration_s": 0.8,
-  "translation_units": { "x": -1.5, "y": 0.75 },
-  "rotation_rad": -0.3,
-  "easing": {
-    "control1": { "x": 0.37, "y": 0.0 },
-    "control2": { "x": 0.63, "y": 1.0 }
-  }
-}
-```
-
-```json
-{
-  "clip": "follow_through",
-  "node": "upper_arm.R",
-  "duration_s": 2.0,
-  "lead_stop_s": 0.5,
-  "translation_units": { "x": -1.5, "y": 0.75 },
-  "rotation_rad": -0.3,
-  "oscillations": 2,
-  "damping": 0.5,
-  "easing": {
-    "control1": { "x": 0.37, "y": 0.0 },
-    "control2": { "x": 0.63, "y": 1.0 }
-  }
-}
-```
-
-The browser implementation must, in this order: read the current shared-store
-revision and reject a mismatched `arguments.base_revision` with the canonical
-`stale_revision` error and no mutation; call the runtime
-`generate_breathing_clip`/`generate_walk_cycle_clip`
-(`generate_anticipation_clip`/`generate_follow_through_clip` for the two
-one-shot kinds) with that request against
-the current document; on success append the returned clip to a cloned document
-and apply one `replace_document` command to the shared store at the same
-`base_revision`; then reply with the compact generated envelope (never the
-document). On any runtime `ProceduralError` or parse failure, reply with the
-canonical failure envelope and leave revision and history untouched.
-The browser bridge applies the same shared rule in `client.ts`, so a walk-cycle
-reply carries the identical `feedback` array in both modes;
-`animator/editor/tests/generate-feedback-bridge.mjs` compares the whole
-envelope over the real loopback bridge in Chromium.
-
-Successful `tool_result` text for the breathing example:
-
-```json
-{
-  "ok": true,
-  "revision": 3,
-  "clip": "breath_loop",
-  "kind": "breathing",
-  "name": "Breathing",
-  "duration_s": 2.4,
-  "looping": true,
-  "node_ids": ["spine"],
-  "track_count": 1,
-  "key_count": 6
-}
-```
-
-Failure text for a colliding clip id:
-
-```json
-{
-  "ok": false,
-  "revision": 2,
-  "error": {
-    "kind": "duplicate_clip",
-    "clip": "breath_loop",
-    "code": "procedural_error",
-    "message": "clip \"breath_loop\" already exists"
-  }
-}
-```
-
-3. **Browser → server correlated result.** The browser replies with exactly:
-
-   ```json
-   {
-     "type": "tool_result",
-     "id": "1",
-     "result": {
-       "content": [ { "type": "text", "text": "{\"ok\":true,\"revision\":0}" } ],
-       "isError": false
-     }
-   }
-   ```
-
-   `id` must match the pending `tool_request` id. `result` is the standard MCP
-   `tools/call` result object: `content` is an array of `{ "type": "text",
-   "text": "..." }` items (the WASM/JS envelope text) and `isError` is a
-   boolean. Tool-level failures use `isError: true` with the canonical
-   `{ "ok": false, "revision": ..., "error": ... }` text envelope, exactly like
-   standalone mode. The server passes the result through as the MCP JSON-RPC
-   result. For `animator_preview` a successful result additionally carries one
-   standard MCP image item `{ "type": "image", "data": "<base64 PNG>",
-   "mimeType": "image/png" }` next to the compact text item; the server
-   validates that shape, the text envelope (`ok`, `revision`, `times_s` matching
-   the request) and a base64 PNG signature before accepting it. Unknown fields,
-   unsolicited/wrong ids, binary frames, malformed JSON or a malformed result
-   are protocol errors: the server sends close `1002` and marks the bridge
-   disconnected.
-
 ### Standalone native preview
 
 `tools/list` advertises `animator_native_preview` only in standalone mode. It
@@ -3731,7 +3335,7 @@ grid of every clip, so two preview calls on one document share a camera and a
 scale. `overlays`, `bones` and `node` are refused with an explicit
 `invalid_argument` because the native renderer has no editor overlay pass.
 
-Success returns the bridge preview's two-item shape: compact text
+Success returns the native preview's two-item shape: compact text
 `{ "ok": true, "revision": N, "times_s": [...], "framing": "clip" }` and one
 standard MCP PNG image. The tool never calls `animator_apply`, `animator_undo`
 or `animator_redo`, so the revision, document and history are unchanged. A
@@ -3760,10 +3364,8 @@ AVENGINE_ANIMATOR_NATIVE_PREVIEW_ROOT="$PWD/examples" \
 
 ### Standalone motion library
 
-`tools/list` advertises `animator_motion_library` only in standalone mode. It is
-the private-session counterpart of the bridged `animator_library`: a connected
-editor keeps motions in its own browser database, while a private session keeps
-them as files below one host-configured root. There is no bundled catalog, so
+`tools/list` advertises `animator_motion_library`. It keeps editable motion
+snapshots as files below one host-configured project root. There is no bundled catalog, so
 `source` is fixed to `saved` and the tool never reads an example project.
 
 The whole opt-in is one environment variable, the same root the standalone
@@ -3844,7 +3446,7 @@ writes nothing. `unmatched` lists the source joints no target accepted; the
 runtime then refuses an unmapped transform track instead of dropping it. An
 active source modifier stack needs `bake_fps`, which bakes a scratch copy at that
 rate, and an enabled target stack needs `target_stack` (`live` or `suppress`),
-exactly as in the bridged tool. Both cases report `retarget_error` with the
+exactly as in the motion library tool. Both cases report `retarget_error` with the
 runtime's own `kind` when the caller leaves them out.
 
 The end-to-end cross-rig acceptance is `tests/standalone-cross-rig.mjs`. It
@@ -3874,7 +3476,7 @@ rig goes through an explicit `node_map`, keeps every mapped rotation and takes
 the target rest plus the unscaled source delta as its documented translation
 rule. Representative native sheets are written under `runs/cross-rig-native/`
 with an index of clips, times, byte counts, SHA-256 values, the fitted camera and
-the painted box of every cell for separate visual review. No browser, bridge or
+the painted box of every cell for separate visual review. No browser, launcher or
 direct WebAssembly import is involved:
 
 ```sh
@@ -3903,7 +3505,7 @@ never starts a browser, a launcher server or Playwright.
 ### Project assets without a browser
 
 Standalone `animator_assets` binds texture bytes to project files instead of a
-browser registry. It shares the tool name and schema with the bridge, and needs
+browser registry. It needs
 both host variables the project tool already uses:
 
 ```sh
@@ -3971,420 +3573,3 @@ Alpha extraction accepts 8-bit, non-interlaced PNG color types 0, 2, 3, 4 and
 region. A WebP header is measured for the listing, but conversion refuses it
 with `unsupported_format` because the sidecar and the standalone decoder read
 PNG only.
-
-The bridge `revision`/`state` transfer actions stay bridge-only and answer
-`unsupported_operation` with the standalone `supported` list: `export`,
-`import`, `reference`, `clear_reference`, `read`, `write`, `finish` and
-`cancel`. A ZIP import or export, a ghost reference image and one chunked
-transfer all need the connected editor's browser session.
-
-### WebP, reference media and bridge retirement
-
-Standalone asset support is the durable path once the browser bridge is
-retired, so its limits are explicit rather than implied:
-
-- `bind` and `replace` accept a document-relative `.png` or `.webp` file.
-  `list` measures a WebP `VP8X` header for width and height and reports
-  `native_preview: false` with a note. `convert` and the native preview need
-  PNG bytes, so a WebP declaration keeps the existing image attachment and
-  reports `unsupported_format` instead of writing an approximate mesh.
-- A WebP texture is preserved byte for byte by `replace` and by a project save;
-  converting it to PNG is a file step the host performs outside the tool.
-- `reference` and `clear_reference` (ghost reference media held in the editor
-  registry), ZIP `import`/`export` and the chunked `read`/`write`/`finish`
-  transfer have no standalone owner: they are refused with
-  `unsupported_operation`, and they will disappear with the bridge rather than
-  move into the filesystem tool. A host that needs to import or export an asset
-  writes the image file itself and then calls `bind` or `replace`.
-- The portable package ships `project.mjs`, `assets.mjs` and `image-alpha.mjs`
-  with the other MCP modules, so a freshly extracted folder can open a project,
-  bind or replace a texture and reopen the saved file in a later process.
-
-`node --test animator/mcp/tests/standalone-assets.mjs` covers the tool,
-including one actual native preview render before and after a byte
-replacement when `AVENGINE_ANIMATOR_NATIVE_PREVIEW` names a built sidecar,
-and `node --test animator/mcp/tests/image-alpha-standalone.mjs` covers the
-independent alpha extraction on its own.
-### Bridge-only preview tool
-
-`tools/list` advertises `animator_preview` only when the server runs in bridge
-mode. The browser callback receives a validated request with defaults resolved:
-`{ clip?: string, skin?: string, times_s: number[], frames?: number[],
-cell_width: number, cell_height: number, columns: number, bones: boolean,
-overlays?: string[], node?: string }`. The tool arguments are validated by the
-browser client and server:
-
-- `times_s` or `frames` is required (`1..=12` samples, never both); `times_s`
-  holds finite nonnegative seconds while `frames` holds integers `0..=1000000`
-  converted at 24 fps, and the success text echoes the resolved `times_s`.
-- `clip` and `skin`, when present, are strings.
-- `cell_width` and `cell_height` are integers `64..=512` (default `256`).
-- `columns` is an integer `1..=6` (default `min(4, sample count)`).
-- `bones` is a boolean (default `false`).
-- `overlays`, when present, holds `1..=4` unique closed names from `bones`,
-  `motion_path`, `speed_path`, `speed`, `silhouette_balance`, `silhouette` and `balance`;
-  omitting it keeps the clean preview unchanged. `node` is an optional `1..128`
-  character joint id for a motion path, defaulting to the selection or first
-  skeleton node.
-- No other fields are accepted.
-
-Success returns two MCP content items: compact text
-`{ "ok": true, "revision": N, "times_s": [...] }` and the standard MCP image
-item with the callback's raw base64 PNG in `data`. Tool failures return one
-text item with the canonical `{ "ok": false, "revision": ..., "error": ... }`
-envelope (for example `parse_error` for invalid arguments, `invalid_argument`
-for a missing `onPreview` callback or a rejected callback result). The same
-`8388608`-byte message bound applies to the complete `tool_result` frame,
-including the base64 image; oversized outbound requests fail locally, an
-oversized inbound frame closes with `1009`, and the browser rejects an oversized
-preview result with a compact `invalid_argument` tool failure. A malformed
-preview result closes with `1002`.
-
-The editor side of this tool is described in the [editor
-guide](../editor/README.md#local-mcp-connection).
-
-### Bridge-only video export tool
-
-`tools/list` advertises `animator_export_video` only in bridge mode. It is one
-bridge-only tool with four action-discriminated argument shapes, so the bounded
-transport stays a single name with a single schema:
-
-```json
-[
-  { "action": "begin", "options": { "clip": null, "skin": "default",
-    "format": "webm", "preset": "compact",
-    "background": "#20242c", "repeats": 1, "maxBytes": 4000000 } },
-  { "action": "begin", "options": { "clips": ["walk", "run"],
-    "skin": "default", "format": "webm", "preset": "compact",
-    "background": "#20242c", "repeats": 1 } },
-  { "action": "status", "id": "<32 lowercase hex>" },
-  { "action": "chunk", "id": "<32 lowercase hex>", "offset": 0 },
-  { "action": "end", "id": "<32 lowercase hex>" }
-]
-```
-
-`options` is the editor `VideoOptions`: `clip` and `skin` are a string or
-`null` (`null` clip exports every clip as one reel in document order, `null`
-skin uses the document default), `format` is `mp4`, `webm`, `gif` or `webp`,
-`preset` is
-`compact` (360 px, 24 fps), `standard` (512 px, 30 fps) or `high` (720 px,
-60 fps), `background` is `#RRGGBB` or `transparent` (rejected for `mp4`),
-`repeats` is an integer `1..=10` per clip, and the optional `maxBytes` is an
-integer `1..=67108864`. All options except `maxBytes` are required and no other
-field is accepted. The bridge never receives a path, never writes a file and
-never uploads anything; the browser owns the job and the resulting `Blob`.
-A `begin` may carry `clips` instead of `clip`: one to eight unique clip ids that
-reuse every other option. That is one `tools/call` answering with one separate
-result per clip in a single text item:
-```json
-{ "state": "batch", "started": 1,
-  "clips": [ { "clip": "walk", "id": "<hex>", "state": "running", "progress": 0.1 } ],
-  "failures": [ { "clip": "run", "error": { "code": "encode_failed", "message": "..." } } ] }
-```
-`failures` is omitted when every clip started. The bridge reuses the ordinary
-single-clip `begin` request internally, once per clip and in order, so the
-editor contract, the closed option schema and every per-transfer check stay as
-they were; a clip the browser refuses is reported in `failures` while the
-remaining clips still start. A clip or skin id the document does not have is
-refused by `begin` itself (`unknown_clip`, `unknown_skin`), so that clip is one
-`failures` entry instead of a job that dies later. Each started clip keeps its
-own `id` for the usual `status`, `chunk` and `end` steps, so one clip's bytes
-never travel in another clip's transfer. The browser holds at most `8`
-unfinished jobs per connection and encodes them one at a time in order: a
-queued clip answers `status` with `running` and progress 0 until its turn. A
-batch counts against the same bound of `8` unfinished transfers per connection:
-it is refused locally with `invalid_argument` when it would not fit, and invalid
-batch arguments (an empty list, a duplicate id, `clip` together with `clips`,
-an unknown option) are refused the same way without reaching the browser.
-The agent CLI writes the same batch as one derived file per clip (`--out
-reel.webm` gives `reel.<clip>.webm`), so `clips` is how one MCP caller asks for
-separate results and the path names stay a CLI concern (see
-[Private IPC and the CLI](../launcher/server.md#private-ipc-and-the-cli)).
-
-The tool never mutates the document and never captures the UI. Successful
-results are one text item holding exactly one of these compact objects:
-
-```json
-{ "id": "<hex>", "state": "running", "progress": 0.42 }
-{ "id": "<hex>", "state": "ready", "size": 400000, "sha256": "<64 lowercase hex>", "mime": "video/webm" }
-{ "id": "<hex>", "state": "chunk", "offset": 0, "data": "<standard base64>" }
-{ "id": "<hex>", "state": "ended" }
-```
-
-`begin` answers `running`; `status` answers `running` until the browser reports
-`ready` with `mime` exactly `video/mp4`, `video/webm`, `image/gif` or
-`image/webp`, then
-repeats `ready`; `chunk` answers `chunk`; `end` answers `ended` and frees the
-browser buffer. `progress` is a finite number in `0..=1`, `id` is exactly 32
-lowercase hex characters, `sha256` is exactly 64 lowercase hex characters and
-`size` is an integer `1..=67108864`.
-
-`chunk` is the bounded transfer path: `offset` is an integer byte offset in
-`0..size` and `data` must be the standard padded base64 text of exactly
-`min(393216, size - offset)` raw bytes (`393216` raw bytes, at most `524288`
-base64 characters). The server validates the offset echo, the base64 alphabet
-and that exact decoded length against the size it recorded from the `ready`
-result, so a truncated or spliced transfer is a protocol error rather than a
-silently corrupt file. The bridge tracks at most `8` transfers per connection
-and forgets them on `end`, disconnect or shutdown; `chunk` and `end` for an
-untracked id are rejected. `offset` values outside the recorded size are
-rejected before the browser sees them.
-
-Tool failures use `isError: true` with one text item holding the compact video
-envelope `{ "ok": false, "error": { "code": ..., "message": ... } }`. Any other
-`error` fields are allowed, `code` is a non-empty lowercase snake-case token
-(for example `invalid_argument`, `byte_cap_exceeded`, `encode_failed`,
-`unsupported_environment`, `wrong_format`, `abort`, `unknown_transfer`) and
-`message` is non-empty. Invalid arguments are reported by the browser this way;
-a successful video result for arguments the server could not validate is a
-protocol error (`1002`), exactly like a malformed preview result.
-
-### Bounds, timeouts and failures
-
-- Maximum HTTP upgrade header block: `8192` bytes.
-- Maximum WebSocket message and outbound request payload: `8388608` bytes
-  (8 MiB), including the complete preview text-plus-image result. Incoming
-  oversized frames get close `1009`; an oversized outbound request fails
-  without sending.
-- Video export: maximum one file `67108864` bytes (64 MiB), maximum one chunk
-  `393216` raw bytes, at most `8` tracked transfers per connection. A `clips`
-  batch starts one transfer per clip, so it is bounded at `8` clips and is
-  refused locally when it would not fit with transfers that are still open. The
-  transport limits above are unchanged by the chunk size.
-- Handshake timeout: `5 s`; first-message auth timeout: `5 s`; correlated
-  `tool_result` timeout: `30 s`; each outbound WebSocket write: `5 s`.
-- Client frames must be masked; server frames are unmasked. Ping is answered
-  with pong; fragmented text messages are accepted up to the payload bound.
-- Before a peer connects/authenticates, or after the peer disconnects/times
-  out, `tools/call` returns a JSON-RPC error with code `-32603` and a
-  `bridge unavailable:` / `bridge timeout:` / `bridge protocol error:` /
-  `bridge error:` message.
-  There is no private-store fallback. `initialize`, `ping` and `tools/list`
-  still work locally. Disconnect while a request is pending fails that request
-  immediately.
-- On MCP stdin EOF (or input failure) the server sends WebSocket close `1000`
-  to the peer, closes the socket and exits `0`. On clean shutdown without a
-  peer it also exits `0`. Normal browser disconnect closes the socket and leaves
-  MCP available only for local protocol methods and bridge-unavailable tool
-  errors until stdin EOF.
-
-## Tests
-
-Every suite runs on Node builtins and needs neither a browser nor a Rust
-toolchain. Run them from the project root.
-
-```sh
-node --test animator/mcp/tests/protocol.test.mjs      # stdio framing, errors, EOF
-node --test animator/mcp/tests/protocol-tools.mjs     # tools.json shape and bounds
-node --test animator/mcp/tests/standalone.mjs         # standalone tool surface
-node --test animator/mcp/tests/standalone-validation.mjs # malformed requests and stale revisions over the JSON-RPC loop
-node --test animator/mcp/tests/standalone-checkpoint.mjs # checkpoint save, restore, compare, isolation over real WASM
-node --test animator/mcp/tests/standalone-motion-library.mjs # snapshots, collisions, partial transfer, shared-store serialisation and reopen
-node --test animator/mcp/tests/standalone-cross-rig.mjs      # regeneration, proportions, retarget, limits, repair and native sheets
-node --test animator/mcp/tests/standalone-variants.mjs # two-proposal sample comparison over real WASM
-node --test animator/mcp/tests/standalone-mesh-weights.mjs  # mesh weight commands over real WASM
-node --test animator/mcp/tests/standalone-mesh-correctives.mjs # corrective shapes over real WASM
-node --test animator/mcp/tests/standalone-linked-mesh.mjs   # linked mesh commands over real WASM
-node --test animator/mcp/tests/standalone-bone-path.mjs     # bone path constraint over real WASM
-node --test animator/mcp/tests/standalone-weighted-path.mjs # weighted path drivers and chain-scale placement over real WASM
-node --test animator/mcp/tests/standalone-shear-path-tint.mjs # combined shear, path deformation and two-color tint over real WASM
-node --test animator/mcp/tests/standalone-combined-acceptance.mjs # all four features in one project, refinement, undo, versions and export over real WASM
-node --test animator/mcp/tests/standalone-two-bone-switch.mjs # IK/FK switch commands over real WASM
-node --test animator/mcp/tests/standalone-inheritance.mjs   # inheritance flags over real WASM
-node --test animator/mcp/tests/standalone-reparent.mjs      # set_node_parent over real WASM
-node --test animator/mcp/tests/standalone-slot-range-masks.mjs # v4 slot range masks over real WASM
-node --test animator/mcp/tests/standalone-contact-points.mjs # contact and support points over real WASM
-node --test animator/mcp/tests/standalone-blend-mode.mjs    # slot blend modes over real WASM
-node --test animator/mcp/tests/standalone-rig-from-annotations.mjs # anchor/link build_skeleton over real WASM
-node --test animator/mcp/tests/standalone-parameter-driver.mjs # parameter driver constraint over real WASM
-node --test animator/mcp/tests/standalone-constraint-order.mjs # constraint order, influence, drivers over real WASM
-node --test animator/mcp/tests/standalone-symmetry.mjs # pairing commands and bounded symmetry inspection over real WASM
-node --test animator/mcp/tests/standalone-rig-summary.mjs # bounded rig summary roles, pairs, contact chains and unknown nodes over real WASM
-node --test animator/mcp/tests/standalone-contact-windows.mjs # explicit, inferred and unsupported contact windows over real WASM
-node --test animator/mcp/tests/standalone-motion-report.mjs # aggregated report checks, absent evidence, refusals and measured bytes over real WASM
-node --test animator/mcp/tests/standalone-walk-cycle-gait.mjs # walk-cycle gait: authored roles, planted feet, proportions, style, locks, undo and unsupported rigs
-node --test animator/mcp/tests/standalone-walk-phase-defaults.mjs # walk-cycle phases: alternating default, explicit overrides, drift, seam and undo over stdio
-node --test animator/mcp/tests/standalone-walk-sheets.mjs # native walk sheets: full-figure framing, shared camera, contact phases and straight-arm overlap (needs the built sidecar, skips without it)
-node --test animator/mcp/tests/standalone-motion-intents.mjs # composed smooth, reduce, retime, pin, mirror, anticipation and follow-through over real WASM
-node --test animator/mcp/tests/standalone-preview-rollback.mjs # documented inspect, preview, commit and rollback round trip
-node --test animator/mcp/tests/standalone-native-preview.mjs # native preview arguments, containment, failures, immutable store and stdio dispatch
-node --test animator/mcp/tests/native-preview-discovery.mjs # sidecar discovery, explicit override, capability diagnostics and a real textured PNG through stdio (needs the built sidecar for its render step)
-node --test animator/mcp/tests/standalone-storyboard.mjs # storyboard frames, budgets, event/issue sampling and handle expiry
-node --test animator/mcp/tests/standalone-storyboard-detail.mjs # detail crop, poses and onion from a stored sheet, staleness and bounds
-node --test animator/mcp/tests/standalone-storyboard-representative.mjs # representative selection, context reservation, categories and budgets over real WASM
-node --test animator/mcp/tests/storyboard-native-preview.mjs # real sidecar sheet: cells, camera, frame map, handles and budgets (needs the built sidecar, skips without it)
-node --test animator/mcp/tests/standalone-compare.mjs # comparison arguments, seconds/phase planning, budgets, composition and discovery
-node --test animator/mcp/tests/standalone-compare-native.mjs # real sidecar comparison: labelled rows/columns and samples under runs/compare-native (needs the built sidecar, skips without it)
-node --test animator/mcp/tests/standalone-export-json.mjs # JSON export reopens with the same sampled poses
-node --test animator/mcp/tests/image-alpha-standalone.mjs # independent PNG alpha coverage, regions and bounds without a browser
-node --test animator/mcp/tests/standalone-assets.mjs # project asset list/bind/replace/unbind/convert, region refusals, save/reopen and one real native preview render (needs AVENGINE_ANIMATOR_NATIVE_PREVIEW for the render)
-node --test animator/mcp/tests/targets-select-mesh.test.mjs # mesh weight pages through select
-node --test animator/mcp/tests/bridge-simulated-peer.mjs  # bridge wire and peer
-```
-
-`protocol.test.mjs` drives the real entry point through injected stub owners and
-covers `initialize` negotiation, the full JSON-RPC error set, notification and
-blank-line silence, framing across chunk boundaries, the opt-in request bound
-and a clean EOF exit with stdout carrying JSON-RPC only. `standalone.mjs`
-exercises the factory directly, asserting on the rendered `CallToolResult` text,
-envelope shape and revision behaviour, including a batch that fails on its last
-command: the document and revision stay put, a redo staged before the failure
-still applies, and a committed batch is one undo step. Its preview checks cover
-the proposal-versus-commit comparison (the reported diff equals the difference
-the commit actually makes), a stale revision and an invalid late command
-returning the commit's own refusal, a staged redo surviving any number of
-previews, the `preview.mjs` bounds and key alignment, and the unchanged commit
-path when the switch is omitted. `standalone-validation.mjs` drives the real
-framing loop against isolated stores: malformed JSON-RPC lines never reach the
-document, malformed tool arguments and stale apply, undo or redo revisions
-leave the document text, revision and history unchanged, and only the refusal
-envelope changes. `standalone-variants.mjs` covers the two
-proposal comparison over the same real stores: both batches applied to
-independent copies of one original animation, the three-way sampled values and
-world propagation to a child that kept its own locals, a node filter, identical
-proposals agreeing at every time, a stale revision and a refused or unparsable
-second batch carrying their own error and `variant`, argument validation, and
-the document, revision, undo, redo and checkpoints staying put on success and on
-every refusal, plus the `VARIANT_LIMITS` bounds. `standalone-preview-rollback.mjs`
-runs the guide's own round trip on the Orbit fixture: the rig summary, a
-preview whose reported diff the commit then makes, the unchanged revision and
-document text during that preview, the byte-identical document after undo, and
-the paired pose swap with its undo and its own-inverse repeat. `bridge-simulated-peer.mjs` runs one
-ephemeral listener with a simulated browser peer: exact-Origin and secret
-authentication, verbatim `animator_generate` forwarding and result passthrough,
-a batch `animator_apply` forwarded as one request with its refusal echoed back,
-a `preview` request refused instead of forwarded as a write, a two-variant
-comparison forwarded verbatim with its comparison and variant refusal envelopes
-echoed, correlated success
-and `isError` proxying, preview text-plus-image results,
-checkpoint comparison envelopes accepted and malformed ones refused,
-invalid and oversized results, the full `animator_export_video`
-begin/status/chunk/end lifecycle with bounded chunks, one batch `begin` that
-answers with a started clip and a refused one under the same text item, a batch
-refused locally when it cannot fit the transfer bound or when its arguments are
-not closed, rejected argument and
-result shapes, the outbound payload cap, wrong-origin HTTP 403, wrong-token close
-`1008`, pending/disconnected tool-call failure without local fallback, and a
-clean stdin-EOF shutdown with WebSocket close `1000`.
-`standalone-export-json.mjs` closes the export round trip over the real
-store: it samples reference poses at several clip times, exports the document
-as JSON with `animator_export`, reopens that exact text with `animator_open`
-and compares the sampled poses again for the shipped Orbit project and for an
-authored rig with constraints, a mask, an additive slot, a spring history and
-an inheritance flag. Each case also checks the reopened summary, that a second
-export is byte-identical, that omitted defaults stay omitted and that the
-exported text is still a closed schema: an appended unknown member is refused
-as `parse_error` with the loaded document and revision unchanged, while unknown
-export argument fields and formats stay refused as before.
-
-`standalone-shear-path-tint.mjs` authors shear, keyed path deformation and both
-tint ends in one `animator_apply` batch on an in-memory v8 fixture: one revision
-and one measured reply, an off-chain bone and a constrained chain joint that
-both keep their sampled shear while the chain stays on its arc-length samples,
-one undo and redo step, a save and reopen with the same document and pose, a
-legacy v1 document that keeps its bytes and rises to v7 and then v8 one feature
-at a time, and a v7 document refused for its v8 path tracks.
-
-`standalone-combined-acceptance.mjs` puts all four animated features in one
-project built from [`tests/combined-project.mjs`](tests/combined-project.mjs):
-an animated range mask over a tinted slot, keyed shear on an off-chain bone and
-on a constrained chain joint, keyed path placement and deformation, and both
-tint ends. It checks the compact reply sizes, the sampled pose and outline, two
-manual refinement edits as their own undo steps, a save and reopen in RON and
-JSON with the same bytes and pose, and the version boundaries in both
-directions: a legacy v1 document gains one minimum version per feature, a v8
-document refuses the v9 mask keys, and the same project without them still
-loads as v8 with its shear, path tracks and tint. The browser twin
-`animator/editor/tests/combined-stage.mjs` renders that exported project on
-WebGPU and on the WebGL2 fallback and judges mask activation, the keyed
-offset, the interpolated tint, the path and shear silhouettes and the PNG and
-sprite-sheet exports as text probes.
-
-Parity with the removed Rust implementation is checked differentially against
-an externally built binary. The Rust binary is a read-only oracle: it is spawned
-through stdio, never written to, and no runtime code imports or spawns it:
-
-```sh
-ANIMATOR_MCP_ORACLE="${CARGO_TARGET_DIR:-runs/animator/target}/debug/avengine-animator-mcp" \
-  node --test animator/mcp/tests/standalone.parity.mjs
-```
-
-Both surfaces start from nothing and receive an identical request sequence; every
-tool result text and `isError` flag must match byte for byte, except for the
-documented gaps against the frozen oracle. The Rust implementation was retired
-when the Node surface replaced it, so it cannot report what was added after:
-the `order`, `limits`, `symmetry`, `contact_points` and `rig` inspect modes, the
-`preview`, `sample` and `variants` apply arguments, later command variants and
-the jerk, path turn and segment stretch diagnostics. Only those gaps are
-reconciled, and only by growth: an unknown mode may list only the documented
-modes prefix-first, apply arguments likewise, command lists may only add
-variants before the Node reply's abbreviation cut, and an added diagnostic is
-dropped only when the oracle reply lacks it. A removed, renamed or reordered
-entry still fails. Without `ANIMATOR_MCP_ORACLE` the check is skipped, so a
-checkout without a Rust build still passes. The dedicated parity test
-`the frozen oracle predates the added animator_inspect modes and diagnostics`
-exercises each gap and its limits directly. `tests/protocol-tools.mjs`
-additionally keeps `tools.json`
-structurally valid, keeps the shared `$defs` block resolvable and bounded,
-checks that every mesh weight command variant is closed, bounded and matches
-the Rust field types (boolean locks, optional numeric automatic locks, non-empty
-selections and influences, the `u16` vertex ceiling and the `u32` smoothing
-iteration range), checks the two linked mesh, the three mesh vertex,
-the three sparse mesh deformation and the mesh diagonal variants the same way,
-the diagonal keeping its exact `edge` pair closed and bounded, keeps the
-two two-bone IK/FK switch variants and the parameter driver closed and
-complete, keeps the bone path constraint closed over a contiguous chain, an
-authored open or closed path, positive spacing and a finite start, keeps the
-corrective shape variants and their closed `corrective_shape` payload bounded
-to the authored degree range and the `u16` offset ceiling, keeps the two slot
-range mask variants closed over an id, one bone, an inclusive `first`/`last`
-pair and a three-point `vec2` polygon, keeps `set_node_parent` closed over a
-node, a nullable parent and nothing else, keeps the annotation patch operations
-closed over their exact fields, keeps both symmetric pair commands closed over
-their typed `objectRef` references and the closed eleven-kind `objectRef` union
-complete, keeps the `animator_inspect` symmetry fields bounded, keeps the
-`build_skeleton` anchor and link shapes closed and bounded, keeps the contact
-point and two-variant comparison arguments covered, exercises the documented
-mirror-pose swap as one symmetry read plus one atomic patch in both standalone
-and bridge modes, and keeps the size budgets
-— 33 KiB legacy standalone, 10 KiB additive, 2 KiB shared checkpoint, 2 KiB
-shared reach, 2 KiB shared variants and 55 KiB bridge for its seventeen
-original names, plus the documented 2 KiB incremental caps that cover the
-shared checkpoint, reach and variants entries in bridge mode.
-Against main's 26/47 KiB standalone and bridge ceilings, the identical additive
-and checkpoint groups are unchanged and the +4188 B from the symmetry surface
-makes 30/51 KiB the minimal no-slack increases; the later contact point and
-preview overlay merges add 402 B and 696 B, so the current 31/52 KiB ceilings
-carry the merged lists with 1016 B and 2008 B of headroom. When
-`AVENGINE_ANIMATOR_MCP_BIN` points at a server
-
-binary, it keeps the advertised definitions byte-for-byte identical to the
-previous server. The end-to-end editor
-clients live in [`../editor/tests`](../editor/README.md#local-mcp-connection).
-
-A measured audit of one private stdio session on a biped, a nonhuman and a
-mechanical rig — step timings, response bytes, token estimates and the gaps it
-found — is in [the motion authoring baseline](../../docs/motion-mcp-baseline.md).
-
-## Rebuilding the Rust reference
-
-The editor, the launcher and this server are Node-only; no user task needs Rust.
-The Rust workspace still holds the authority for parsing, validation,
-revisioning and sampling, and the WebAssembly package that this server loads is
-its build product. Rebuild it, or the batch CLI, only when changing those crates:
-
-```sh
-# WebAssembly package the editor and this server import
-CARGO_TARGET_DIR="$PWD/runs/animator/target" \
-  bash animator/crates/wasm/build.sh animator/crates/wasm/pkg
-
-# Batch CLI (validate, inspect, sample, convert, apply)
-export CARGO_TARGET_DIR="$PWD/runs/animator/target"
-cargo build --manifest-path animator/Cargo.toml -p avengine-animator-cli
-```
-
-The Rust MCP crate (`avengine-animator-mcp`) is no longer part of this
-workspace; supply its binary externally through `ANIMATOR_MCP_ORACLE` when
-differential parity has to be re-run. `animator/crates/wasm/pkg` ships five
-committed files so a clean clone runs the Node-only studio with no Rust
-toolchain; see the [repository guide](../../AGENTS.md#conventions).

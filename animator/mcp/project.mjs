@@ -484,20 +484,15 @@ export function parseProjectArgs(args) {
 /**
  * Compose the opt-in project tool above one document owner.
  *
- * Bridge mode returns the owner unchanged: the project tool is standalone-only,
- * so a connected editor session keeps exactly the tools it had.
- *
  * @param {{call: Function, close?: Function}} owner Injected document owner.
  * @param {object} [options] Composition options.
- * @param {'standalone'|'bridge'} [options.mode] Transport mode.
  * @param {Record<string, string|undefined>} [options.env] Host environment.
  * @returns {{call: Function, close?: Function}} Owner plus `animator_project`.
  */
-export function composeProject(owner, { mode = "standalone", env = {} } = {}) {
+export function composeProject(owner, { env = {} } = {}) {
   if (owner === null || typeof owner !== "object" || typeof owner.call !== "function") {
     throw new TypeError("composeProject(owner) requires an owner with { call }");
   }
-  if (mode === "bridge") return owner;
   const inner = owner;
   const strict = scopedEditingFromEnv(env);
   /** The one file this session opened or last saved, or null. */
