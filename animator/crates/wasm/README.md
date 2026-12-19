@@ -696,6 +696,28 @@ that a half blend keeps the same shear, that the chain-scale mode spans the
 next sample with shear in its scale offset, and that a mirrored local scale
 keeps its sign. The expectations mirror the runtime shear regression.
 
+Clip retargeting between rigs of different proportions is accepted through the
+standalone MCP server, not by calling the adapter directly:
+
+```sh
+node --test animator/mcp/tests/standalone-cross-rig.mjs
+```
+
+The check spawns `animator/mcp/server.mjs` over stdio and uses only advertised
+tools. It regenerates the parametric preset and walk intent on three
+proportions of the humanoid reference rig, saves one generated clip through
+`animator_motion_library` below a temporary project root, retargets it onto a
+1.4x rig, and measures contacts, the authored knee limit, translation scaling
+and the refusals for unknown and duplicate mappings and an unsupported target
+constraint stack. A measured `motion_repair` step is accepted and then undone,
+and representative `animator_native_preview` sheets are written under
+`runs/cross-rig-native/` with an index of clips, times, byte counts and
+SHA-256 values. No browser, bridge or direct WebAssembly import is used.
+
+The adapter's own `retarget_json` contract, including masks, included-node
+subsets, variants and the full refusal set, stays covered by the Rust tests in
+`animator/crates/wasm/tests/adapter.rs` and the runtime tests.
+
 ## Native and browser frame parity
 
 The host Rust runtime and the committed browser module are the same sampler
