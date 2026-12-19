@@ -261,6 +261,7 @@ what the page shows.
 ```sh
 node --test animator/mcp/tests/acceptance-rigs.mjs
 node animator/mcp/tests/acceptance-tokens.mjs --commit reference/acceptance/token-proxy.json
+node reference/acceptance/compact-probe.mjs --commit reference/acceptance/compact-probe.json
 
 cd animator/editor
 NODE_PATH="<playwright-modules>" PLAYWRIGHT_BROWSERS_PATH="<browsers>" \
@@ -273,6 +274,9 @@ already imports `tiktoken` through `AVENGINE_TIKTOKEN_PYTHON`; otherwise it
 creates a throwaway virtual environment under the OS temp folder, caches the
 encoding there and removes it when the count finishes. Only the vocabulary file
 is downloaded and no measured payload leaves the machine.
+The compact step replays the same transcript with bounded arguments and writes
+the committed [`compact-probe.json`](compact-probe.json); its readings and what
+they stop covering are in [Compact reading](#compact-reading) below.
 
 The browser halves need the built bundle with both Rust GPU packages beside the
 page (`webgpu/` and `webgl2/`), exactly as the polish check does. The MCP half
@@ -334,6 +338,59 @@ The browser figures are dominated by the bundle the page loads, not by the
 archetype files: the page opens each project from the OS folder picker, so the
 project data never crosses HTTP. They are reported because they are what the
 browser half actually serialized, not because they attribute authoring work.
+
+### Compact reading
+
+The exhaustive reading above is the reference, not the only reading an agent
+needs. [`compact-probe.mjs`](compact-probe.mjs) replays every recorded tool call
+through the real standalone server on private copies of the same fixtures and
+counts three readings over the same 18 scenes with the same `o200k_base`
+method: `full` (the transcript's own arguments), `summary` (`animator_inspect`
+asks for `summary` instead of `snapshot`) and `compact` (the summary reading
+plus `animator_sample` filtered to `nodes: [<moving bone>]` in the author scene
+only). It asserts that the full replay reproduces the committed
+[`token-proxy.json`](token-proxy.json) totals — 141 calls, 6 307 request and
+174 330 response tokens — before it reports the other two, so the denominators
+are verified against a reading the transcript already carries rather than
+trusted from this probe.
+
+| Reading | Calls | Request bytes | Response bytes | Request tokens | Response tokens | Total tokens |
+| --- | --- | --- | --- | --- | --- | --- |
+| full | 141 | 21 063 | 523 908 | 6 307 | 174 330 | 180 637 |
+| summary | 141 | 21 024 | 314 365 | 6 307 | 104 396 | 110 703 |
+| compact | 141 | 21 186 | 285 741 | 6 355 | 93 186 | 99 541 |
+
+The compact response total is 81 144 tokens (46.6 %) below the full total, and
+the total including request text falls by 81 096 tokens (44.9 %), from 180 637
+to 99 541. The two figures differ because the compact request text grows by 48
+tokens — `mode: "summary"` and `nodes: ["<bone>"]` serialize longer arguments
+— so quoting only the response saving would overstate the whole exchange. The
+response bytes are placeholder-stable UTF-8 lengths after the per-session path
+and base64 image data are replaced, which is why they sit slightly under the
+raw wire bytes in the table above. The committed
+[`compact-probe.json`](compact-probe.json) carries the same readings per scene.
+
+**What the compact reading stops verifying.** `summary` returns the revision,
+name, schema version, default skin and counts plus the node, clip, skin and slot
+id lists, but no parent edges, lock sets, slot defaults, clip keys, local or
+world matrices, attachment geometry or textures. In this pair that leaves the
+revision, count and id assertions and drops the hierarchy parents, both lock
+sets, every slot default and every pose, rest-pose and world-matrix assertion.
+A single-node `animator_sample` returns only that node's transforms and parent,
+so it still proves the authored channel and its undo and redo, but not the
+other nodes, the node count the acceptance comparison asserts, whole-rig rest
+pose, sibling motion, cross-bone constraints, contact windows or attachment
+world matrices.
+
+**When each is enough.** Use the full reading when the question touches
+parents, locks, defaults, keys, matrices, pivots, geometry or more than one
+node — pose review, rest-pose comparison, constraint and contact checks and any
+assertion about what a document *contains* beyond counts and ids. `summary` is
+enough to navigate a rig by id, confirm the revision and schema version, count
+clips, skins and slots and decide what to inspect next. A selected-node sample
+is enough to confirm one edited channel at one time, including undo and redo on
+that node. Reviewers should treat the compact figures as the cost of a bounded
+check, not as evidence that the exhaustive assertions still hold.
 
 ### Gaps this pair keeps
 

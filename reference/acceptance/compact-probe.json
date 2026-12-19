@@ -1,0 +1,142 @@
+{
+  "scope": "three-archetype authoring acceptance, 18 scenes, replayed under the full, summary and compact readings over the standalone MCP stdio server",
+  "generated_by": "node reference/acceptance/compact-probe.mjs",
+  "encoder": "o200k_base",
+  "tokenizer": "tiktoken 0.14.0",
+  "method": "tiktoken o200k_base over the serialized text with binary payloads and per-session temporary paths replaced by placeholders; a reproducible proxy for text volume, not provider billing",
+  "byte_policy": "request and response bytes are UTF-8 lengths of the replayed lines after the per-session project path and base64 image data are replaced by placeholders, so they are stable across runs and may sit a few bytes under the raw wire lengths",
+  "replay": "every recorded tools/call is reissued in order on a private fixture copy; the full reading must match token-proxy.json before the others are reported",
+  "variants": {
+    "full": "the transcript's own arguments, the exhaustive acceptance reading",
+    "summary": "animator_inspect summary instead of snapshot; every other call unchanged",
+    "compact": "summary reading plus animator_sample nodes: [<moving bone>] in the author scene only"
+  },
+  "readings": {
+    "full": {
+      "calls": 141,
+      "request_bytes": 21063,
+      "response_bytes": 523908,
+      "binary_bytes": 0,
+      "request_tokens": 6307,
+      "response_tokens": 174330,
+      "total_tokens": 180637
+    },
+    "summary": {
+      "calls": 141,
+      "request_bytes": 21024,
+      "response_bytes": 314365,
+      "binary_bytes": 0,
+      "request_tokens": 6307,
+      "response_tokens": 104396,
+      "total_tokens": 110703
+    },
+    "compact": {
+      "calls": 141,
+      "request_bytes": 21186,
+      "response_bytes": 285741,
+      "binary_bytes": 0,
+      "request_tokens": 6355,
+      "response_tokens": 93186,
+      "total_tokens": 99541
+    }
+  },
+  "scenes": {
+    "biped/open": {
+      "full": 13801,
+      "summary": 11788,
+      "compact": 11788
+    },
+    "biped/author": {
+      "full": 16582,
+      "summary": 8269,
+      "compact": 3657
+    },
+    "biped/lock": {
+      "full": 7030,
+      "summary": 988,
+      "compact": 988
+    },
+    "biped/save": {
+      "full": 2594,
+      "summary": 581,
+      "compact": 581
+    },
+    "biped/reopen": {
+      "full": 18337,
+      "summary": 16206,
+      "compact": 16206
+    },
+    "biped/packed": {
+      "full": 6856,
+      "summary": 817,
+      "compact": 817
+    },
+    "nonhuman/open": {
+      "full": 13234,
+      "summary": 11344,
+      "compact": 11344
+    },
+    "nonhuman/author": {
+      "full": 15561,
+      "summary": 7742,
+      "compact": 3589
+    },
+    "nonhuman/lock": {
+      "full": 6655,
+      "summary": 983,
+      "compact": 983
+    },
+    "nonhuman/save": {
+      "full": 2476,
+      "summary": 586,
+      "compact": 586
+    },
+    "nonhuman/reopen": {
+      "full": 17495,
+      "summary": 15488,
+      "compact": 15488
+    },
+    "nonhuman/packed": {
+      "full": 6478,
+      "summary": 808,
+      "compact": 808
+    },
+    "mechanical/open": {
+      "full": 10073,
+      "summary": 8684,
+      "compact": 8684
+    },
+    "mechanical/author": {
+      "full": 11836,
+      "summary": 6021,
+      "compact": 3576
+    },
+    "mechanical/lock": {
+      "full": 5073,
+      "summary": 904,
+      "compact": 904
+    },
+    "mechanical/save": {
+      "full": 1936,
+      "summary": 547,
+      "compact": 547
+    },
+    "mechanical/reopen": {
+      "full": 13424,
+      "summary": 11918,
+      "compact": 11918
+    },
+    "mechanical/packed": {
+      "full": 4889,
+      "summary": 722,
+      "compact": 722
+    }
+  },
+  "savings": {
+    "response_tokens": 81144,
+    "response_ratio": 0.4655,
+    "total_tokens": 81096,
+    "total_ratio": 0.4489
+  },
+  "coverage": "summary drops per-node local/world matrices and attachment geometry, so hierarchy and slot assertions still pass but pose, rest-pose and cross-bone checks do not; single-node author samples drop the other nodes, so the edited channel is still checked while whole-rig motion and constraint checks are not"
+}
