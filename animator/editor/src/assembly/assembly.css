@@ -1,0 +1,169 @@
+/* Manual layered-assembly controls. The panel is a modal workspace beside the
+   stage, so every field stays next to the pose it previews on. */
+.assemblyLaunch {
+  width: 28px;
+  height: 28px;
+}
+.assemblyPanel {
+  width: min(780px, 92vw);
+  max-height: 86vh;
+  padding: 0;
+  overflow: hidden auto;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: #1d2229;
+  color: #d9dce4;
+}
+.assemblyPanel::backdrop {
+  background: #080a10a6;
+}
+.assemblyBar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 18px;
+  border-bottom: 1px solid var(--line);
+  font-size: 15px;
+}
+.assemblyBar button {
+  margin-left: auto;
+  padding: 4px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  color: #c7d0dc;
+}
+.assemblyBar button:hover {
+  background: #303946;
+  color: #eef4fa;
+}
+.assemblyPose {
+  margin: 10px 18px 0;
+  color: #9fb0c4;
+  font-size: 12px;
+}
+.assemblyBody {
+  display: flex;
+  flex-flow: column;
+  gap: 12px;
+  padding: 12px 18px 18px;
+}
+.assemblyPanel fieldset {
+  display: flex;
+  flex-flow: column;
+  gap: 8px;
+  margin: 0;
+  padding: 10px 12px;
+  border: 1px solid #333c47;
+  border-radius: 8px;
+}
+.assemblyPanel legend {
+  padding: 0 6px;
+  color: #c7d0dc;
+  font-size: 12px;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+.assemblyPanel p {
+  margin: 0;
+  color: #9fb0c4;
+  font-size: 12px;
+  line-height: 1.4;
+}
+.assemblyRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 8px;
+}
+.assemblyPanel label {
+  display: flex;
+  flex-flow: column;
+  gap: 4px;
+  min-width: 110px;
+  color: #c7d0dc;
+  font-size: 12px;
+}
+.assemblyPanel input:not([type="checkbox"]),
+.assemblyPanel select {
+  padding: 5px 7px;
+  border: 1px solid #404957;
+  border-radius: 6px;
+  background: #171b21;
+  color: #eef4fa;
+  font-size: 12px;
+}
+.assemblyPanel input[type="number"] {
+  width: 110px;
+}
+.assemblyToggle {
+  flex-flow: row;
+  align-items: center;
+  gap: 6px;
+}
+.assemblyPanel small {
+  color: #8896a8;
+  font-size: 11px;
+  line-height: 1.4;
+}
+.assemblyPanel button {
+  padding: 5px 9px;
+  border: 1px solid #404957;
+  border-radius: 6px;
+  color: #c7d0dc;
+  font-size: 12px;
+}
+.assemblyPanel button:hover:not(:disabled) {
+  background: #303946;
+  color: #eef4fa;
+}
+.assemblyPanel button:disabled {
+  opacity: 0.42;
+  cursor: default;
+}
+.assemblyPanel .assemblyPrimary {
+  align-self: start;
+  border-color: var(--mint);
+  background: var(--mint);
+  color: #15241f;
+  font-weight: 600;
+}
+.assemblyDerived {
+  color: #9fe8cf;
+  font-size: 12px;
+}
+.assemblyProblem {
+  color: #ffb3a7;
+  font-size: 12px;
+}
+.assemblyApplied {
+  color: #9fe8cf;
+  font-size: 12px;
+}
+.assemblyOrder {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-flow: column;
+  gap: 4px;
+}
+.assemblyOrder li {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 6px;
+  border: 1px solid #2c343e;
+  border-radius: 6px;
+  font-size: 12px;
+}
+.assemblyOrder li span {
+  display: flex;
+  flex: 1;
+  flex-flow: column;
+}
+.assemblyOrder li small {
+  color: #8896a8;
+}
+.assemblyOrder li button {
+  padding: 3px 5px;
+}

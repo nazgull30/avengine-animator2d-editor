@@ -1,0 +1,88 @@
+{
+  "schema_version": 1,
+  "name": "Layered character assembly",
+  "units": { "pixels_per_unit": 1 },
+  "skeleton": {
+    "nodes": [
+      {
+        "id": "root",
+        "name": "Root",
+        "parent": null,
+        "rest": {
+          "translation": { "x": 0, "y": 0 },
+          "rotation_rad": 0,
+          "scale": { "x": 1, "y": 1 }
+        },
+        "local": {
+          "translation": { "x": 0, "y": 0 },
+          "rotation_rad": 0,
+          "scale": { "x": 1, "y": 1 }
+        },
+        "length": null
+      }
+    ]
+  },
+  "slots": [
+    { "id": "back", "name": "Back", "bone": "root", "layer": "base", "default_attachment": null, "draw_order": 0 },
+    { "id": "middle", "name": "Middle", "bone": "root", "layer": "base", "default_attachment": null, "draw_order": 1 },
+    { "id": "front", "name": "Front", "bone": "root", "layer": "base", "default_attachment": null, "draw_order": 2 },
+    { "id": "odd", "name": "Odd", "bone": "root", "layer": "base", "default_attachment": null, "draw_order": 3 },
+    { "id": "head", "name": "Head", "bone": "root", "layer": "base", "default_attachment": null, "draw_order": 4 },
+    { "id": "torso", "name": "Torso", "bone": "root", "layer": "base", "default_attachment": null, "draw_order": 5 },
+    { "id": "arm.L", "name": "Arm L", "bone": "root", "layer": "base", "default_attachment": null, "draw_order": 6 },
+    { "id": "arm.R", "name": "Arm R", "bone": "root", "layer": "base", "default_attachment": null, "draw_order": 7 },
+    { "id": "leg.L", "name": "Leg L", "bone": "root", "layer": "base", "default_attachment": null, "draw_order": 8 },
+    { "id": "leg.R", "name": "Leg R", "bone": "root", "layer": "base", "default_attachment": null, "draw_order": 9 }
+  ],
+  "skins": [
+    {
+      "id": "default",
+      "name": "Default",
+      "slots": [
+        { "slot": "back", "attachments": [] },
+        { "slot": "middle", "attachments": [] },
+        { "slot": "front", "attachments": [] },
+        { "slot": "odd", "attachments": [] },
+        { "slot": "head", "attachments": [] },
+        { "slot": "torso", "attachments": [] },
+        { "slot": "arm.L", "attachments": [] },
+        { "slot": "arm.R", "attachments": [] },
+        { "slot": "leg.L", "attachments": [] },
+        { "slot": "leg.R", "attachments": [] }
+      ]
+    }
+  ],
+  "default_skin": "default",
+  "constraints": [],
+  "layers": [{ "id": "base", "name": "Base", "visible": true, "locked": false, "mask": null }],
+  "masks": [],
+  "clips": [
+    {
+      "id": "hold",
+      "name": "Hold",
+      "duration_s": 1,
+      "looping": false,
+      "mask": null,
+      "transform_tracks": [],
+      "attachment_tracks": [],
+      "draw_order_tracks": [],
+      "events": []
+    }
+  ],
+  "poses": [],
+  "segment_masses": [],
+  "contact_points": [],
+  "textures": {
+    "psd.back": "psd/back.png",
+    "psd.middle": "psd/middle.png",
+    "psd.front": "psd/front.png",
+    "psd.odd": "psd/odd.png",
+    "head": "parts/head.png",
+    "torso": "parts/torso.png",
+    "arm.L": "parts/arm.L.png",
+    "arm.R": "parts/arm.R.png",
+    "leg.L": "parts/leg.L.png",
+    "leg.R": "parts/leg.R.png",
+    "character": "atlas/character-flat.png"
+  }
+}

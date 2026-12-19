@@ -203,6 +203,37 @@ RON:
 - `set_image_attachment_region { slot, attachment, region, pivot, size }` —
   keep, drop or replace one image attachment's region, and optionally replace
   its pivot and displayed size.
+- `set_image_attachment_placement { slot, attachment, region, source, pivot,
+  turns, scale }` — place one image attachment from the same source-space
+  numbers a packed atlas region records: the untrimmed `source` size in pixels,
+  the `pivot` in source pixels, the clockwise packing `turns` (a whole quarter
+  turn) and the visible `region` cell, with `scale` rig units per pixel
+  (default `1`). The displayed size is the visible cell scaled and the pivot
+  offset is derived from the untrimmed source and the pivot, so trimming and
+  turning change the region, the size and the rotation while the visible
+  artwork keeps its place. A whole atlas import and a single placed region
+  therefore agree. Refused atomically as `unknown_id` for an unknown slot or
+  attachment and as `invalid_argument` for a non-image attachment, a
+  non-positive source size or scale, a non-finite pivot, a turn that is not a
+  whole quarter, or a visible cell larger than the source extent it is cut
+  from.
+- `set_attachment_slot { slot, attachment, target_slot }` — move one existing
+  attachment between two slots of its owning skin. The record — id, name,
+  pivot, image region, displayed size and mesh geometry — is copied unchanged,
+  so every clip track, annotation, lock list and asset binding that names the
+  attachment id keeps working; only the owning `SlotSkin` entry changes, and an
+  emptied source slot entry stays. Refused atomically as `unknown_id` for an
+  unknown source or target slot and for an attachment no skin carries, and as
+  `invalid_argument` when `target_slot` equals `slot`, when the attachment
+  belongs to another slot, when the target slot already holds that id, when the
+  attachment is a linked mesh or the source of one, and when the source slot's
+  `default_attachment` names it.
+- `set_slot_draw_order { order }` — assign dense `draw_order` values from one
+  ordered list of every document slot, lowest first. `order` must name every
+  slot exactly once: an unknown id is `unknown_id`, a repeated or missing slot
+  is `invalid_argument`. Only `draw_order` changes, so attachment records, skin
+  entries, clip tracks and slot range masks keep their exact bytes; the masks
+  index the document slot list, which this command never reorders.
 - `rename_asset { from, to }` — rename one asset id in `textures` and in every
   attachment that samples it, leaving every attachment id untouched.
 - `import_atlas_metadata { atlas, sheet, sheet_path, skin, placements }` — apply

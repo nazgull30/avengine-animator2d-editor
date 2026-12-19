@@ -306,6 +306,48 @@ export type SetImageAttachmentRegionCommand = {
   size?: Vec2 | null;
 };
 
+/**
+ * Place one image attachment from source-space numbers: the untrimmed source
+ * size in pixels, the pivot in source pixels, whole clockwise packing quarter
+ * turns and the rig units one source pixel spans. The store derives the
+ * displayed size and the pivot offset, so trimming and turning change the
+ * region, the size and the rotation while the visible artwork keeps its place.
+ * A separate PNG is the same arithmetic with the whole image as its cell and
+ * no turn.
+ */
+export type SetImageAttachmentPlacementCommand = {
+  type: "set_image_attachment_placement";
+  slot: SlotId;
+  attachment: AttachmentId;
+  region?: AtlasRegion | null;
+  source: [number, number];
+  pivot: [number, number];
+  turns: number;
+  scale?: number;
+};
+
+/**
+ * Move one existing attachment between two slots of its owning skin. The
+ * record and every track, annotation and lock that names its id stay put;
+ * only the owning slot skin entry changes.
+ */
+export type SetAttachmentSlotCommand = {
+  type: "set_attachment_slot";
+  slot: SlotId;
+  attachment: AttachmentId;
+  target_slot: SlotId;
+};
+
+/**
+ * Assign dense draw order from one ordered list of every document slot,
+ * lowest first. The store requires every slot exactly once, so a partial or
+ * ambiguous list never commits, and only `draw_order` changes.
+ */
+export type SetSlotDrawOrderCommand = {
+  type: "set_slot_draw_order";
+  order: SlotId[];
+};
+
 /** Rename one asset id across the textures map and every attachment. */
 export type RenameAssetCommand = {
   type: "rename_asset";
@@ -327,6 +369,9 @@ export type AtlasCommand =
   | CreateImageAttachmentCommand
   | CropImageAttachmentRegionCommand
   | SetImageAttachmentRegionCommand
+  | SetImageAttachmentPlacementCommand
+  | SetAttachmentSlotCommand
+  | SetSlotDrawOrderCommand
   | RenameAssetCommand
   | ImportAtlasMetadataCommand;
 

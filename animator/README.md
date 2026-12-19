@@ -386,8 +386,11 @@ fields.
 - `region` is authored by the document commands
   [`create_image_attachment`](crates/document/README.md#image-region-authoring-and-atlas-import),
   `crop_image_attachment_region`, `set_image_attachment_region`,
-  `rename_asset` and `import_atlas_metadata`, which write only v1 fields and so
-  never change `schema_version`.
+  `set_image_attachment_placement`, `rename_asset` and `import_atlas_metadata`,
+  which write only v1 fields and so never change `schema_version`. Slot
+  bindings are edited by `set_attachment_slot` and stacked by
+  `set_slot_draw_order`, which change no attachment field and no schema
+  version.
 
 #### Packed atlas regions
 
@@ -1157,8 +1160,9 @@ list unlocks every attachment.
 - Every command is compared against that captured state except the lock setters
   and a `batch`, which re-guards each inner command on the same staged clone.
   `create_image_attachment`, `crop_image_attachment_region`,
-  `set_image_attachment_region`, `rename_asset`, `import_atlas_metadata`, the
-  mesh vertex, weight and corrective commands and a whole `replace_document` are
+  `set_image_attachment_region`, `set_image_attachment_placement`,
+  `set_attachment_slot`, `rename_asset`, `import_atlas_metadata`, the mesh
+  vertex, weight and corrective commands and a whole `replace_document` are
   therefore all refused atomically as `invalid_argument` naming the attachment
   and pointing at `set_locked_attachments`; the document, revision and both
   history stacks stay untouched.

@@ -38,6 +38,7 @@ import { composeAssets } from './assets.mjs';
 import { composeMotionLibrary } from './motion-library.mjs';
 import { composeProject } from './project.mjs';
 import { composeAtlas } from './atlas.mjs';
+import { composePsd } from './psd.mjs';
 
 /** Advertised tool definitions. */
 export const tools = JSON.parse(readFileSync(new URL('./tools.json', import.meta.url), 'utf8'));
@@ -180,6 +181,7 @@ export function composeTargets(owner) {
     const allowed = patch
       ? ['base_revision', 'operations']
       : [
+          'asset',
           'attachment',
           'base_revision',
           'clip',
@@ -486,6 +488,11 @@ export async function main({
     // context through `animator_project`.
     owner = composeProject(owner, { env });
     owner = composeAssets(owner, { env });
+    // The PSD import sits above the project and asset tools: it previews or
+    // applies one whole document replacement and writes the layer PNGs through
+    // the same guarded root, so the store and its undo history stay the only
+    // writers.
+    owner = composePsd(owner, { env });
     // The atlas reader sits above the project tool for the same reason and
     // reads only atlas records and sheet bytes: no document is opened, so no
     // rig snapshot ever crosses this reply.
