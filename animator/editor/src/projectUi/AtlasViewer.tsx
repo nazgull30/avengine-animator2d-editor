@@ -677,6 +677,14 @@ export function AtlasViewer({
     return isShared(region) ? `${name} · ${region.slotName}` : name;
   };
 
+  const fitted = useRef<{
+    asset: string;
+    width: number;
+    height: number;
+  } | null>(null);
+  /** Set by a person's pan or zoom, so a resize keeps their view. */
+  const handView = useRef(false);
+
   /** Fit the page inside the stage, centred, with a small margin. */
   const fit = useCallback(
     (page: AtlasPage | undefined = current, width = viewport.width, height = viewport.height) => {
@@ -696,6 +704,8 @@ export function AtlasViewer({
         x: (width - page.size.width * zoom) / 2,
         y: (height - page.size.height * zoom) / 2,
       });
+      fitted.current = { asset: page.asset, width, height };
+      handView.current = false;
     },
     [current, viewport],
   );
@@ -763,15 +773,24 @@ export function AtlasViewer({
   // alpha texels are reset by their own effect, so a later viewport measure
   // cannot drop a decode that already finished.
   //
-  // The fit happens once per page, not on every measurement: collapsing the
-  // viewer to its corner chip measures the stage at zero, and returning from
-  // it measures again, so a viewport-driven fit would drop the focused region
-  // and the highlight the stage is showing.
-  const fitted = useRef<string | null>(null);
+  // The fit follows the stage instead of only the page: a stacked narrow viewer
+  // or a resized window gives the stage another rectangle, and keeping the old
+  // magnification would leave a fitted sheet as a blank strip. A person's own
+  // pan or zoom wins and survives a resize, and collapsing to the corner chip
+  // measures a zero stage, which is skipped until the restore measures again.
   useEffect(() => {
     if (!current?.asset || !viewport.width || !viewport.height) return;
-    if (fitted.current === current.asset) return;
-    fitted.current = current.asset;
+    const previous = fitted.current;
+    if (previous?.asset === current.asset) {
+      if (handView.current) return;
+      if (
+        previous.width === viewport.width &&
+        previous.height === viewport.height
+      )
+        return;
+      fit(current, viewport.width, viewport.height);
+      return;
+    }
     setSelected(null);
     setProbe(null);
     setDraft(null);
@@ -919,6 +938,7 @@ export function AtlasViewer({
 
   const zoomAt = useCallback(
     (next: number, anchorX: number, anchorY: number) => {
+      handView.current = true;
       setView((previous) => {
         const zoom = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, next));
         const scale = zoom / previous.zoom;
@@ -936,6 +956,7 @@ export function AtlasViewer({
     (region: AtlasPageRegion) => {
       const source = region.source;
       if (!source || !viewport.width || !viewport.height) return;
+      handView.current = true;
       const zoom = Math.min(
         MAX_ZOOM,
         Math.max(
@@ -1909,6 +1930,7 @@ export function AtlasViewer({
                   }
                   const active = drag.current;
                   if (active && active.id === event.pointerId) {
+                    handView.current = true;
                     setView((previous) => ({
                       ...previous,
                       x: active.vx + (event.clientX - active.x),

@@ -142,6 +142,18 @@ test("accepted regions are declared, not placed, and survive a merge", async () 
       await status.textContent(),
       "Staged declarations: 2 in fixtures/textured/rig.atlas.json; nothing was placed.",
     );
+    // The staged state explains its own write path instead of repeating that
+    // nothing is written: the rows wait in the record the project save writes,
+    // and Apply is what places and attaches them.
+    const stagedNote = panel.getByText(
+      "The staged declarations stay in the project atlas record as unplaced rows: Apply is what places and attaches regions, and saving the project is what writes that record to disk.",
+    );
+    await stagedNote.waitFor();
+    assert.equal(
+      await panel.getByText(/Nothing is written until Apply/).count(),
+      0,
+      "a staged batch no longer claims nothing was written",
+    );
     const [record] = await page.evaluate(() => window.fixture.stagedRecords());
     assert.equal(record.path, "fixtures/textured/rig.atlas.json");
     const parsed = JSON.parse(record.text);
@@ -170,6 +182,22 @@ test("accepted regions are declared, not placed, and survive a merge", async () 
     });
     assert.equal(after.revision, before.revision);
     assert.equal(after.document, before.document);
+    // The capture centres the staged explanation, so the side column shows the
+    // whole sentence above the footer instead of clipping its last line.
+    await stagedNote.evaluate((element) =>
+      element.scrollIntoView({ block: "center" }),
+    );
+    const stagedSide = panel.locator("xpath=ancestor::aside[1]");
+    const stagedNoteBox = await stagedNote.boundingBox();
+    const stagedSideBox = await stagedSide.boundingBox();
+    assert.ok(
+      stagedNoteBox &&
+        stagedSideBox &&
+        stagedNoteBox.y >= stagedSideBox.y - 1 &&
+        stagedNoteBox.y + stagedNoteBox.height <=
+          stagedSideBox.y + stagedSideBox.height + 1,
+      `the staged explanation is fully visible: ${JSON.stringify({ stagedNoteBox, stagedSideBox })}`,
+    );
     await page.screenshot({
       path: join(captures, "declarations-staged.png"),
     });
@@ -189,15 +217,74 @@ test("accepted regions are declared, not placed, and survive a merge", async () 
     });
     assert.equal(await russianApply.isDisabled(), true, "no slot in Russian either");
     await panel
+      .getByText(
+        "Объявленные области остаются в атласном файле проекта как неразмещённые строки: «Применить» размещает и привязывает области, а на диск файл записывает сохранение проекта.",
+      )
+      .waitFor();
+    await panel
       .getByRole("button", { name: "Скачать файл" })
       .waitFor();
     await page.screenshot({
       path: join(captures, "declarations-russian.png"),
     });
 
-    // ---- A narrow panel keeps every caption with its field and the actions
-    //      reachable, because the whole side column scrolls.
+    // ---- A narrow viewer stacks the page above the controls: the stage keeps
+    //      the whole body width instead of the 80 px strip a fixed side column
+    //      left it, the artwork refits inside it, every field caption stays with
+    //      its input and the side column scrolls to the whole staged status.
     await page.setViewportSize({ width: 420, height: 520 });
+    await page.waitForFunction(() => {
+      const canvas = document.querySelector(".atlasViewerStage canvas");
+      const box = canvas?.getBoundingClientRect();
+      if (!canvas || !box || !canvas.dataset.view) return false;
+      const [zoom] = canvas.dataset.view.split(",").map(Number);
+      return (
+        box.width > 300 &&
+        64 * zoom <= box.width + 1 &&
+        48 * zoom <= box.height + 1
+      );
+    });
+    const body = page.locator(".atlasViewerBody");
+    const bodyBox = await body.boundingBox();
+    const stage = page.locator(".atlasViewerStage");
+    const stageBox = await stage.boundingBox();
+    const side = panel.locator("xpath=ancestor::aside[1]");
+    const sideBox = await side.boundingBox();
+    assert.ok(bodyBox && stageBox && sideBox, "the narrow viewer is laid out");
+    assert.equal(
+      await body.evaluate((element) => getComputedStyle(element).flexDirection),
+      "column",
+      "the narrow viewer stacks the page above its controls",
+    );
+    assert.ok(
+      stageBox.width >= bodyBox.width - 2,
+      `the stage spans the body instead of a blank strip: ${stageBox.width} of ${bodyBox.width}`,
+    );
+    assert.ok(
+      stageBox.y + stageBox.height <= sideBox.y + 1,
+      "the page sits above the controls",
+    );
+    assert.ok(stageBox.height >= 140, `the stage keeps a usable height: ${stageBox.height}`);
+    const fitted = await page
+      .locator(".atlasViewerStage canvas")
+      .evaluate((canvas) => {
+        const [zoom, x, y] = (canvas.dataset.view ?? "").split(",").map(Number);
+        const box = canvas.getBoundingClientRect();
+        return { zoom, x, y, width: box.width, height: box.height };
+      });
+    const sheetWidth = 64 * fitted.zoom;
+    const sheetHeight = 48 * fitted.zoom;
+    assert.ok(
+      fitted.x >= -1 &&
+        fitted.y >= -1 &&
+        fitted.x + sheetWidth <= fitted.width + 1 &&
+        fitted.y + sheetHeight <= fitted.height + 1,
+      `the fitted sheet stays inside the stage: ${JSON.stringify(fitted)}`,
+    );
+    assert.ok(
+      Math.max(sheetWidth / fitted.width, sheetHeight / fitted.height) >= 0.5,
+      `the fitted sheet fills the stage instead of a strip: ${sheetWidth}x${sheetHeight} in ${fitted.width}x${fitted.height}`,
+    );
     const rows = panel.locator(".atlasSuggestionsList [role=option]");
     await rows.first().click();
     const fields = panel.locator(".atlasSuggestionFields input[type=number]");
@@ -225,9 +312,21 @@ test("accepted regions are declared, not placed, and survive a merge", async () 
     await download.scrollIntoViewIfNeeded();
     const box = await download.boundingBox();
     assert.ok(box && box.height > 0, "the download action stays reachable");
-    const side = panel.locator("xpath=ancestor::aside[1]");
     assert.ok(
       (await side.evaluate((element) => element.scrollHeight >= element.clientHeight)) === true,
+    );
+    // The staged status is a whole sentence with a long record path, so the
+    // capture scrolls until all of it is visible above the footer rather than
+    // cutting it off at the bottom edge.
+    const stagedStatus = panel.getByRole("status").filter({ hasText: "Объявлений:" });
+    await stagedStatus.scrollIntoViewIfNeeded();
+    const statusBox = await stagedStatus.boundingBox();
+    const scrolledSide = await side.boundingBox();
+    assert.ok(statusBox && scrolledSide, "the staged status is laid out");
+    assert.ok(
+      statusBox.y >= scrolledSide.y - 1 &&
+        statusBox.y + statusBox.height <= scrolledSide.y + scrolledSide.height + 1,
+      `the whole staged status is visible above the footer: ${JSON.stringify({ statusBox, scrolledSide })}`,
     );
     await page.screenshot({
       path: join(captures, "declarations-narrow-ru.png"),

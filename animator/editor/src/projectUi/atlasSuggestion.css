@@ -54,6 +54,9 @@
 
 .atlasSuggestionsCounts {
   color: #c3ccd9;
+  /* A staged record path is one long token: wrap it instead of cutting the
+     status off at the panel edge. */
+  overflow-wrap: anywhere;
 }
 
 .atlasSuggestionsError {

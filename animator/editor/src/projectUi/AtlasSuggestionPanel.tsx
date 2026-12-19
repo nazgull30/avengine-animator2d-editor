@@ -89,6 +89,10 @@ const COPY = {
     en: "Nothing is written until Apply. A rejected proposal is not created, and Apply writes every kept proposal as one revision that undo removes.",
     ru: "До «Применить» ничего не записывается. Отклонённая область не создаётся, а «Применить» записывает все оставшиеся одной ревизией, которую убирает отмена.",
   },
+  previewStaged: {
+    en: "The staged declarations stay in the project atlas record as unplaced rows: Apply is what places and attaches regions, and saving the project is what writes that record to disk.",
+    ru: "Объявленные области остаются в атласном файле проекта как неразмещённые строки: «Применить» размещает и привязывает области, а на диск файл записывает сохранение проекта.",
+  },
   previewOnly: {
     en: "Preview only: these rectangles come from alpha, so no pose, pivot or slot is inferred.",
     ru: "Только предпросмотр: прямоугольники получены из альфы, поэтому поза, пивот и слот не выводятся.",
@@ -567,7 +571,9 @@ export function AtlasSuggestionPanel(props: AtlasSuggestionPanelProps) {
               })}
             </p>
           )}
-          <p className="atlasSuggestionsNote">{text.preview}</p>
+          <p className="atlasSuggestionsNote">
+            {props.declaration ? text.previewStaged : text.preview}
+          </p>
           <p className="atlasSuggestionsNote">{text.previewOnly}</p>
         </>
       )}
