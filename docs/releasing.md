@@ -8,6 +8,11 @@ GitHub Release that carries **two** archives and one shared `SHA256SUMS`:
 - `avengine-animator-portable-v<version>.zip`, the offline Node folder;
 - `avengine-animator-web-v<version>.zip`, the static site for a nested HTTP path.
 
+The canonical repository is `https://github.com/nazgull30/avengine-animator2d-editor`
+and the published editor is `https://nazgull30.github.io/avengine-animator2d-editor/`.
+`npm run build:pages` emits relative asset URLs (`--base ./`), so the site works
+at any repository path without a base override.
+
 Nothing is published to a package registry; the repository and the release
 assets are the delivery. Run every step below from the repository root, in a
 clean worktree of the release commit. Local dependencies only: no step needs a
