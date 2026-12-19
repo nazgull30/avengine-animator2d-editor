@@ -9,6 +9,8 @@ export type MeshEditing = {
   layers: Layer[];
   revision: number;
   apply: (command: MeshVertexCommand | MeshCorrectiveCommand) => number;
+  /** Mesh identity the influence overlay currently shows, if any. */
+  preferred?: string;
 };
 
 type View = Vec2 & { scale: number };
@@ -19,10 +21,11 @@ export function MeshSetup(props: MeshEditing & { view: View; pan: boolean }) {
   const [choice, choose] = useState("");
   const meshes = props.sample.meshes ?? [];
   const id = (m: MeshDraw) => JSON.stringify([props.sample.skin, m.slot, m.attachment]);
-  const mesh = meshes.find((m) => id(m) === choice) ?? meshes[0];
+  const mesh = meshes.find((m) => id(m) === choice)
+    ?? meshes.find((m) => id(m) === props.preferred) ?? meshes[0];
   if (!mesh || !active) return (
     <div className="meshTools">
-      <button disabled={!mesh} title={mesh ? "Edit visible mesh geometry" : "No visible mesh in this skin"}
+      <button disabled={!mesh} title={mesh ? "Edit rest mesh geometry" : "No visible mesh in this skin"}
         onClick={() => setActive(true)}>Edit mesh</button>
     </div>
   );

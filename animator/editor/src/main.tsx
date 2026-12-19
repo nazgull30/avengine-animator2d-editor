@@ -876,6 +876,12 @@ function AnimatorEditor({
     ? visibleMesh : undefined;
   const meshEditing = setup && !pathId && sample ? {
     sample, revision, layers: doc.layers,
+    // The overlay shows the influenced mesh; its vertices are the ones the
+    // user can see, so the geometry editor starts there instead of at the
+    // first mesh in the skin.
+    preferred: visibleMesh
+      ? JSON.stringify([skin, visibleMesh.slot, visibleMesh.attachment])
+      : undefined,
     apply(command: MeshVertexCommand | MeshCorrectiveCommand) {
       play(false);
       session.apply(revision, command);
