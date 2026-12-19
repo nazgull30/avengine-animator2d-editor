@@ -147,6 +147,15 @@ export function WebGpuStage(props: WebGpuStageProps) {
   const present = React.useRef<() => void>(() => {});
   /** Take artwork that decoded after the generation opened. */
   const refreshAssets = React.useRef<() => void>(() => {});
+  /**
+   * Stop the presentation with the renderer's own message.
+   *
+   * Document, plan and draft reloads report a rejection here instead of
+   * handing a bare "exception" to the status line: the message reaches the
+   * dataset and the banner, and a dead device still rebuilds rather than
+   * ending the presentation.
+   */
+  const report = React.useRef<(error: unknown) => void>(() => {});
   const props_ = React.useRef(props);
   props_.current = props;
   const paints = React.useRef(0);
@@ -242,6 +251,18 @@ export function WebGpuStage(props: WebGpuStageProps) {
       detach?.();
       detach = undefined;
       props_.current.onFallback(failure, detail);
+    };
+
+    report.current = (error: unknown) => {
+      const generation = active.current;
+      if (!generation || !alive()) return;
+      // A device destroyed between the plan and the draw throws here too, and
+      // the loss still owns the path: replace the device instead of stopping.
+      if (generation.renderer.device_is_lost) {
+        recoverDevice();
+        return;
+      }
+      fail("exception", error instanceof Error ? error.message : String(error));
     };
 
     // One decoded image per asset feeds the GPU upload directly, so this path
@@ -592,6 +613,7 @@ export function WebGpuStage(props: WebGpuStageProps) {
       detach?.();
       detach = undefined;
       present.current = () => {};
+      report.current = () => {};
       life.current?.dispose();
       life.current = null;
     };
@@ -637,14 +659,17 @@ export function WebGpuStage(props: WebGpuStageProps) {
           try {
             current.renderer.set_plan(props_.current.plan);
           } catch (error) {
-            props_.current.onFallback("exception", String(error));
+            report.current(error);
             return;
           }
           if (host.current) host.current.dataset.plan = props_.current.plan;
           present.current();
-        });
+        })
+        // A texture the device refused, or a plan that no longer matches the
+        // document, must name itself instead of leaving the stage silent.
+        .catch((error: unknown) => report.current(error));
     } catch (error) {
-      props.onFallback("exception", String(error));
+      report.current(error);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [props.ron]);
@@ -657,7 +682,7 @@ export function WebGpuStage(props: WebGpuStageProps) {
     try {
       current.renderer.set_plan(props.plan);
     } catch (error) {
-      props.onFallback("exception", String(error));
+      report.current(error);
       return;
     }
     // Expose which plan is loaded so a browser check can wait for the edit
@@ -680,7 +705,7 @@ export function WebGpuStage(props: WebGpuStageProps) {
       if (props.draftRon) current.renderer.preview_ron(props.draftRon);
       else current.renderer.clear_preview();
     } catch (error) {
-      props.onFallback("exception", String(error));
+      report.current(error);
       return;
     }
     if (host.current) host.current.dataset.draft = props.draftRon ? "1" : "0";
