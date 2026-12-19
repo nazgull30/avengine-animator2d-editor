@@ -1775,13 +1775,28 @@ h4 {
 .lane.selected {
   background: #73e5c411;
 }
-.lane i {
+.lane .trackDot {
   position: absolute;
   top: 50%;
   width: 8px;
   height: 8px;
+  padding: 0;
+  border: 0;
   transform: translate(-50%, -50%) rotate(45deg);
   border-radius: 1px;
+  cursor: pointer;
+}
+/* The diamond stays 8px wide while its hit area covers the row height. */
+.lane .trackDot::after {
+  content: "";
+  position: absolute;
+  inset: -9px -5px;
+}
+.lane .trackDot:hover,
+.lane .trackDot:focus-visible,
+.lane .trackDot[aria-pressed="true"] {
+  outline: 1px solid white;
+  outline-offset: 2px;
 }
 .playhead {
   position: absolute;

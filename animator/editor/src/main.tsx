@@ -213,6 +213,13 @@ const clamp = (x: number, min: number, max: number) =>
   Math.max(min, Math.min(x, max));
 const pad = (n: number) => String(n).padStart(2, "0");
 const icons = [Box, Diamond, Activity, ScanEye];
+// Channel order shared by the timeline lanes and the track summary dots.
+const channelOrder: TransformChannel[] = [
+  "translation",
+  "rotation",
+  "scale",
+  "shear",
+];
 function displayLabels(items: readonly { name: string; id: string }[]) {
   const labels = items.map(item => item.name || item.id);
   const seen = new Set<string>(), repeated = new Set<string>();
@@ -1119,6 +1126,23 @@ function AnimatorEditor({
     setFrame(Math.round(keyFrame(time)));
     setExact(time);
     report("");
+  }
+  // A track row's summary dot stands for every channel keyed at that time,
+  // so selecting one selects the joint and opens its channel lanes.
+  function pickTrackKey(
+    node: string,
+    time: number,
+    modifiers?: Pick<MouseEvent, "ctrlKey" | "metaKey">,
+  ) {
+    const track = rig.get(node);
+    if (!track) return;
+    const channel =
+      channelOrder.find((name) =>
+        channelKeys(track.track, name).some((key) => key.time_s === time),
+      ) ?? active;
+    select(node);
+    choose(channel, time);
+    multi.pickTime(node, time, modifiers);
   }
   const multi = useMultiKeys({
     doc, session, revision, mutate, fps, choose, node: selected, time_s,
@@ -2286,16 +2310,41 @@ function AnimatorEditor({
                             "lane " + (selected === i ? "selected" : "")
                           }
                         >
-                          {rig.get(i)!.times.map((k) => (
-                            <i
-                              key={k}
-                              className={multi.byNode.get(i)?.includes(k) ? "pickedTime" : undefined}
-                              style={{
-                                left: at(keyFrame(k)),
-                                background: rig.get(i)!.color,
-                              }}
-                            />
-                          ))}
+                          {rig.get(i)!.times.map((k) => {
+                            const track = rig.get(i)!;
+                            const channelsAtKey = channelOrder.filter((channel) =>
+                              channelKeys(track.track, channel).some((key) => key.time_s === k),
+                            );
+                            const picked = multi.byNode.get(i)?.includes(k);
+                            const detail =
+                              channelsAtKey.length > 1
+                                ? `${channelsAtKey.length} channels`
+                                : channelsAtKey[0] ?? "no channel";
+                            return (
+                              <button
+                                key={k}
+                                type="button"
+                                className={
+                                  "trackDot" + (picked ? " pickedTime" : "")
+                                }
+                                style={{
+                                  left: at(keyFrame(k)),
+                                  background: track.color,
+                                }}
+                                aria-pressed={!!picked}
+                                aria-label={`${track.name} keys at ${k}s`}
+                                title={`${track.name} · ${k}s · ${detail} · Select this joint and its keys`}
+                                onPointerDown={(e) => e.stopPropagation()}
+                                onKeyDown={(e) => {
+                                  if (e.code === "Space") e.stopPropagation();
+                                }}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  pickTrackKey(i, k, e);
+                                }}
+                              />
+                            );
+                          })}
                         </div>
                         {i === selected && (
                           <KeyLanes
