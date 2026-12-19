@@ -46,6 +46,7 @@ import { composeScope } from './scope.mjs';
 import { composeNativePreview } from './native-preview.mjs';
 import { composeStoryboard } from './storyboard.mjs';
 import { composeComparison } from './comparison.mjs';
+import { composeAssets } from './assets.mjs';
 
 /** Advertised tool definitions, with mode-only entries last. */
 export const tools = JSON.parse(readFileSync(new URL('./tools.json', import.meta.url), 'utf8'));
@@ -533,6 +534,11 @@ export async function main({
     // side's clip timeline through the tools underneath, then forwards one
     // synchronized plan per row to whichever preview tool this mode owns.
     owner = composeComparison(owner, { mode });
+    // The standalone asset tool sits outermost so it can read the current
+    // project context through `animator_project` below it: bridge mode passes
+    // through to the connected editor's own asset handler and no project file
+    // is read or written.
+    owner = composeAssets(owner, { mode });
     const session = createSession({
       tools,
       call: (name, args) => owner.call(name, args),

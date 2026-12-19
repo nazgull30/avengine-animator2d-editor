@@ -29,6 +29,9 @@ const viewSchema = JSON.parse(
   readFileSync(new URL('../../editor/src/bridge/view.schema.json', import.meta.url), 'utf8'),
 );
 
+/** Names live in both modes with one compatible schema. */
+const SHARED_TOOL_NAMES = ['animator_assets'];
+
 /** The tool list without any additive name, i.e. the previous surface. */
 const legacyTools = tools.filter(
   (tool) =>
@@ -39,6 +42,7 @@ const legacyTools = tools.filter(
     !STANDALONE_ONLY_TOOL_NAMES.includes(tool.name) &&
     !STORYBOARD_TOOL_NAMES.includes(tool.name) &&
     !COMPARISON_TOOL_NAMES.includes(tool.name) &&
+    !SHARED_TOOL_NAMES.includes(tool.name) &&
     !ADDITIVE_BRIDGE_TOOL_NAMES.includes(tool.name),
 );
 const KEYS = { text: ['text', 'string'], image: ['data', 'string'] };
@@ -100,7 +104,7 @@ function initializeRequest(id) {
   };
 }
 
-test('declares twenty-three tools: nine legacy, two additive, one checkpoint, one reach, one variant, one standalone-only, one storyboard, one comparison and six bridge-only last', () => {
+test('declares twenty-three tools: nine legacy, two additive, one checkpoint, one reach, one variant, one standalone-only, one storyboard, one comparison, one shared asset and five bridge-only last', () => {
   assert.ok(Array.isArray(tools), 'tools.json must be a JSON array');
   assert.equal(tools.length, 23);
   const names = tools.map((tool) => tool.name);
@@ -113,12 +117,13 @@ test('declares twenty-three tools: nine legacy, two additive, one checkpoint, on
     ...STANDALONE_ONLY_TOOL_NAMES,
     ...STORYBOARD_TOOL_NAMES,
     ...COMPARISON_TOOL_NAMES,
-    ...BRIDGE_ONLY_TOOL_NAMES,
+    ...BRIDGE_ONLY_TOOL_NAMES.slice(0, 3),
+    ...SHARED_TOOL_NAMES,
+    ...BRIDGE_ONLY_TOOL_NAMES.slice(3),
   ]);
   assert.deepEqual(legacyTools.map((tool) => tool.name), [...LEGACY_TOOL_NAMES]);
   assert.deepEqual(ADDITIVE_BRIDGE_TOOL_NAMES, [
     'animator_view',
-    'animator_assets',
     'animator_library',
     'animator_screenshot',
   ]);
@@ -1022,7 +1027,7 @@ function editorSchema(name) {
   );
 }
 
-test('the asset, library and screenshot tools carry the editor schemas verbatim', () => {
+test('the shared asset tool and the bridge library and screenshot tools carry the editor schemas verbatim', () => {
   for (const [toolName, schemaName] of [
     ['animator_assets', 'assets'],
     ['animator_library', 'library'],
@@ -1032,8 +1037,13 @@ test('the asset, library and screenshot tools carry the editor schemas verbatim'
     assert.ok(tool !== undefined, `tools.json is missing ${toolName}`);
     assert.deepEqual(tool.inputSchema, editorSchema(schemaName));
     assert.equal(STANDALONE_TOOL_NAMES.includes(toolName), false);
-    assert.equal(BRIDGE_ONLY_TOOL_NAMES.includes(toolName), true);
     assert.ok(tool.description.length > 20, `${toolName} description is too thin`);
+  }
+  for (const toolName of SHARED_TOOL_NAMES) {
+    assert.equal(BRIDGE_ONLY_TOOL_NAMES.includes(toolName), false, `${toolName} is live in both modes`);
+  }
+  for (const toolName of ['animator_library', 'animator_screenshot']) {
+    assert.equal(BRIDGE_ONLY_TOOL_NAMES.includes(toolName), true);
   }
 });
 
@@ -1454,6 +1464,10 @@ test('the advertised list stays inside its size budget', () => {
   // description and a shared `sample_count` shape (274 B measured on the apply
   // definition) to both projections, so both stay under the same 42 KiB and
   // 66 KiB ceilings without another step instead of hiding the repair switch.
+  // The standalone `animator_assets` branches then join the one shared schema,
+  // 2195 B measured on the bridge projection (69289 B) and nothing on the
+  // legacy one, so only the bridge ceiling takes measured steps: 69 KiB
+  // (70656 B) keeps one compatible schema instead of a second tool name.
   const legacyKiB = 42; // 43008 B; four animator_generate request kinds widen it
   const checkpointKiB = 2; // 2048 B, 191 B of headroom over 1857 B
   const reachKiB = 2; // 2048 B, 953 B of headroom over 1095 B
@@ -1461,7 +1475,7 @@ test('the advertised list stays inside its size budget', () => {
   const storyboardKiB = 4; // 4096 B, the storyboard planner is a compact closed schema
   const comparisonKiB = 4; // 4096 B, the comparison planner is a compact closed schema
   const nativeKiB = 2; // 2048 B, the native preview is a compact closed schema
-  const bridgeKiB = 66; // 67584 B; the generator kinds and the added planners widen it
+  const bridgeKiB = 69; // 70656 B; the shared asset branches widen the bridge surface
   const bridgeSurface = tools.filter((tool) => !STANDALONE_ONLY_TOOL_NAMES.includes(tool.name));
   const bridgeTools = bridgeSurface.filter(
     (tool) =>
@@ -1642,9 +1656,9 @@ test('animator_native_preview is standalone-only, compact and bounded', () => {
 test('session tool names follow the mode and reject the hidden bridge tools', async () => {
   const call = async () => ({ content: [{ type: 'text', text: '{}' }] });
   const standalone = createSession({ tools, call, bridge: false });
-  assert.deepEqual(standalone.toolNames(), [...STANDALONE_TOOL_NAMES, ...TARGET_TOOL_NAMES, ...CHECKPOINT_TOOL_NAMES, ...REACH_TOOL_NAMES, ...VARIANT_TOOL_NAMES, ...STANDALONE_ONLY_TOOL_NAMES, ...STORYBOARD_TOOL_NAMES, ...COMPARISON_TOOL_NAMES]);
+  assert.deepEqual(standalone.toolNames(), [...STANDALONE_TOOL_NAMES, ...TARGET_TOOL_NAMES, ...CHECKPOINT_TOOL_NAMES, ...REACH_TOOL_NAMES, ...VARIANT_TOOL_NAMES, ...STANDALONE_ONLY_TOOL_NAMES, ...STORYBOARD_TOOL_NAMES, ...COMPARISON_TOOL_NAMES, ...SHARED_TOOL_NAMES]);
   const bridge = createSession({ tools, call, bridge: true });
-  assert.deepEqual(bridge.toolNames(), [...STANDALONE_TOOL_NAMES, ...TARGET_TOOL_NAMES, ...CHECKPOINT_TOOL_NAMES, ...REACH_TOOL_NAMES, ...VARIANT_TOOL_NAMES, ...STORYBOARD_TOOL_NAMES, ...COMPARISON_TOOL_NAMES, ...BRIDGE_ONLY_TOOL_NAMES]);
+  assert.deepEqual(bridge.toolNames(), [...STANDALONE_TOOL_NAMES, ...TARGET_TOOL_NAMES, ...CHECKPOINT_TOOL_NAMES, ...REACH_TOOL_NAMES, ...VARIANT_TOOL_NAMES, ...STORYBOARD_TOOL_NAMES, ...COMPARISON_TOOL_NAMES, ...BRIDGE_ONLY_TOOL_NAMES.slice(0, 3), ...SHARED_TOOL_NAMES, ...BRIDGE_ONLY_TOOL_NAMES.slice(3)]);
 
   for (const name of BRIDGE_ONLY_TOOL_NAMES) {
     const response = await standalone.handleLine(
