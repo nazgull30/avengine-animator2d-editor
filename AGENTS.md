@@ -73,6 +73,8 @@ node --test animator/mcp/tests/image-alpha-standalone.mjs
 node --test animator/mcp/tests/standalone-assets.mjs
 node --test animator/mcp/tests/standalone-assembly.mjs
 node --test animator/mcp/tests/standalone-psd.mjs
+node --test animator/mcp/tests/rig-landmarks.test.mjs
+node --test animator/mcp/tests/standalone-rig-from-landmarks.mjs
 export CARGO_TARGET_DIR="$PWD/runs/animator/target"
 cargo test --locked --manifest-path animator/Cargo.toml
 cargo test --offline --manifest-path consumers/native-preview/Cargo.toml
@@ -84,7 +86,7 @@ Parity against the removed Rust implementation is differential and read-only: po
 
 The aligned native and browser comparison is two steps: capture the committed case manifest through one browser package, `NODE_PATH="<playwright-modules>" node animator/crates/wasm-render/tests/browser_frame_parity.mjs runs/browser-frame-parity --renderer webgpu --package "$PWD/runs/wasm-render"`, then compare that capture on Metal with `cargo run --offline --manifest-path consumers/native-frame-parity/Cargo.toml --bin browser-frame-parity -- compare webgpu runs/browser-frame-parity`. The crate's device-free rules run as `cargo test --offline --manifest-path consumers/native-frame-parity/Cargo.toml`, the independent browser stage coverage on both packages is `node tests/browser-renderer-compatibility.mjs ../../runs/browser-compatibility` from `animator/editor`, and each check skips or reports its own gap rather than weakening the tolerances documented in [the parity guide](consumers/native-frame-parity/README.md).
 
-Run browser tests from `animator/editor` with Playwright and Chromium. Pick the matching `tests/*.mjs` command from the [editor guide](animator/editor/README.md) and write captures under `runs/`. For documentation changes, check relative links, asset paths and `git diff --check`.
+Run browser tests from `animator/editor` with Playwright and Chromium. Pick the matching `tests/*.mjs` command from the [editor guide](animator/editor/README.md) and write captures under `runs/`. The Setup auto-rig panel's real Chromium workflow is `node tests/auto-rig.mjs ../../runs/auto-rig` from `animator/editor` after a build, covering the landmark draft, read-only preview, stale invalidation, the explicit empty-selection refusal, optional two-bone IK, one-undo apply, lock preservation and both interface languages. For documentation changes, check relative links, asset paths and `git diff --check`.
 
 To serialize a build with a timeout, use the [build guard](scripts/with-build-slot.sh) with absolute paths.
 

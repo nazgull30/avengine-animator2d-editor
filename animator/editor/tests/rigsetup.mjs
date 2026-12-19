@@ -48,6 +48,75 @@ try {
         : value && typeof value === "object"
           ? Object.fromEntries(Object.entries(value).map(([key, entry]) => [key, rounded(entry)]))
           : value;
+  /** Two frames, so the stage has repainted its published camera. */
+  const settle = () =>
+    page.evaluate(
+      () =>
+        new Promise((resolve) =>
+          requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+        ),
+    );
+  /** World matrix of every node, composed exactly like the runtime composes it. */
+  function worlds(nodes) {
+    const byId = new Map(nodes.map((node) => [node.id, node]));
+    const out = new Map();
+    const solve = (node) => {
+      const known = out.get(node.id);
+      if (known) return known;
+      const local = node.local;
+      const cos = Math.cos(local.rotation_rad);
+      const sin = Math.sin(local.rotation_rad);
+      const own = {
+        m11: cos * local.scale.x,
+        m12: -sin * local.scale.y,
+        m21: sin * local.scale.x,
+        m22: cos * local.scale.y,
+        tx: local.translation.x,
+        ty: local.translation.y,
+      };
+      const parent = node.parent === null ? undefined : byId.get(node.parent);
+      const world = parent
+        ? (() => {
+            const p = solve(parent);
+            return {
+              m11: p.m11 * own.m11 + p.m12 * own.m21,
+              m12: p.m11 * own.m12 + p.m12 * own.m22,
+              m21: p.m21 * own.m11 + p.m22 * own.m21,
+              m22: p.m21 * own.m12 + p.m22 * own.m22,
+              tx: p.m11 * own.tx + p.m12 * own.ty + p.tx,
+              ty: p.m21 * own.tx + p.m22 * own.ty + p.ty,
+            };
+          })()
+        : own;
+      out.set(node.id, world);
+      return world;
+    };
+    for (const node of nodes) solve(node);
+    return out;
+  }
+  /** The camera the stage published for the frame it drew. */
+  const stageView = async () => {
+    await settle();
+    const raw = await page.locator(".webgpuStage").getAttribute("data-view");
+    assert(raw, "the stage publishes the camera it drew with");
+    return JSON.parse(raw);
+  };
+  /** Labels and selectors that overflow their label or leave the panel. */
+  const clippedControls = () =>
+    panel.evaluate((root) => {
+      const edge = root.getBoundingClientRect();
+      return [...root.querySelectorAll("label, select")]
+        .filter((element) => {
+          const box = element.getBoundingClientRect();
+          if (box.right > edge.right + 1 || box.left < edge.left - 1) return true;
+          const text = [...element.childNodes].find((node) => node.nodeType === 3);
+          if (!text) return element.scrollWidth > element.clientWidth + 1;
+          const range = document.createRange();
+          range.selectNodeContents(text);
+          return range.getBoundingClientRect().width > box.width + 1;
+        })
+        .map((element) => element.getAttribute("name") ?? element.tagName);
+    });
   const save = async (label) => {
     const pending = page.waitForEvent("download");
     await click("Save JSON");
@@ -91,6 +160,42 @@ try {
     await mirror(axis);
     assert.deepEqual(await save(`orbit-restored-${axis}`), orbit);
   }
+
+  // The whole rig reflects about Y, the user camera survives the mirror, and an
+  // explicit Fit frames it: no automatic refit may replace a hand-set view.
+  await page.getByRole("button", { name: "Zoom in", exact: true }).click();
+  const userView = await stageView();
+  await mirror("y");
+  const reflected = await save("orbit-mirror-y");
+  const beforeWorlds = worlds(orbit.skeleton.nodes);
+  const afterWorlds = worlds(reflected.skeleton.nodes);
+  for (const node of orbit.skeleton.nodes) {
+    const before = beforeWorlds.get(node.id);
+    const after = afterWorlds.get(node.id);
+    assert.ok(before, `${node.id} has a world before the mirror`);
+    assert.ok(after, `${node.id} survives the mirror`);
+    const near = (actual, expected) =>
+      assert.ok(
+        Math.abs(actual - expected) <= 1e-6,
+        `${node.id} reflected: ${actual} is ${Math.abs(actual - expected)} away from ${expected}`,
+      );
+    near(after.tx, before.tx);
+    near(after.ty, -before.ty);
+    near(after.m11, before.m11);
+    near(after.m12, before.m12);
+    near(after.m21, -before.m21);
+    near(after.m22, -before.m22);
+  }
+  const mirroredView = await stageView();
+  assert.deepEqual(mirroredView, userView, "a mirror leaves the user camera where it was");
+  await capture("orbit-mirror-y-user-camera");
+  await click("Fit");
+  const fittedView = await stageView();
+  assert.notDeepEqual(fittedView, userView, "Fit is the explicit camera request");
+  assert.deepEqual(await clippedControls(), [], "no skeleton control is clipped");
+  await capture("orbit-mirror-y-fit");
+  await click("Undo");
+  assert.deepEqual(await save("orbit-mirror-y-undo"), orbit);
   const rotationFlag = page.getByLabel("Inherit rotation", { exact: true });
   const scaleFlag = page.getByLabel("Inherit scale", { exact: true });
   await rotationFlag.uncheck();
@@ -156,6 +261,34 @@ try {
   await input("y").fill("40");
   await click("Apply joint");
   await capture("hierarchy");
+  // Safe deletion: one safe leaf, one explicit confirmation, one undo step.
+  // A locked joint and a joint with children refuse before the command runs.
+  await click("Hand");
+  const beforeDelete = await save("delete-before");
+  assert.equal(await button("Delete joint").isDisabled(), false);
+  await click("Delete joint");
+  await panel
+    .getByText("Delete this joint? The parent stays selected and Undo restores it.", { exact: true })
+    .waitFor();
+  await capture("delete-confirmation");
+  await click("Confirm delete");
+  const deleted = await save("delete-leaf");
+  assert.equal(deleted.skeleton.nodes.some((node) => node.id === "joint_2"), false);
+  assert.equal(await input("name").inputValue(), "Arm");
+  await click("Undo");
+  assert.deepEqual(rounded(await save("delete-undo")), rounded(beforeDelete));
+  await click("Arm");
+  assert.equal(await button("Delete joint").isDisabled(), true);
+  assert.match(await panel.innerText(), /Move or delete child joints first/);
+  await select("Root");
+  assert.equal(await button("Delete joint").isDisabled(), true);
+  assert.match(await panel.innerText(), /Root joints cannot be deleted/);
+  await click("Hand");
+  await click("Lock joint");
+  assert.equal(await button("Delete joint").isDisabled(), true);
+  assert.match(await panel.innerText(), /Unlock this joint before deleting it/);
+  await click("Unlock joint");
+  assert.equal(await button("Delete joint").isDisabled(), false);
   await click("Hand");
   await input("parent").selectOption("root");
   await input("keepChildren").uncheck(); // Legacy local-space workflow.

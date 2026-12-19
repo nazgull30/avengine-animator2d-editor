@@ -260,3 +260,168 @@ fn a_locked_joint_survives_the_rerun() {
     assert_eq!(hand["rest"]["translation"], json!({ "x": 14.0, "y": 0.0 }));
     assert_eq!(hand["length"], 14.0);
 }
+
+const ORBIT: &str = "../../editor/demo/orbit.json";
+
+fn sample_of(animator: &AnimatorWasm, orbit: &Value) -> Value {
+    let envelope = parse(
+        &animator.sample_json(&json!({ "skin": orbit["default_skin"], "time_s": 0.0 }).to_string()),
+    );
+    assert_eq!(envelope["ok"], true, "the project samples: {envelope}");
+    envelope["sample"].clone()
+}
+
+/// The Setup panel draft over one project: one anchor per slot bone at its
+/// rest origin, in document order, carrying only an id and a position.
+fn panel_anchors(sample: &Value, orbit: &Value) -> Value {
+    let mut anchors: Vec<Value> = Vec::new();
+    let mut seen: Vec<&str> = Vec::new();
+    for slot in orbit["slots"].as_array().expect("slots") {
+        let bone = slot["bone"].as_str().expect("bone");
+        if seen.contains(&bone) {
+            continue;
+        }
+        seen.push(bone);
+        let world = sample["nodes"]
+            .as_array()
+            .expect("nodes")
+            .iter()
+            .find(|node| node["id"] == bone)
+            .expect("every slot bone samples")["world"]
+            .clone();
+        anchors.push(json!({ "id": bone, "x": world["tx"], "y": world["ty"] }));
+    }
+    json!(anchors)
+}
+
+fn same(left: f64, right: f64) -> bool {
+    (left - right).abs() < 1e-9
+}
+
+fn number(value: &Value, path: &[&str]) -> f64 {
+    path.iter()
+        .fold(value, |node, key| &node[*key])
+        .as_f64()
+        .unwrap_or_else(|| panic!("{} is a number", path.join(".")))
+}
+
+/// The panel sends positions only, so an apply over an already rigged project
+/// must keep every authored rest transform instead of re-aiming a bone.
+#[test]
+fn the_panel_draft_over_orbit_keeps_the_authored_rest_pose() {
+    let orbit = read(ORBIT);
+    let mut animator = AnimatorWasm::new();
+    let loaded = parse(&animator.load_json(&orbit.to_string()));
+    assert_eq!(loaded["ok"], true, "Orbit loads: {loaded}");
+    let before = sample_of(&animator, &orbit);
+    let anchors = panel_anchors(&before, &orbit);
+
+    let preview = parse(&animator.rig_from_landmarks_preview_json(
+        &json!({ "anchors": anchors }).to_string(),
+    ));
+    assert_eq!(preview["ok"], true, "the panel draft previews: {preview}");
+    let authored = |id: &str| -> Value {
+        orbit["skeleton"]["nodes"]
+            .as_array()
+            .expect("nodes")
+            .iter()
+            .find(|node| node["id"] == id)
+            .expect("node")
+            .clone()
+    };
+    let nodes = preview["plan"]["nodes"].as_array().expect("nodes");
+    for node in nodes {
+        let id = node["id"].as_str().expect("id");
+        let rest = &authored(id)["rest"];
+        assert_eq!(node["action"], "update", "{id} updates in place");
+        assert_eq!(node["inferred_parent"], true, "{id} infers its parent");
+        assert!(
+            same(number(node, &["rest", "rotation_rad"]), number(rest, &["rotation_rad"])),
+            "{id} keeps its authored rest rotation: {} != {}",
+            node["rest"]["rotation_rad"],
+            rest["rotation_rad"]
+        );
+        assert!(
+            same(number(node, &["rest", "scale", "x"]), number(rest, &["scale", "x"]))
+                && same(number(node, &["rest", "scale", "y"]), number(rest, &["scale", "y"])),
+            "{id} keeps its authored rest scale"
+        );
+    }
+    let forearm = nodes
+        .iter()
+        .find(|node| node["id"] == "forearm.R")
+        .expect("forearm.R is planned");
+    assert!(
+        same(number(forearm, &["rest", "rotation_rad"]), 1.605_702_911_834_783),
+        "forearm.R keeps its 92 degree rest rotation, got {}",
+        forearm["rest"]["rotation_rad"]
+    );
+
+    let revision = preview["revision"].as_u64().expect("revision");
+    let applied = parse(&animator.rig_from_landmarks_apply_json(
+        &json!({ "base_revision": revision, "anchors": anchors }).to_string(),
+    ));
+    assert_eq!(applied["ok"], true, "the panel draft applies: {applied}");
+    let after = sample_of(&animator, &orbit);
+    for node in before["nodes"].as_array().expect("nodes") {
+        let id = node["id"].as_str().expect("id");
+        let now = after["nodes"]
+            .as_array()
+            .expect("nodes")
+            .iter()
+            .find(|entry| entry["id"] == id)
+            .expect("every joint survives");
+        for key in ["m11", "m12", "m21", "m22", "tx", "ty"] {
+            assert!(
+                same(number(node, &["world", key]), number(now, &["world", key])),
+                "{id} world {key} after the apply: {} -> {}",
+                node["world"][key],
+                now["world"][key]
+            );
+        }
+    }
+    // Artwork hangs off its bone, so a preserved bone keeps its attachment
+    // matrix: the forearm shift the browser captures showed is zero here.
+    for draw in before["drawables"].as_array().expect("drawables") {
+        let slot = draw["slot"].as_str().expect("slot");
+        let now = after["drawables"]
+            .as_array()
+            .expect("drawables")
+            .iter()
+            .find(|entry| entry["slot"] == slot)
+            .expect("every slot survives");
+        for key in ["m11", "m12", "m21", "m22", "tx", "ty"] {
+            assert!(
+                same(
+                    number(draw, &["attachment_world", key]),
+                    number(now, &["attachment_world", key])
+                ),
+                "{slot} attachment {key}: {} -> {}",
+                draw["attachment_world"][key],
+                now["attachment_world"][key]
+            );
+        }
+    }
+
+    // An anchor that does name an orientation still wins over the authored one.
+    let mut oriented = panel_anchors(&before, &orbit);
+    for anchor in oriented.as_array_mut().expect("anchors") {
+        if anchor["id"] == "forearm.R" {
+            anchor["rotation_rad"] = json!(0.5);
+        }
+    }
+    let explicit = parse(&animator.rig_from_landmarks_preview_json(
+        &json!({ "anchors": oriented }).to_string(),
+    ));
+    let planned = explicit["plan"]["nodes"]
+        .as_array()
+        .expect("nodes")
+        .iter()
+        .find(|node| node["id"] == "forearm.R")
+        .expect("forearm.R is planned");
+    assert!(
+        same(number(planned, &["rest", "rotation_rad"]), 0.5),
+        "an explicit anchor orientation wins: {}",
+        planned["rest"]["rotation_rad"]
+    );
+}

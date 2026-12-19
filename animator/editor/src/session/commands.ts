@@ -650,6 +650,13 @@ export type LandmarkProposalsEnvelope =
     } & import("./types").LandmarkProposals)
   | FailureEnvelope;
 
+export type RigFromLandmarksEnvelope =
+  | ({
+      ok: true;
+      revision: number;
+    } & { plan: import("./types").RigPlan })
+  | FailureEnvelope;
+
 export type ContactPointsEnvelope =
   | ({
       ok: true;

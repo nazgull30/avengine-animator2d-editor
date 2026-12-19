@@ -46,6 +46,19 @@ export function installTooltips(root: HTMLElement) {
   let timer = 0;
   let leaveTimer = 0;
   let keyboard = true;
+  /**
+   * The button the current hover hint was started for.
+   *
+   * A hint follows real pointer movement, never a hover the browser
+   * re-targeted because the page changed under a still pointer: closing a
+   * modal dialog makes the launcher beneath the cursor the hovered button,
+   * and a hint raised there is noise for the person and paint over the stage
+   * frame a browser check captures. Recording the button also keeps movement
+   * inside one button from restarting its delay, and it survives a dismissal so
+   * a hint dismissed by a press does not return until the pointer leaves and
+   * comes back.
+   */
+  let startedFor: HTMLButtonElement | undefined;
   const titles = new MutationObserver(() => {
     if (hovered?.title) suppress(hovered);
   });
@@ -142,6 +155,7 @@ export function installTooltips(root: HTMLElement) {
     hide();
     if (!describe(button, button.title || savedTitle)) return;
     if (!focus) suppress(button);
+    startedFor = button;
     active = button;
     observer.observe(button, {
       attributes: true,
@@ -168,15 +182,15 @@ export function installTooltips(root: HTMLElement) {
   }
   tip.onpointerenter = () => clearTimeout(leaveTimer);
   tip.onpointerleave = leave;
-  root.addEventListener("pointerover", (e) => {
+  // A hint follows real pointer movement. `pointerover` also fires when the
+  // page changes under a still pointer (closing a dialog re-targets hover to
+  // the launcher), so it is not the trigger: only `pointermove` means a person
+  // moved onto the button. The button a shown or pending hint belongs to is
+  // skipped, so moving inside one button does not restart its delay.
+  root.addEventListener("pointermove", (e) => {
+    if (e.pointerType === "touch" || e.buttons) return;
     const button = buttonAt(e.target);
-    if (
-      !button ||
-      e.pointerType === "touch" ||
-      e.buttons ||
-      button === buttonAt(e.relatedTarget)
-    )
-      return;
+    if (!button || button === startedFor) return;
     begin(button, false);
   });
   root.addEventListener("pointerout", (e) => {
@@ -184,6 +198,8 @@ export function installTooltips(root: HTMLElement) {
     if (!button || button === buttonAt(e.relatedTarget)) return;
     if (button === hovered) suppress();
     if (button === active) leave();
+    // The pointer left, so a later move back onto the button is a new hover.
+    if (button === startedFor) startedFor = undefined;
   });
   root.addEventListener("focusin", (e) => {
     const button = buttonAt(e.target);
