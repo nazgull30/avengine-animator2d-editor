@@ -74,11 +74,12 @@ export const LAUNCHER_FILES = [
  * and `preview.mjs` hold the composed IK reach and preview helpers,
  * `native-preview.mjs` owns the standalone native sidecar call,
  * `native-preview-discovery.mjs` finds that sidecar and probes it,
- * `parametric-motion.mjs` resolves rig roles and builds the standalone
- * parametric motion and pose-preset payloads, `project.mjs` owns the opt-in
- * filesystem project root and its atomic save, that `assets.mjs` binds project
- * images through with `image-alpha.mjs`, and `storyboard.mjs` with
- * `storyboard-detail.mjs` plans and details one bounded contact sheet over
+ * `motion-library.mjs` is the standalone file-backed snapshot store over one
+ * host-named project root, `project.mjs` owns the opt-in filesystem project
+ * root and its atomic save, that `assets.mjs` binds project images through with
+ * `image-alpha.mjs`, `parametric-motion.mjs` resolves rig roles and builds the
+ * standalone parametric motion and pose-preset payloads, and `storyboard.mjs`
+ * with `storyboard-detail.mjs` plans and details one bounded contact sheet over
  * `frame-selection.mjs`, `image-labels.mjs` and the `comparison.mjs` report.
  * `bridge.mjs` with its two helper modules is the live-browser transport the
  * launcher starts in bridge mode; `server.mjs` imports it by name, so it is
@@ -97,10 +98,11 @@ export const MCP_FILES = [
   "preview.mjs",
   "native-preview.mjs",
   "native-preview-discovery.mjs",
-  "parametric-motion.mjs",
+  "motion-library.mjs",
   "project.mjs",
   "assets.mjs",
   "image-alpha.mjs",
+  "parametric-motion.mjs",
   "storyboard.mjs",
   "storyboard-detail.mjs",
   "frame-selection.mjs",

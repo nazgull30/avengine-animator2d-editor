@@ -1,11 +1,11 @@
 //! Advertised tool surface for the Node stdio server.
 //!
-//! `tools.json` is the single copy of the twenty-five `tools/list` definitions:
+//! `tools.json` is the single copy of the twenty-four `tools/list` definitions:
 //! the nine legacy standalone tools, the two additive target tools, the
-//! checkpoint, IK reach, motion variant, standalone native preview, parametric
-//! motion, storyboard, comparison and filesystem project tools, then the
-//! bridge-only entries last
-//! (the previous transport tools and the additive live-view tool). These checks keep
+//! checkpoint, IK reach, motion variant, standalone native preview and motion
+//! library tools, the storyboard planner, the comparison planner and the
+//! filesystem project tool, then the bridge-only entries last (the previous
+//! transport tools and the additive live-view tool). These checks keep
 //! it structurally valid, keep the shared `$defs` reference block resolvable and
 //! bounded, and — when `AVENGINE_ANIMATOR_MCP_BIN` points at a server binary —
 //! keep the legacy tool names byte-for-byte identical to what the previous
@@ -107,9 +107,9 @@ function initializeRequest(id) {
   };
 }
 
-test('declares the advertised tools in stable mode order: nine legacy, two additive, one checkpoint, one reach, one variant, one standalone-only, one parametric motion, one storyboard, one comparison, one project, one shared asset and five bridge-only last', () => {
+test('declares the advertised tools in stable mode order: nine legacy, two additive, one checkpoint, one reach, one variant, two standalone-only, one parametric motion, one storyboard, one comparison, one project, one shared asset and five bridge-only last', () => {
   assert.ok(Array.isArray(tools), 'tools.json must be a JSON array');
-  assert.equal(tools.length, 25);
+  assert.equal(tools.length, 26);
   const names = tools.map((tool) => tool.name);
   assert.deepEqual(names, [
     ...STANDALONE_TOOL_NAMES,
@@ -1358,6 +1358,7 @@ test('the advertised list stays inside its size budget', () => {
   const checkpointCount = CHECKPOINT_TOOL_NAMES.length;
   const reachCount = REACH_TOOL_NAMES.length;
   const variantCount = VARIANT_TOOL_NAMES.length;
+  // Two standalone-only tools live in this block; each is budgeted on its own.
   const nativeCount = STANDALONE_ONLY_TOOL_NAMES.length;
   const motionCount = MOTION_TOOL_NAMES.length;
   const standalone = JSON.stringify(tools.slice(0, legacyCount));
@@ -1378,19 +1379,15 @@ test('the advertised list stays inside its size budget', () => {
     ),
   );
   const native = JSON.stringify(
-    tools.slice(
-      legacyCount + additiveCount + checkpointCount + reachCount + variantCount,
-      legacyCount + additiveCount + checkpointCount + reachCount + variantCount + nativeCount,
-    ),
+    tools.filter((tool) => tool.name === 'animator_native_preview'),
+  );
+  const library = JSON.stringify(
+    tools.filter((tool) => tool.name === 'animator_motion_library'),
   );
   // The parametric motion tool is advertised alone in standalone mode and is
   // budgeted on its own 2 KiB increment like the other additive owners.
-  const motion = JSON.stringify(
-    tools.slice(
-      legacyCount + additiveCount + checkpointCount + reachCount + variantCount + nativeCount,
-      legacyCount + additiveCount + checkpointCount + reachCount + variantCount + nativeCount + motionCount,
-    ),
-  );
+  const motion = JSON.stringify(tools.filter((tool) => MOTION_TOOL_NAMES.includes(tool.name)));
+  assert.equal(motionCount, 1);
   // The nine legacy tools keep one compact shared `$defs` block with every
   // command variant closed and bounded. It carries the mesh weight, linked
   // mesh, mesh vertex, sparse mesh deformation, mesh diagonal flip, mesh
@@ -1494,6 +1491,7 @@ test('the advertised list stays inside its size budget', () => {
   const storyboardKiB = 4; // 4096 B, the storyboard planner is a compact closed schema
   const comparisonKiB = 4; // 4096 B, the comparison planner is a compact closed schema
   const nativeKiB = 2; // 2048 B, the native preview is a compact closed schema
+  const libraryKiB = 6; // 6144 B, the motion library advertises one closed shape per action
   const bridgeKiB = 78; // 79872 B; the shared asset branches, project and motion tools widen it
   const motionKiB = 2; // 2048 B, the parametric motion tool is a compact closed schema
   const bridgeSurface = tools.filter(
@@ -1562,6 +1560,11 @@ test('the advertised list stays inside its size budget', () => {
   assert.ok(
     native.length < nativeKiB * 1024,
     `the standalone native preview tool grew to ${native.length} B`,
+  );
+  assert.ok(motion.length < motionKiB * 1024, `the parametric motion tool grew to ${motion.length} B`);
+  assert.ok(
+    library.length < libraryKiB * 1024,
+    `the standalone motion library tool grew to ${library.length} B`,
   );
   assert.ok(motion.length < motionKiB * 1024, `the parametric motion tool grew to ${motion.length} B`);
   assert.ok(
@@ -1837,7 +1840,17 @@ test('protocol responses match the previous server binary for the same script', 
         legacyTools.filter((tool) => !BRIDGE_ONLY_TOOL_NAMES.includes(tool.name)),
         'the legacy projection is not byte-equal',
       );
-      assert.equal(projected.length + TARGET_TOOL_NAMES.length + CHECKPOINT_TOOL_NAMES.length + REACH_TOOL_NAMES.length, mineReply.result.tools.length);
+      assert.equal(
+        projected.length +
+          TARGET_TOOL_NAMES.length +
+          CHECKPOINT_TOOL_NAMES.length +
+          REACH_TOOL_NAMES.length +
+          VARIANT_TOOL_NAMES.length +
+          STANDALONE_ONLY_TOOL_NAMES.length +
+          STORYBOARD_TOOL_NAMES.length +
+          COMPARISON_TOOL_NAMES.length,
+        mineReply.result.tools.length,
+      );
       comparable = { ...mineReply, result: { ...mineReply.result, tools: projected } };
     }
     assert.deepEqual(comparable, theirs[reply], `reply ${reply + 1} differs`);
