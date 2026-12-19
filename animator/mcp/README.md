@@ -798,11 +798,16 @@ leaves their bytes on disk, and reopening that edit and saving it is
 byte-identical to the reopened export. Both revision refusals are covered
 there with the shared convention: `expected` is the requested revision and
 `actual` is the current one, whether the refusal comes from `animator_rig` or
-from a project save. The browser-side half of the same handoff is
+from a project save. The same run covers an agent-authored contour mesh: its
+selective weights and locked vertices survive a person's one-vertex save, a
+reanalysis keeps every weight and lock, a stale mesh paint is refused with the
+same pair, and one undo restores the reopened mesh while a fresh reopen and
+save stays byte-identical. The browser-side half of the same handoff is
 [`../editor/tests/agent-handoff.mjs`](../editor/tests/agent-handoff.mjs), which
 opens the saved folder in Chromium, makes a joint correction and lock through
-the Setup panel, saves, and lets a fresh stdio session reopen and reanalyse
-it before the editor reopens and verifies both.
+the Setup panel, edits one mesh weight and locks that vertex, saves, and lets
+a fresh stdio session reopen, reanalyse and paint one vertex before the
+editor reopens and verifies both.
 
 ## Storyboarding a clip
 

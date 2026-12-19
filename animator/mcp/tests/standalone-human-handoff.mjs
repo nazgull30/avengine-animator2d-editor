@@ -30,7 +30,11 @@
 //   7. a save after the person's second edit is refused as `external_edit` and
 //      leaves those bytes on disk, so a session never overwrites a human save;
 //   8. reopening that edit and saving it is byte-identical to the reopened
-//      export, so the agent adds no churn to what the person wrote.
+//      export, so the agent adds no churn to what the person wrote;
+//   9. an agent-authored contour mesh keeps its selective weights and locked
+//      vertices through a person's one-vertex save, a reanalysis and a fresh
+//      reopen, and a stale mesh paint, one atomic undo and a byte-identical
+//      resave behave like every other edit.
 //
 // Run with: node --test animator/mcp/tests/standalone-human-handoff.mjs
 
@@ -46,6 +50,18 @@ const read = (path) => JSON.parse(readFileSync(new URL(path, import.meta.url), "
 
 const SYMMETRIC = read("./fixtures/rig-from-landmarks/symmetric-humanoid.json");
 const BASE_DOCUMENT = read("../../crates/schema/tests/fixtures/rig_v2.json");
+
+/** A four-by-four coverage mask with cut corners, the probe mesh's contour. */
+const ALPHA = Object.freeze({
+  width: 4,
+  height: 4,
+  threshold: 0.5,
+  grid_step: 1,
+  coverage: [0, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 1, 0],
+});
+const MESH_SLOT = "body_slot";
+const MESH_PART = "probe.body";
+const MESH_ASSET = "probe";
 
 const PROJECT_FILE = "animator.ron";
 
@@ -113,6 +129,42 @@ function changedNodes(before, after) {
   }
   for (const id of right.keys()) if (!left.has(id)) changed.push(id);
   return changed.sort();
+}
+
+/** The probe mesh attachment's kind, or undefined when it is missing. */
+function meshKindOf(document) {
+  for (const skin of document.skins)
+    for (const slot of skin.slots)
+      for (const attachment of slot.attachments)
+        if (attachment.id === MESH_PART) return attachment.kind;
+  return undefined;
+}
+
+const weightsOf = (kind, bone) =>
+  kind.bone_influences.find((influence) => influence.bone === bone).weights;
+
+/** Vertex indices whose influence values differ between two mesh kinds. */
+function changedVertices(before, after) {
+  const bones = [
+    ...new Set(
+      [...before.bone_influences, ...after.bone_influences].map((row) => row.bone),
+    ),
+  ].sort();
+  const share = (kind, vertex, bone) => {
+    const row = kind.bone_influences.find((entry) => entry.bone === bone);
+    return row ? (row.weights[vertex] ?? 0) : 0;
+  };
+  const count = Math.max(before.vertices.length, after.vertices.length);
+  const changed = [];
+  for (let vertex = 0; vertex < count; vertex += 1)
+    if (
+      bones.some(
+        (bone) =>
+          Math.abs(share(before, vertex, bone) - share(after, vertex, bone)) > 1e-9,
+      )
+    )
+      changed.push(vertex);
+  return changed;
 }
 
 /** Largest rest-world pivot drift of any node against a reference document. */
@@ -450,5 +502,195 @@ describe("human and standalone agent project handoff", () => {
     assert.equal(stale.error.actual, 0);
     assert.equal(stale.error.code, "revision_conflict");
     assert.equal(await projectFile(), reopenedText);
+  });
+
+  test("mesh weights and locked vertices survive the file handoff", async () => {
+    // The agent authors a probe mesh on the rigged body slot, paints three
+    // vertices selectively and locks two cells, then saves the folder.
+    const before = await exported(agent);
+    const meshBase = await agent.call("animator_apply", {
+      base_revision: before.revision,
+      command: {
+        type: "create_image_attachment",
+        slot: MESH_SLOT,
+        id: MESH_PART,
+        name: "Probe body",
+        asset: MESH_ASSET,
+        region: [0, 0, 4, 4],
+        size: { x: 4, y: 4 },
+      },
+    });
+    assert.equal(meshBase.ok, true, JSON.stringify(meshBase.error));
+    const contour = await agent.call("animator_mesh", {
+      operation: "contour",
+      base_revision: meshBase.revision,
+      slot: MESH_SLOT,
+      attachment: MESH_PART,
+      alpha: ALPHA,
+      chain: ["torso", "chest"],
+    });
+    assert.equal(contour.ok, true, JSON.stringify(contour.error));
+    const painted = await agent.call("animator_mesh", {
+      operation: "paint",
+      base_revision: contour.revision,
+      slot: MESH_SLOT,
+      attachment: MESH_PART,
+      vertices: [0, 1, 2],
+      bone_influences: [
+        { bone: "torso", weights: [0, 0.6, 0.3] },
+        { bone: "chest", weights: [1, 0.4, 0.7] },
+      ],
+    });
+    assert.equal(painted.ok, true, JSON.stringify(painted.error));
+    const locked = await agent.call("animator_mesh", {
+      operation: "locks",
+      base_revision: painted.revision,
+      slot: MESH_SLOT,
+      attachment: MESH_PART,
+      locks: [{ bone: "chest", vertices: [0, 1] }],
+    });
+    assert.equal(locked.ok, true, JSON.stringify(locked.error));
+    assert.equal(locked.locked_cells, 2);
+    const authored = await exported(agent);
+    const agentKind = meshKindOf(authored.document);
+    const saved = await agent.call("animator_project", {
+      operation: "save",
+      base_revision: locked.revision,
+    });
+    assert.equal(saved.ok, true, JSON.stringify(saved.error));
+    assert.equal(await projectFile(), authored.text);
+
+    // The person reopens that text, moves exactly one vertex and locks it.
+    const humanDocument = clone(JSON.parse(await projectFile()));
+    const humanKind = meshKindOf(humanDocument);
+    weightsOf(humanKind, "torso")[3] = 0.5;
+    weightsOf(humanKind, "chest")[3] = 0.5;
+    humanKind.bone_weight_locks = [{ bone: "chest", vertices: [0, 1, 3] }];
+    const humanText = textOf(humanDocument);
+    await writeFile(projectPath, humanText);
+
+    // A fresh session reopens the person's edit and reanalyses the rig.
+    const reopened = await agent.call("animator_project", {
+      operation: "open",
+      path: PROJECT_FILE,
+    });
+    assert.equal(reopened.ok, true, JSON.stringify(reopened.error));
+    const reopenedFile = await exported(agent);
+    const reopenedKind = meshKindOf(reopenedFile.document);
+    assert.deepEqual(changedVertices(agentKind, reopenedKind), [3]);
+    assert.ok(Math.abs(weightsOf(reopenedKind, "torso")[3] - 0.5) <= 1e-9);
+    assert.ok(Math.abs(weightsOf(reopenedKind, "chest")[3] - 0.5) <= 1e-9);
+    assert.deepEqual(reopenedKind.bone_weight_locks, [
+      { bone: "chest", vertices: [0, 1, 3] },
+    ]);
+
+    const reanalysed = await agent.call("animator_rig", {
+      operation: "apply",
+      base_revision: reopened.revision,
+      ...rigBody(anchorsFrom(reopenedFile.document)),
+    });
+    assert.equal(reanalysed.ok, true, JSON.stringify(reanalysed.error));
+    const afterReanalysis = await exported(agent);
+    assert.deepEqual(
+      changedVertices(meshKindOf(afterReanalysis.document), reopenedKind),
+      [],
+      "reanalysis keeps every mesh weight",
+    );
+    assert.deepEqual(
+      meshKindOf(afterReanalysis.document).bone_weight_locks,
+      reopenedKind.bone_weight_locks,
+      "reanalysis keeps every locked vertex",
+    );
+
+    // A stale mesh write is refused with the shared expected/actual pair and
+    // leaves the person's file untouched.
+    const fileBefore = await projectFile();
+    const stale = await refuse(agent, "animator_mesh", {
+      operation: "paint",
+      base_revision: afterReanalysis.revision + 1,
+      slot: MESH_SLOT,
+      attachment: MESH_PART,
+      vertices: [4],
+      bone_influences: [
+        { bone: "torso", weights: [0.25] },
+        { bone: "chest", weights: [0.75] },
+      ],
+    });
+    assert.equal(stale.error.code, "stale_revision");
+    assert.equal(stale.error.expected, afterReanalysis.revision + 1);
+    assert.equal(stale.error.actual, afterReanalysis.revision);
+    assert.equal(await projectFile(), fileBefore, "a refused mesh write leaves the file");
+
+    // One selective paint changes exactly the selected vertex.
+    const paintedMesh = await agent.call("animator_mesh", {
+      operation: "paint",
+      base_revision: reanalysed.revision,
+      slot: MESH_SLOT,
+      attachment: MESH_PART,
+      vertices: [4],
+      bone_influences: [
+        { bone: "torso", weights: [0.25] },
+        { bone: "chest", weights: [0.75] },
+      ],
+    });
+    assert.equal(paintedMesh.ok, true, JSON.stringify(paintedMesh.error));
+    const paintedFile = await exported(agent);
+    assert.deepEqual(
+      changedVertices(reopenedKind, meshKindOf(paintedFile.document)),
+      [4],
+      "the paint touches only its selected vertex",
+    );
+    assert.deepEqual(
+      meshKindOf(paintedFile.document).bone_weight_locks,
+      reopenedKind.bone_weight_locks,
+    );
+
+    // One undo restores the reanalysed document exactly; redo returns the paint.
+    const undone = await agent.call("animator_undo", { base_revision: paintedMesh.revision });
+    assert.equal(undone.ok, true, JSON.stringify(undone.error));
+    const restored = await exported(agent);
+    assert.deepEqual(
+      restored.document,
+      afterReanalysis.document,
+      firstDifference(restored.document, afterReanalysis.document),
+    );
+    const redone = await agent.call("animator_redo", { base_revision: undone.revision });
+    assert.equal(redone.ok, true, JSON.stringify(redone.error));
+    assert.deepEqual(
+      meshKindOf((await exported(agent)).document),
+      meshKindOf(paintedFile.document),
+    );
+
+    // The agent saves the paint, and a fresh session reopens it unchanged.
+    const meshSaved = await agent.call("animator_project", {
+      operation: "save",
+      base_revision: redone.revision,
+    });
+    assert.equal(meshSaved.ok, true, JSON.stringify(meshSaved.error));
+    const savedText = await projectFile();
+    assert.equal(savedText, (await exported(agent)).text);
+
+    const fresh = await connect();
+    try {
+      const opened = await fresh.call("animator_project", {
+        operation: "open",
+        path: PROJECT_FILE,
+      });
+      assert.equal(opened.ok, true, JSON.stringify(opened.error));
+      const freshFile = await exported(fresh);
+      assert.deepEqual(changedVertices(meshKindOf(freshFile.document), reopenedKind), [4]);
+      assert.deepEqual(
+        meshKindOf(freshFile.document).bone_weight_locks,
+        [{ bone: "chest", vertices: [0, 1, 3] }],
+      );
+      const resaved = await fresh.call("animator_project", {
+        operation: "save",
+        base_revision: opened.revision,
+      });
+      assert.equal(resaved.ok, true, JSON.stringify(resaved.error));
+      assert.equal(await projectFile(), savedText, "a reopen and save is byte-identical");
+    } finally {
+      await fresh.close();
+    }
   });
 });
