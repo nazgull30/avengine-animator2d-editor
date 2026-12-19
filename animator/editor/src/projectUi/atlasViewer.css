@@ -2,6 +2,11 @@
    so the layout is wide: page and zoom on top, the sheet in the middle, the
    region list and its details on the right. */
 .atlasViewer {
+  /* Non-modal so the stage and hierarchy stay usable while it is open. */
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  margin: auto;
   width: min(1240px, 96vw);
   height: min(760px, 92vh);
   padding: 0;
@@ -193,6 +198,31 @@
 .atlasViewerList button[aria-selected="true"] {
   background: #ffd16622;
   color: #ffd166;
+}
+/* Rows that match the focused region, and rows the editor's bone selects. */
+.atlasViewerList button[data-link] {
+  box-shadow: inset 2px 0 0 #73e5c4;
+}
+.atlasViewerList button[data-followed="on"] {
+  background: #8fd8ff1f;
+  box-shadow: inset 2px 0 0 #8fd8ff;
+}
+.atlasViewerList button[data-unused="on"] {
+  opacity: 0.62;
+}
+.atlasViewerList button[data-unused="on"][aria-selected="true"],
+.atlasViewerList button[data-unused="on"][data-followed="on"] {
+  opacity: 1;
+}
+.atlasViewerFollow {
+  margin: 0;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--line);
+  color: #8fd8ff;
+  font-size: 11px;
+}
+.atlasViewerLinkSummary {
+  color: #b7e8ff;
 }
 .atlasViewerName {
   max-width: 100%;

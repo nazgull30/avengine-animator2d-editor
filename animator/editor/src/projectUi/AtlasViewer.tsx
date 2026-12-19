@@ -30,7 +30,13 @@ import {
   atlasRegionKey,
   buildAtlasPages,
   filterRegions,
+  linkReasons,
+  regionIsUnused,
   regionsAtPixel,
+  regionsForBone,
+  unusedRegions,
+  type AtlasHighlight,
+  type AtlasLinkReason,
   type AtlasPage,
   type AtlasPageRegion,
   type AtlasSkin,
@@ -46,6 +52,10 @@ export const ALPHA_VIEW_MAX_PIXELS = 4194304;
 /** Region outline colour, matching the stage's mint accents. */
 const OUTLINE = "#73e5c4";
 const SELECTED = "#ffd166";
+/** Rows linked to the selection: shared cell, same slot, same bone. */
+const LINKED = "#8fd8ff";
+/** Regions the current skin does not draw but the page still holds. */
+const UNUSED = "#8a93a6";
 /** Smallest magnification the zoom controls reach. */
 const MIN_ZOOM = 0.02;
 /** Largest magnification the zoom controls reach. */
@@ -151,6 +161,32 @@ const COPY = {
     en: "{shown} of {total} regions · {rectangles} rectangles",
     ru: "{shown} из {total} регионов · {rectangles} прямоугольников",
   },
+  links: { en: "Links", ru: "Связи" },
+  linkedRectangle: { en: "shared rectangle", ru: "общий прямоугольник" },
+  linkedAttachment: { en: "same attachment", ru: "то же вложение" },
+  linkedSlot: { en: "same slot", ru: "тот же слот" },
+  linkedBone: { en: "same bone", ru: "та же кость" },
+  linkedCount: {
+    en: "{count} matching regions",
+    ru: "{count} совпадающих регионов",
+  },
+  noLinks: {
+    en: "No other row on this page shares the region.",
+    ru: "На этой странице нет других строк с этой областью.",
+  },
+  unused: { en: "unused in this skin", ru: "не используется в этом скине" },
+  unusedCount: {
+    en: "{count} unused in this skin",
+    ru: "{count} не используется в этом скине",
+  },
+  following: {
+    en: "Following {bone} from the stage and hierarchy",
+    ru: "Слежение за {bone} со сцены и иерархии",
+  },
+  followHint: {
+    en: "Select a joint, slot or attachment in the editor to highlight its regions here.",
+    ru: "Выберите кость, слот или вложение в редакторе, чтобы подсветить их области здесь.",
+  },
 };
 
 function fill(text: string, values: Readonly<Record<string, string | number>>) {
@@ -201,12 +237,24 @@ export function AtlasViewer({
   document: projectDocument,
   filename,
   close,
+  selectedBone,
+  skin,
+  selectBone,
+  onHighlight,
 }: {
   images: ImageAssets;
   textures: Readonly<Record<string, string>>;
   document: AtlasViewerDocument;
   filename: string;
   close: () => void;
+  /** Bone the stage or hierarchy has selected, so the page can follow it. */
+  selectedBone?: string;
+  /** Skin the editor draws; regions from other skins are marked unused. */
+  skin?: string;
+  /** Select one bone in the editor when a region is picked here. */
+  selectBone?: (bone: string) => void;
+  /** Matching attachments and their bone, for the stage highlight. */
+  onHighlight?: (highlight: AtlasHighlight | null) => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const heading = useId();
@@ -257,13 +305,60 @@ export function AtlasViewer({
   );
 
   useLayoutEffect(() => {
-    dialog.current?.showModal();
+    // Non-modal on purpose: the stage and the hierarchy stay usable, so a
+    // region here and a joint there select each other while the page is open.
+    dialog.current?.show();
   }, []);
 
   const regions = current?.regions ?? [];
   const shown = useMemo(() => filterRegions(regions, query), [regions, query]);
   const selectedRegion =
     regions.find((region) => atlasRegionKey(region) === selected) ?? null;
+  /** The bone this viewer itself selected, so its own echo is not treated as an
+   * external pick from the stage or hierarchy. */
+  const sentBone = useRef<string | null>(null),
+    appliedBone = useRef<string | undefined>(undefined);
+  /** Matching rows for the focused region, strongest reason first. */
+  const linked = useMemo(
+    () => (selectedRegion ? linkReasons(regions, selectedRegion) : new Map()),
+    [regions, selectedRegion],
+  );
+  const linkedRows = useMemo(
+    () =>
+      selectedRegion
+        ? [
+            selectedRegion,
+            ...regions.filter((region) =>
+              linked.has(atlasRegionKey(region)),
+            ),
+          ]
+        : [],
+    [regions, selectedRegion, linked],
+  );
+  /**
+   * A bone chosen on the stage or in the hierarchy highlights every region
+   * bound to it, in every skin and on whichever page holds them. The same bone
+   * is the subset a viewer pick sends back, so it is not followed twice.
+   */
+  const followedBone =
+    selectedBone && selectedRegion?.bone !== selectedBone
+      ? selectedBone
+      : null;
+  const followedRows = useMemo(
+    () => regionsForBone(regions, followedBone),
+    [regions, followedBone],
+  );
+  const followed = useMemo(
+    () => new Set(followedRows.map(atlasRegionKey)),
+    [followedRows],
+  );
+  const unused = useMemo(() => unusedRegions(regions, skin), [regions, skin]);
+  const skinName = useMemo(
+    () =>
+      documentOf(projectDocument).skins.find((entry) => entry.id === skin)
+        ?.name ?? skin ?? "",
+    [projectDocument, skin],
+  );
   // Rectangles shared by several attachments: their rows need the slot and
   // skin in the subtitle, because the name alone is ambiguous.
   const shared = useMemo(() => {
@@ -349,6 +444,54 @@ export function AtlasViewer({
     };
   }, [images, current?.asset, current?.size?.width, current?.size?.height]);
 
+  // A joint picked outside the viewer may own regions on another page. Follow
+  // it there and drop the row this viewer had focused, so the highlight is the
+  // editor's selection and not a stale cell. A bone this viewer itself sent is
+  // recorded first and does not clear its own row.
+  useEffect(() => {
+    if (!selectedBone || selectedBone === appliedBone.current) return;
+    appliedBone.current = selectedBone;
+    if (selectedBone === sentBone.current) {
+      sentBone.current = null;
+      return;
+    }
+    setSelected(null);
+    const page = pages.find((candidate) =>
+      candidate.regions.some((region) => region.bone === selectedBone),
+    );
+    if (page) setAsset(page.asset);
+  }, [selectedBone, pages]);
+
+  // Publish the matching attachments to the stage. The bone alone is enough
+  // for the skeleton highlight; the attachment ids outline the exact artwork
+  // a region samples, including shared rectangles and other skins.
+  useEffect(() => {
+    if (!onHighlight) return;
+    if (selectedRegion) {
+      onHighlight({
+        bone: selectedRegion.bone,
+        attachments: [
+          ...new Set(linkedRows.map((region) => region.attachment)),
+        ],
+      });
+      return;
+    }
+    if (followedBone) {
+      onHighlight({
+        bone: followedBone,
+        attachments: [
+          ...new Set(followedRows.map((region) => region.attachment)),
+        ],
+      });
+      return;
+    }
+    onHighlight(null);
+  }, [onHighlight, selectedRegion, linkedRows, followedBone, followedRows]);
+
+  // Closing the viewer or switching projects leaves no atlas highlight on the
+  // stage; the editor's own selection stays where the user left it.
+  useEffect(() => () => onHighlight?.(null), [onHighlight]);
+
   const zoomAt = useCallback(
     (next: number, anchorX: number, anchorY: number) => {
       setView((previous) => {
@@ -390,6 +533,13 @@ export function AtlasViewer({
   function choose(region: AtlasPageRegion) {
     setSelected(atlasRegionKey(region));
     zoomTo(region);
+    // Selecting a region selects its slot's bone in the hierarchy and on the
+    // stage, so both directions read the same identity. A region whose slot
+    // does not resolve leaves the editor selection alone.
+    if (region.bone && selectBone) {
+      sentBone.current = region.bone;
+      selectBone(region.bone);
+    }
   }
   /**
    * A click walks the aliases of one packed cell: the smallest match first,
@@ -426,6 +576,9 @@ export function AtlasViewer({
     element.dataset.alpha = alpha ? "on" : "off";
     element.dataset.pixels = pixels ? "yes" : "no";
     element.dataset.selected = selected ?? "";
+    element.dataset.links = String(linked.size);
+    element.dataset.followed = String(followed.size);
+    element.dataset.unused = String(unused.length);
 
     const size = current.size;
     if (size) {
@@ -495,10 +648,30 @@ export function AtlasViewer({
         const y = view.y + region.source.y * view.zoom;
         const w = region.source.width * view.zoom;
         const h = region.source.height * view.zoom;
-        const active = atlasRegionKey(region) === selected;
-        context.strokeStyle = active ? SELECTED : OUTLINE;
-        if (active) {
-          context.fillStyle = "#ffd16622";
+        const key = atlasRegionKey(region);
+        const active = key === selected;
+        const isFollowed = followed.has(key);
+        const isLinked = linked.has(key);
+        const isUnused = regionIsUnused(region, skin);
+        context.lineWidth = active || isFollowed ? 2 : 1.5;
+        context.strokeStyle = active
+          ? SELECTED
+          : isFollowed
+            ? LINKED
+            : isLinked
+              ? "#a9f0db"
+              : isUnused
+                ? UNUSED
+                : OUTLINE;
+        // Only the focused row and a followed bone fill: several aliases on one
+        // packed cell must not stack their translucent fills into another colour.
+        const fill = active
+          ? "#ffd16622"
+          : isFollowed
+            ? "#8fd8ff1f"
+            : null;
+        if (fill) {
+          context.fillStyle = fill;
           context.fillRect(x, y, w, h);
         }
         context.strokeRect(x + 0.75, y + 0.75, Math.max(1, w - 1.5), Math.max(1, h - 1.5));
@@ -524,7 +697,10 @@ export function AtlasViewer({
         : regions;
       for (const region of order) {
         if (!region.source) continue;
-        const active = atlasRegionKey(region) === selected;
+        const key = atlasRegionKey(region);
+        const active = key === selected;
+        const isFollowed = followed.has(key);
+        const isLinked = linked.has(key);
         const x = view.x + region.source.x * view.zoom;
         const y = view.y + region.source.y * view.zoom;
         const w = region.source.width * view.zoom;
@@ -555,7 +731,13 @@ export function AtlasViewer({
         painted.push(label);
         context.fillStyle = "#101218cc";
         context.fillRect(box.x, box.y, box.width, box.height);
-        context.fillStyle = active ? SELECTED : "#d9dce4";
+        context.fillStyle = active
+          ? SELECTED
+          : isFollowed
+            ? LINKED
+            : isLinked
+              ? "#c9f5ea"
+              : "#d9dce4";
         context.fillText(label, box.x + 3, box.y + 2);
       }
       element.dataset.captions = painted.join("|");
@@ -565,13 +747,17 @@ export function AtlasViewer({
   }, [
     alpha,
     current,
+    followed,
     images,
     labels,
+    linked,
     outlines,
     pixels,
     regions,
     selected,
     selectedRegion,
+    skin,
+    unused.length,
     view,
     viewport,
   ]);
@@ -594,6 +780,20 @@ export function AtlasViewer({
       if (context.measureText(candidate).width <= maxWidth) return candidate;
     }
     return "";
+  }
+
+  /** Localized label of one match reason, shown beside a linked row. */
+  function linkLabel(reason: AtlasLinkReason) {
+    switch (reason) {
+      case "rectangle":
+        return text.linkedRectangle;
+      case "attachment":
+        return text.linkedAttachment;
+      case "slot":
+        return text.linkedSlot;
+      case "bone":
+        return text.linkedBone;
+    }
   }
 
   function pointerPosition(event: {
@@ -625,6 +825,13 @@ export function AtlasViewer({
     );
   }
 
+  const linkCounts = new Map<AtlasLinkReason, number>();
+  for (const reason of linked.values())
+    linkCounts.set(reason, (linkCounts.get(reason) ?? 0) + 1);
+  const linkSummary = [...linkCounts]
+    .map(([reason, count]) => `${count} ${linkLabel(reason)}`)
+    .join(" · ");
+
   const pageLabel =
     pages.length === 0
       ? text.title
@@ -645,6 +852,13 @@ export function AtlasViewer({
       onCancel={(event) => {
         event.preventDefault();
         close();
+      }}
+      onKeyDown={(event) => {
+        // A non-modal dialog does not get a `cancel` event from Escape.
+        if (event.key === "Escape") {
+          event.preventDefault();
+          close();
+        }
       }}
       onClose={close}
     >
@@ -847,6 +1061,17 @@ export function AtlasViewer({
                   rectangles: current.rectangles,
                 })}
               </p>
+              {(followedBone || unused.length > 0) && (
+                <p className="atlasViewerFollow" role="status">
+                  {followedBone
+                    ? fill(text.following, { bone: followedBone })
+                    : ""}
+                  {followedBone && unused.length > 0 ? " · " : ""}
+                  {unused.length > 0
+                    ? fill(text.unusedCount, { count: unused.length })
+                    : ""}
+                </p>
+              )}
               {shown.length === 0 ? (
                 <p className="atlasViewerNote">
                   {regions.length ? text.noMatch : text.noRegions}
@@ -859,12 +1084,18 @@ export function AtlasViewer({
                 >
                   {shown.map((region) => {
                     const key = atlasRegionKey(region);
+                    const reason = key === selected ? null : linked.get(key) ?? null;
+                    const isFollowed = followed.has(key);
+                    const isUnused = regionIsUnused(region, skin);
                     return (
                       <li key={key}>
                         <button
                           type="button"
                           role="option"
                           aria-selected={key === selected}
+                          data-link={reason ?? undefined}
+                          data-followed={isFollowed ? "on" : undefined}
+                          data-unused={isUnused ? "on" : undefined}
                           title={`${region.attachment} · ${region.slotName} · ${region.skinName}`}
                           onClick={() => choose(region)}
                         >
@@ -876,6 +1107,8 @@ export function AtlasViewer({
                             {isShared(region)
                               ? ` · ${region.slotName} · ${region.skinName}`
                               : ""}
+                            {reason && ` · ${linkLabel(reason)}`}
+                            {isUnused && ` · ${text.unused}`}
                           </span>
                         </button>
                       </li>
@@ -933,6 +1166,16 @@ export function AtlasViewer({
                       (selectedRegion.pivot.rotationRad * 180) / Math.PI,
                     )}
                     °
+                  </dd>
+                  <dt>{text.links}</dt>
+                  <dd className="atlasViewerLinkSummary">
+                    {linkSummary || text.noLinks}
+                    {skinName &&
+                      ` · ${text.skin}: ${skinName}${
+                        regionIsUnused(selectedRegion, skin)
+                          ? ` (${text.unused})`
+                          : ""
+                      }`}
                   </dd>
                   {selectedRegion.vertices > 0 && (
                     <>

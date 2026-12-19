@@ -49,7 +49,12 @@ export type AtlasSkin = {
 };
 
 /** Slot identity and label, joined from `Skeleton.slots`. */
-export type AtlasSlot = { readonly id: string; readonly name: string };
+export type AtlasSlot = {
+  readonly id: string;
+  readonly name: string;
+  /** Owning `Skeleton.nodes` id, when the caller can supply it. */
+  readonly bone?: string;
+};
 
 /** One attachment that samples the page. */
 export type AtlasPageRegion = {
@@ -58,6 +63,8 @@ export type AtlasPageRegion = {
   readonly name: string;
   readonly slot: string;
   readonly slotName: string;
+  /** Owning bone id, else `null` when the slot does not resolve. */
+  readonly bone: string | null;
   readonly skin: string;
   readonly skinName: string;
   readonly kind: AtlasRegionKind;
@@ -145,6 +152,9 @@ export function atlasPageAssets(
  */
 export function buildAtlasPages(input: AtlasPageInput): AtlasPage[] {
   const slotNames = new Map(input.slots.map((slot) => [slot.id, slot.name]));
+  const slotBones = new Map(
+    input.slots.map((slot) => [slot.id, slot.bone ?? null]),
+  );
   const perAsset = new Map<string, AtlasPageRegion[]>();
   for (const skin of input.skins)
     for (const slotSkin of skin.slots)
@@ -160,6 +170,7 @@ export function buildAtlasPages(input: AtlasPageInput): AtlasPage[] {
         const size = typeof decoded === "string" ? null : decoded;
         const { source, explicit } = sourceOf(attachment, size);
         const slotName = slotNames.get(slotSkin.slot) ?? slotSkin.slot;
+        const bone = slotBones.get(slotSkin.slot) ?? null;
         const rigSize =
           kind.kind === "image" && kind.size
             ? { width: kind.size.x, height: kind.size.y }
@@ -169,6 +180,7 @@ export function buildAtlasPages(input: AtlasPageInput): AtlasPage[] {
           name: attachment.name,
           slot: slotSkin.slot,
           slotName,
+          bone,
           skin: skin.id,
           skinName: skin.name,
           kind: kind.kind,
@@ -186,6 +198,7 @@ export function buildAtlasPages(input: AtlasPageInput): AtlasPage[] {
             attachment.name,
             slotSkin.slot,
             slotName,
+            bone ?? "",
             skin.id,
             skin.name,
             kind.kind,
@@ -290,3 +303,75 @@ export function regionAtPixel(
 ): AtlasPageRegion | null {
   return regionsAtPixel(regions, x, y)[0] ?? null;
 }
+
+/** Strongest reason one row is linked to the focused region. */
+export type AtlasLinkReason = "rectangle" | "attachment" | "slot" | "bone";
+
+/**
+ * One packed rectangle, or `""` for a whole-page region. Coordinates are only
+ * a link between regions the document actually stores, never a whole page.
+ */
+export function regionRectangleKey(region: AtlasPageRegion) {
+  if (!region.source || !region.explicit) return "";
+  return `${region.source.x},${region.source.y},${region.source.width},${region.source.height}`;
+}
+
+/**
+ * Every row on the same page that matches the focused region, with the first
+ * reason that holds: shared rectangle, then attachment id, then slot id, then
+ * bone. The focused row itself is not a match.
+ */
+export function linkReasons(
+  regions: readonly AtlasPageRegion[],
+  focus: AtlasPageRegion,
+): Map<string, AtlasLinkReason> {
+  const result = new Map<string, AtlasLinkReason>();
+  const rectangle = regionRectangleKey(focus);
+  const self = atlasRegionKey(focus);
+  for (const region of regions) {
+    const key = atlasRegionKey(region);
+    if (key === self) continue;
+    let reason: AtlasLinkReason | null = null;
+    if (rectangle && regionRectangleKey(region) === rectangle) reason = "rectangle";
+    else if (region.attachment === focus.attachment) reason = "attachment";
+    else if (region.slot === focus.slot) reason = "slot";
+    else if (focus.bone !== null && region.bone === focus.bone) reason = "bone";
+    if (reason) result.set(key, reason);
+  }
+  return result;
+}
+
+/** Regions whose slot is bound to one bone, in page order. */
+export function regionsForBone(
+  regions: readonly AtlasPageRegion[],
+  bone: string | null | undefined,
+): AtlasPageRegion[] {
+  if (!bone) return [];
+  return regions.filter((region) => region.bone === bone);
+}
+
+/**
+ * Regions the chosen skin does not draw: another skin owns them, so they are
+ * present in the atlas and unused by the current one.
+ */
+export function unusedRegions(
+  regions: readonly AtlasPageRegion[],
+  skin: string | null | undefined,
+): AtlasPageRegion[] {
+  if (!skin) return [];
+  return regions.filter((region) => region.skin !== skin);
+}
+
+/** Whether the chosen skin draws this region. */
+export function regionIsUnused(
+  region: AtlasPageRegion,
+  skin: string | null | undefined,
+) {
+  return !!skin && region.skin !== skin;
+}
+
+/** One selection shared with the stage: a bone plus the attachments it names. */
+export type AtlasHighlight = {
+  readonly bone: string | null;
+  readonly attachments: readonly string[];
+};

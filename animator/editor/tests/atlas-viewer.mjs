@@ -276,7 +276,77 @@ test("atlas viewer shows pages, regions, alpha and names without editing", async
       "selecting both aliases left the project untouched",
     );
 
+    // Bidirectional links: a row pick sends its bone to the editor and marks
+    // every sharing row; a bone picked outside marks its rows here.
+    await page.evaluate(() =>
+      window.fixture.mountViewer({
+        document: window.fixture.linkedDocument,
+        skin: "default",
+      }),
+    );
+    await page
+      .getByRole("combobox", { name: "Atlas page" })
+      .selectOption("sheet");
+    await page.getByRole("option", { name: /open hand/ }).click();
+    await page.waitForFunction(
+      () => window.fixture.selectedBone === "hand.bone",
+    );
+    assert.deepEqual(await page.evaluate(() => window.fixture.atlasHighlight), {
+      bone: "hand.bone",
+      attachments: ["hand.open", "hand.fist"],
+    });
+    const fistRow = page.getByRole("option", { name: /fist/ });
+    assert.equal(await fistRow.getAttribute("data-link"), "rectangle");
+    assert.equal(await fistRow.getAttribute("data-unused"), "on");
+    assert.match(await fistRow.textContent(), /shared rectangle/);
+    assert.match(await fistRow.textContent(), /unused in this skin/);
+    assert.equal(
+      await page.getByRole("option", { name: /torso/ }).getAttribute("data-link"),
+      null,
+    );
+    assert.match(
+      await page.getByLabel("Region details").textContent(),
+      /1 shared rectangle/,
+    );
+    await page.screenshot({ path: `${captures}/atlas-viewer-links.png` });
+
+    // Reverse: a bone chosen in the hierarchy highlights its regions here.
+    await page.evaluate(() =>
+      window.fixture.mountViewer({
+        document: window.fixture.linkedDocument,
+        skin: "default",
+        selectedBone: "body.bone",
+      }),
+    );
+    await page.waitForFunction(() =>
+      document
+        .querySelector('[role="option"][data-followed="on"]')
+        ?.textContent?.includes("torso"),
+    );
+    assert.equal(
+      await page
+        .getByRole("option", { name: /torso/ })
+        .getAttribute("data-followed"),
+      "on",
+    );
+    assert.deepEqual(await page.evaluate(() => window.fixture.atlasHighlight), {
+      bone: "body.bone",
+      attachments: ["body.torso"],
+    });
+    assert.equal(
+      await page.evaluate(() => window.fixture.view().followed),
+      "1",
+    );
+    await page.screenshot({ path: `${captures}/atlas-viewer-follow.png` });
+
+    // Back to the base fixture for the interactions that follow.
+    await page.evaluate(() => window.fixture.mountViewer());
+    await page
+      .getByRole("combobox", { name: "Atlas page" })
+      .selectOption("sheet");
+
     // Clicking the shared cell walks its aliases, so the page reaches both.
+    await page.getByRole("option", { name: /torso/ }).click();
     await page.getByRole("button", { name: "Fit page" }).click();
     const sharedPoint = await page.evaluate(() => {
       const view = window.fixture.view();
@@ -405,6 +475,14 @@ test("atlas viewer shows pages, regions, alpha and names without editing", async
     await page.evaluate(() => window.fixture.mountViewer());
     await dialog.waitFor();
     await page.getByRole("button", { name: "Close atlas viewer" }).click();
+    await page.waitForFunction(() => window.fixture.closed === true);
+
+    // The viewer is non-modal so the editor stays usable; Escape still closes
+    // it from inside the dialog, where a modal would have raised `cancel`.
+    await page.evaluate(() => window.fixture.mountViewer());
+    await dialog.waitFor();
+    await page.getByRole("button", { name: "Fit page" }).focus();
+    await page.keyboard.press("Escape");
     await page.waitForFunction(() => window.fixture.closed === true);
 
     assert.deepEqual(errors, []);
