@@ -1,6 +1,7 @@
 // Whole-texture locks in real Chromium: locking a page through the viewer's own
 // control, the store refusing an edit of that page, the browser refusing to
-// replace or drop bytes that a lock covers through an alias id, the lock
+// replace or drop bytes that a lock covers through an alias id, the localized
+// refusal notice the viewer shows in place of that silent failure, the lock
 // surviving a real save and reopen, unlocking, and the screenshots a visual
 // pass reads.
 //
@@ -12,7 +13,7 @@
 // an internal copy.
 
 import assert from "node:assert/strict";
-import { mkdir } from "node:fs/promises";
+import { mkdir, readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
@@ -97,6 +98,11 @@ test("a locked texture refuses edits, replacements and drops until unlocked", as
       0,
       "an unlocked page shows no lock note",
     );
+    assert.equal(
+      await dialog.getByRole("alert").count(),
+      0,
+      "an unlocked page has no refusal notice to read",
+    );
     await page.screenshot({ path: join(captures, "atlas-texture-lock-before.png") });
 
     // ---- Lock the whole page texture ------------------------------------
@@ -124,6 +130,11 @@ test("a locked texture refuses edits, replacements and drops until unlocked", as
       "the viewer sent the real set_locked_assets command",
     );
     await page.getByText(/whole texture is locked/).waitFor();
+    assert.equal(
+      await dialog.getByRole("alert").count(),
+      0,
+      "a locked page states the lock and shows no refusal yet",
+    );
     assert.equal(
       await page.evaluate(() => window.fixture.view().locked),
       "body",
@@ -172,7 +183,107 @@ test("a locked texture refuses edits, replacements and drops until unlocked", as
       lockedHistory,
       "a refused edit adds no undo entry and clears no redo",
     );
+    // ---- The user reads a localized reason for the refused bytes ---------
+    // A caller that replaces an image (the Setup panel, a dropped file) reaches
+    // the same guard, and the viewer is where the user is: the refusal has to
+    // be visible there, not only in the caller's return value.
+    const refusedReplace = await page.evaluate(() => window.fixture.replace("body"));
+    assert.equal(refusedReplace.ok, false, "a locked page refuses new bytes");
+    const refusal = dialog.getByRole("alert");
+    await refusal.waitFor();
+    assert.equal(
+      await refusal.isVisible(),
+      true,
+      "the refusal is a visible alert, not a silent failure",
+    );
+    assert.equal(
+      await refusal.getAttribute("data-refusal"),
+      "replace",
+      "the notice names the refused action",
+    );
+    assert.match(
+      await refusal.innerText(),
+      /^Locked: body keeps its pixels, so the new image was not applied and nothing changed\.$/,
+      "the reason is the interface copy, not a store message",
+    );
     await page.screenshot({ path: join(captures, "atlas-texture-lock-refused.png") });
+    assert.notDeepEqual(
+      await readFile(join(captures, "atlas-texture-lock-refused.png")),
+      await readFile(join(captures, "atlas-texture-lock-locked.png")),
+      "the refusal capture shows the notice the locked capture lacks",
+    );
+
+    // ---- The same reason follows the interface language ------------------
+    // The dialog's own accessible name follows the language, so the shell is
+    // located by its class while the Russian copy is on screen.
+    const shell = page.locator("dialog.atlasViewer");
+    await page.evaluate(() =>
+      window.dispatchEvent(
+        new CustomEvent("animator-help-language", { detail: "ru" }),
+      ),
+    );
+    const ruRefusal = shell.getByRole("alert");
+    await ruRefusal.waitFor();
+    assert.match(
+      await ruRefusal.innerText(),
+      /^Заблокировано: body сохраняет свои пиксели/,
+      "the refusal is localized, not the store's English sentence",
+    );
+    await shell.getByText(/^Вся текстура заблокирована/).waitFor();
+    await page.screenshot({
+      path: join(captures, "atlas-texture-lock-refused-ru.png"),
+    });
+    await page.evaluate(() =>
+      window.dispatchEvent(
+        new CustomEvent("animator-help-language", { detail: "en" }),
+      ),
+    );
+    await dialog.getByText(/^Locked: body/).waitFor();
+
+    // ---- An id that shares the locked file is refused by name ------------
+    await dialog.getByLabel("Atlas page").selectOption("torso");
+    await page.getByText(/body locks the same file as torso/).waitFor();
+    const aliasReplaceAttempt = await page.evaluate(() =>
+      window.fixture.replace("torso"),
+    );
+    assert.equal(
+      aliasReplaceAttempt.ok,
+      false,
+      "the alias of the locked file keeps its bytes",
+    );
+    const aliasRefusal = dialog.getByRole("alert");
+    await aliasRefusal.waitFor();
+    assert.match(
+      await aliasRefusal.innerText(),
+      /^Locked: torso keeps its pixels/,
+      "the alias refusal speaks about the image the user tried to change",
+    );
+    assert.match(
+      await aliasRefusal.innerText(),
+      /body locks the same file as torso/,
+      "the reason names the lock that covers it",
+    );
+    await page.screenshot({
+      path: join(captures, "atlas-texture-lock-refused-alias.png"),
+    });
+
+    // Dropping the bytes is refused with the same localized reason.
+    const dropped = await page.evaluate(() => window.fixture.remove("torso"));
+    assert.equal(dropped.ok, false, "a locked alias cannot lose its bytes");
+    const dropRefusal = dialog.getByRole("alert");
+    await dropRefusal.waitFor();
+    assert.equal(await dropRefusal.getAttribute("data-refusal"), "remove");
+    assert.match(
+      await dropRefusal.innerText(),
+      /^Locked: torso keeps its pixels, so its image was not dropped/,
+    );
+    await page.screenshot({
+      path: join(captures, "atlas-texture-lock-refused-remove.png"),
+    });
+    await dialog.getByLabel("Atlas page").selectOption("body");
+    await page
+      .getByText("This whole texture is locked: every region that samples body")
+      .waitFor();
 
     // ---- The browser refuses to replace or drop the locked bytes --------
     const lockedBindings = await page.evaluate(() => window.fixture.bindings());
@@ -300,6 +411,17 @@ test("a locked texture refuses edits, replacements and drops until unlocked", as
       await page.evaluate(() => window.fixture.lockedAssets()),
       [],
       "unlocking the whole texture empties the lock list",
+    );
+    // The notice is state, so it leaves on the commit that follows the unlock.
+    await page.waitForFunction(
+      () => document.querySelectorAll("[role=alert]").length === 0,
+      null,
+      { timeout: 5000 },
+    );
+    assert.equal(
+      await dialog.getByRole("alert").count(),
+      0,
+      "unlocking the texture clears the refusal it explained",
     );
     assert.equal(
       await page.getByText(/whole texture is locked/).count(),

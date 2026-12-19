@@ -260,6 +260,18 @@ const COPY = {
     en: "{locked} locks the same file as {asset}; unlocking here removes that lock.",
     ru: "{locked} блокирует тот же файл, что и {asset}; разблокировка здесь снимет этот замок.",
   },
+  lockRefusedReplace: {
+    en: "Locked: {asset} keeps its pixels, so the new image was not applied and nothing changed.",
+    ru: "Заблокировано: {asset} сохраняет свои пиксели, поэтому новое изображение не применено и ничего не изменилось.",
+  },
+  lockRefusedRemove: {
+    en: "Locked: {asset} keeps its pixels, so its image was not dropped and nothing changed.",
+    ru: "Заблокировано: {asset} сохраняет свои пиксели, поэтому изображение не удалено и ничего не изменилось.",
+  },
+  lockRefusedAlias: {
+    en: "{locked} locks the same file as {asset}; unlock that texture to change this image.",
+    ru: "{locked} блокирует тот же файл, что и {asset}; разблокируйте эту текстуру, чтобы изменить изображение.",
+  },
 };
 
 function fill(text: string, values: Readonly<Record<string, string | number>>) {
@@ -460,12 +472,34 @@ export function AtlasViewer({
    * before a replacement is decoded or a binding is dropped, so a refusal
    * leaves the image, the publish generation and the document untouched.
    */
+  /**
+   * The last byte change the lock refused on the page in view, and the lock
+   * that refused it.
+   *
+   * The registry answers before a file is decoded, written or stamped, so this
+   * notice is the whole trace of the attempt: a refusal the user cannot see
+   * reads like a click that did nothing. It stays until the page changes, a
+   * byte change publishes or a command applies.
+   */
+  const [refusal, setRefusal] = useState<{
+    asset: string;
+    locked: string;
+    action: "replace" | "remove";
+  } | null>(null);
   useEffect(() => {
-    images.setByteGuard((id, action) =>
-      textureByteRefusal(lockDocument, id, action),
-    );
+    images.setByteGuard((id, action) => {
+      const reason = textureByteRefusal(lockDocument, id, action);
+      if (reason) {
+        const locked = lockedAssetFor(lockDocument, id);
+        if (locked) setRefusal({ asset: id, locked, action });
+      }
+      return reason;
+    });
     return () => images.setByteGuard(null);
   }, [images, lockDocument]);
+  // A refusal speaks about the page it refused, so leaving that page, unlocking
+  // it, or any successful publish takes the notice away.
+  useEffect(() => setRefusal(null), [current?.asset, generation, pageLock]);
   /** Every asset the document declares or an attachment samples. */
   const assets = useMemo(() => {
     const ids = new Set(Object.keys(textures));
@@ -1599,6 +1633,27 @@ export function AtlasViewer({
                   );
                 }}
               />
+              {refusal && (
+                <p
+                  className="atlasViewerError"
+                  role="alert"
+                  data-refusal={refusal.action}
+                  data-refusal-asset={refusal.asset}
+                >
+                  {fill(
+                    refusal.action === "replace"
+                      ? text.lockRefusedReplace
+                      : text.lockRefusedRemove,
+                    { asset: refusal.asset },
+                  ) +
+                    (refusal.locked === refusal.asset
+                      ? ""
+                      : ` ${fill(text.lockRefusedAlias, {
+                          locked: refusal.locked,
+                          asset: refusal.asset,
+                        })}`)}
+                </p>
+              )}
               {current.problem && !current.size && (
                 <p className="atlasViewerError" role="alert">
                   {current.path
