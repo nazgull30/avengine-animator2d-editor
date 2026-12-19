@@ -236,3 +236,71 @@ the two packages.
   78 619-byte schema moved.
 - **Final rerun.** These numbers are the hand-off baseline. The run should be
   repeated from a clean checkout before the acceptance is considered closed.
+
+## Three-archetype authoring
+
+The pair above answers one humanoid brief. A second, independent pair answers
+the same operations on three shapes, so nothing human-specific is assumed:
+
+| Check | Runs on | Answers |
+| --- | --- | --- |
+| [MCP rigs](../../animator/mcp/tests/acceptance-rigs.mjs) | fresh standalone stdio server processes over the committed `crates/wasm/pkg` module | does a biped, a nonhuman quadruped and a mechanical arm open with the authored hierarchy and rest pose, accept a real key and joint, refuse a locked bone and attachment, undo and redo as one step, save, reopen in a cold process and export RON and JSON? |
+| [Browser rigs](../../animator/editor/tests/acceptance-rig-ui.mjs) | the built editor bundle in Chromium and WebKit, opened from the folder picker | does a person see the same hierarchy and lock set, a different rest and authored pose, move and undo a real key, export and reopen the package, and do the packed sheet region and the individual image draw the same pixels? |
+
+Both halves read fixtures from
+[`fixtures/authoring.py`](fixtures/authoring.py), which authors the three rigs
+from plain numbers with its own affine math and writes them twice: once with
+individual 8x8 PNG attachments and once with the same pixels as regions of one
+packed 24x8 page. The MCP half writes `runs/acceptance/rigs/mcp.json` with the
+readings it verified; the browser half reads that file and fails if the
+hierarchy, the bone lock, the attachment lock or the clip set disagree with
+what the page shows.
+
+### Run the three-archetype pair
+
+```sh
+node --test animator/mcp/tests/acceptance-rigs.mjs
+
+cd animator/editor
+NODE_PATH="<playwright-modules>" PLAYWRIGHT_BROWSERS_PATH="<browsers>" \
+  CHROMIUM_PATH="<chromium>" node tests/acceptance-rig-ui.mjs
+```
+
+The browser halves need the built bundle with both Rust GPU packages beside the
+page (`webgpu/` and `webgl2/`), exactly as the polish check does. The MCP half
+needs no build when the committed WebAssembly package is present. Each half
+takes an optional directory argument for the fixtures, the evidence folder and
+the bundle.
+
+Nothing in either run is committed evidence: fixtures land under
+`runs/acceptance/fixtures/`, the MCP receipt and saved projects under
+`runs/acceptance/rigs/`, and the browser captures and packages under
+`runs/acceptance/rigs/ui/`.
+
+### Recorded on the run
+
+All three archetypes passed every scene in both halves. The browser run mounted
+the stage on Chromium through WebGPU and on WebKit through the WebGL2 fallback,
+logged no page or console error, requested nothing beyond its own origin and
+opened no socket. Each host moved one rotation key one frame later
+(`Rotation key at 0s` to `Rotation key at 0.041666666666666664s`), undid and
+redid it, and exported packages of the same byte size on both hosts (1965 B
+biped, 1924 B nonhuman, 1804 B mechanical).
+
+The packed-region check compared the stage capture of each project with its
+`-packed` twin at the same clip and frame: the maximum channel delta was 0 and
+no pixel differed on either host, so the packed region and the individual image
+rendered identically rather than approximately.
+
+### Gaps this pair keeps
+
+- **Provider tokens.** Both halves record `null` with the reason: the MCP half
+  observes only stdio payload bytes and the browser half only requests and
+  response bytes, so no billed token count is claimed or estimated.
+- **Rig-only art.** The art is an 8x8 solid tile per slot. It proves region
+  sampling, pivot and draw order, not a textured character.
+- **One machine, one capture per cell.** The pixel comparison is same-host and
+  same-run; it does not compare Chromium against WebKit pixel for pixel, only
+  each host's two attachment paths.
+- **Final rerun.** These numbers belong to the merge that introduced the pair
+  and should be repeated after later merges.
