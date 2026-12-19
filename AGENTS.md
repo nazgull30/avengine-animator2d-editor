@@ -27,7 +27,7 @@ Write self-contained commit subjects and bodies in English, including merge mess
 Use one dedicated Orca Git worktree per task. Multiple agents may work in parallel in the same task's worktree, including reviewers and testers. Assign disjoint write scopes and coordinate builds and index updates. Keep unrelated tasks in separate worktrees and the primary checkout on main for coordination and integration. Release each worker after its report. Once all workers on a task have finished and verification passes, merge into local main and remove the clean worktree and merged branch.
 Run at most six workers at once in total, including review, and prefer fewer during heavy builds.
 
-Pick dispatch models from Asia/Krasnoyarsk time. Use `pi --model opencode-go/deepseek-v4.1-flash` as the default worker command and `opencode-go/deepseek-v4.1-flash` as the Orca model. Launch OpenCode Go dispatches in the local windows 11:00–13:00 and 17:00–08:00. Keep sessions short and let active workers finish.
+Pick dispatch models from Asia/Krasnoyarsk time. Use `pi --model opencode-go/deepseek-v4.1-flash` as the default worker command and `opencode-go/deepseek-v4.1-flash` as the Orca model. Allow OpenCode Go worker starts at any time on Saturday and Sunday in Asia/Krasnoyarsk local time, and on Monday through Friday only within 00:00–08:00, 11:00–13:00 and 17:00–24:00 (window end exclusive). Keep sessions short and let active workers finish.
 
 Write all project documentation and Todo Kanso card content in English, including titles, acceptance criteria, notes and verification reports.
 
