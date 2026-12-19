@@ -75,11 +75,11 @@ The tradeoffs are:
 
 ## Discovery overhead
 
-`tools/list` is 25 definitions and 83,311 bytes of schema (20,828 estimated
+`tools/list` is 21 definitions and 78,619 bytes of schema (19,655 estimated
 tokens) once per session. Every workflow above reuses it, and composed tools
 report their own reads in their reply's `discovery` field rather than re-listing
-schemas. So discovery is about 0.4% of the per-frame sweep's base64 and about
-2.5x the whole focused inspection, which is the number to watch when a new tool
+schemas. So discovery is about 2.5% of the per-frame sweep's base64 and about
+30x the whole focused inspection, which is the number to watch when a new tool
 is added: a session that only inspects pays for the schemas of every tool it
 never calls.
 
