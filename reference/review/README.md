@@ -17,6 +17,20 @@ disk is edited: each fixture is opened from its committed text into an isolated
 standalone session, and the only file written is the evidence page under
 `runs/visual-review/`.
 
+## Optional native review
+
+With the [native preview](../../consumers/native-preview/README.md) sidecar built
+under `runs/target/debug/` or set via `AVENGINE_ANIMATOR_NATIVE_PREVIEW`, run
+`node --test reference/review-e2e.test.mjs`. The check skips without the binary.
+It edits a scratch copy of the flawed fixture in a standalone MCP session and
+writes `receipt.md` and the images under `runs/visual-review/e2e/`.
+
+Inspect `sheet.png` and the onion overlay in `detail.png` for the intentional
+0.08 s arm lift. In `compare.png`, the two rows should match during the lift
+and at contact start (0.3 s). At 0.9 s the repaired tip should stay at its
+0.3 s position instead of drifting right and down. The receipt records the
+repair decision and checkpoint rollback; the fixture stays unchanged.
+
 ## Why measurements first
 
 A rendered frame answers "how does this read" and costs a render. A motion report

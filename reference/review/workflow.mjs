@@ -89,6 +89,27 @@ const truncate = (text, limit) => {
 };
 
 /**
+ * Read a finding's intentional marker.
+ *
+ * The runtime annotates an accepted finding with the `MotionReportException`
+ * that matched it, and older or hand-built fixtures may say `true`. Both mean
+ * the author declared this deviation, so both keep the finding out of the
+ * defect bucket; anything else leaves it unaccepted.
+ *
+ * @param {object} finding One report finding.
+ * @returns {{reason: string, stylization: boolean}|null} The declaration, or null.
+ */
+export function intentionalOf(finding) {
+  const value = finding?.intentional;
+  if (value === true) return { reason: "intentional", stylization: false };
+  if (value === null || typeof value !== "object") return null;
+  return {
+    reason: typeof value.reason === "string" ? value.reason : "intentional",
+    stylization: value.stylization === true,
+  };
+}
+
+/**
  * Explain why one finding is ambiguous rather than a defect.
  *
  * A finding is ambiguous when the author marked it intentional, when its check
@@ -99,7 +120,7 @@ const truncate = (text, limit) => {
  */
 function ambiguityReasons(finding, { near, uncertainSamples, sampleDt }) {
   const reasons = [];
-  if (finding.intentional === true) reasons.push("intentional");
+  if (intentionalOf(finding) !== null) reasons.push("intentional");
   if (finding.severity === "warning") reasons.push("warning_severity");
   const value = isFiniteNumber(finding.value) ? finding.value : null;
   const threshold = isFiniteNumber(finding.threshold) ? finding.threshold : null;
@@ -149,7 +170,8 @@ export function triageFindings({
     const threshold = isFiniteNumber(finding.threshold) ? round(finding.threshold) : null;
     const reasons = ambiguityReasons(finding, { near, uncertainSamples, sampleDt });
     const measuredOnly = MEASURED_ONLY_KINDS.includes(kind);
-    const intentional = finding.intentional === true;
+    const declared = intentionalOf(finding);
+    const intentional = declared !== null;
     const entry = {
       check,
       kind,
@@ -162,7 +184,9 @@ export function triageFindings({
         ? { ratio: round(value / threshold, 2) }
         : {}),
       ...(isFiniteNumber(finding.uncertainty_s) ? { uncertainty_s: finding.uncertainty_s } : {}),
-      ...(intentional ? { intentional: true } : {}),
+      ...(declared !== null
+        ? { intentional: true, intentional_reason: truncate(declared.reason, 120) }
+        : {}),
       reasons,
     };
     const isDefect = severity === "error" && !intentional
