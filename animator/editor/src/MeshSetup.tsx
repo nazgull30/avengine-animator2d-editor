@@ -16,8 +16,18 @@ export type MeshEditing = {
 type View = Vec2 & { scale: number };
 type Drag = { pointer: number; vertex: number; start: Vec2; point: Vec2 };
 
-export function MeshSetup(props: MeshEditing & { view: View; pan: boolean }) {
+export function MeshSetup(props: MeshEditing & {
+  view: View;
+  pan: boolean;
+  /** Whether the geometry editor currently owns stage selection. */
+  onEditingChange?: (editing: boolean) => void;
+}) {
   const [active, setActive] = useState(false);
+  const notify = props.onEditingChange;
+  useEffect(() => {
+    notify?.(active);
+  }, [active, notify]);
+  useEffect(() => () => notify?.(false), [notify]);
   const [choice, choose] = useState("");
   const meshes = props.sample.meshes ?? [];
   const id = (m: MeshDraw) => JSON.stringify([props.sample.skin, m.slot, m.attachment]);

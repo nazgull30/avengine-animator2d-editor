@@ -360,8 +360,19 @@ function AnimatorEditor({
   useEffect(() => () => images.dispose(), [images]);
   const [error, report] = useState(project.notice ?? "");
   const [mode, setMode] = useState<Mode>(project.fresh ? "Setup" : "Animate"),
-    [selectionId, select] = useState(doc.skeleton.nodes[0]?.id ?? "");
+    [selectionId, setSelection] = useState(doc.skeleton.nodes[0]?.id ?? "");
   const selected = rig.has(selectionId) ? selectionId : doc.skeleton.nodes[0]?.id ?? "";
+  // Geometry editing owns every selection entry point until the mesh editor
+  // closes. A joint, artwork, hierarchy or keyboard pick would otherwise swap
+  // the selected bone and the edited mesh under a live vertex drag.
+  const [geometryEditing, setGeometryEditing] = useState(false);
+  const select = React.useCallback(
+    (id: string) => {
+      if (geometryEditing) return;
+      setSelection(id);
+    },
+    [geometryEditing],
+  );
   const [frame, setFrame] = useState(0),
     [loop, setLoop] = useState(clip?.looping ?? false);
   const playback = usePlayback(session, revision, clip, loop, setFrame, report);
@@ -1729,7 +1740,8 @@ function AnimatorEditor({
                 {(view) => (
                   <>
                     {meshEditing && (
-                      <MeshSetup {...meshEditing} view={view} pan={pan || !!camera.fit} />
+                      <MeshSetup {...meshEditing} view={view} pan={pan || !!camera.fit}
+                        onEditingChange={setGeometryEditing} />
                     )}
                     {meshBrush && (
                       <WeightBrush
