@@ -2051,6 +2051,12 @@ export async function createStandalone() {
       "torso_bob_units",
       "phases",
       "easing",
+      "stride_units",
+      "speed_units_per_s",
+      "support_fraction",
+      "lift_units",
+      "weight_shift_units",
+      "arm_counter_swing",
     ],
   };
 

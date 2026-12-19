@@ -13,12 +13,24 @@ from this revision.
 
 ### Added
 
+- `animator_generate` `walk_cycle` composes a planted gait when `stride_units`,
+  `speed_units_per_s`, `support_fraction`, `lift_units`, `weight_shift_units` or
+  `arm_counter_swing` is present: each bound two-link leg is solved analytically
+  and baked into editable rotation keys, the swing foot arcs by the requested
+  lift, the shared hip sways toward the planted foot and the arms counter-swing,
+  all in one looping clip with no IK target node or document constraint. The
+  seam sits half a stance after the left heel strike, so position and velocity
+  agree at `t = 0` and `t = duration_s`, and a locked bound node is refused with
+  `locked_node` before anything is authored. The MCP guide quotes the measured
+  stance drift, seam and parameter numbers on the standard, tall and stubby
+  proportion variants.
+
 - A measured walk-cycle gait check over the MCP surface: the same relative swing
   request on three proportion variants of one biped, authored annotation roles
-  used as bindings, planted stance windows authored on the IK targets the reply
-  reports, loop closure, editable keys, and the lock, role and unsupported-rig
-  refusals. The MCP guide quotes the measured stride, speed, slide and support
-  numbers.
+  used as bindings, stance drift measured in the locomotion frame, the loop
+  seam position and velocity, parameter effects, editable keys and undo, and the
+  lock, unsupported-chain and range refusals. The MCP guide quotes the measured
+  stride, drift, seam, speed, lift and sway numbers.
 
 ### Fixed
 

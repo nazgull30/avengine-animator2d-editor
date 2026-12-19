@@ -3809,6 +3809,12 @@
                 "easing": {
                   "$ref": "#/$defs/easing"
                 },
+                "arm_counter_swing": {
+                  "type": "boolean"
+                },
+                "lift_units": {
+                  "type": "number"
+                },
                 "leg_swing_rad": {
                   "type": "number"
                 },
@@ -3838,6 +3844,18 @@
                 },
                 "torso_bob_units": {
                   "$ref": "#/$defs/vec2"
+                },
+                "speed_units_per_s": {
+                  "type": "number"
+                },
+                "stride_units": {
+                  "type": "number"
+                },
+                "support_fraction": {
+                  "type": "number"
+                },
+                "weight_shift_units": {
+                  "type": "number"
                 }
               },
               "required": [

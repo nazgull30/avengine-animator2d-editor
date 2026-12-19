@@ -529,42 +529,64 @@ Stable error codes match the document store: `stale_revision`,
 
 ### Gait authoring on a walk cycle
 
-`walk_cycle` keys limb rotations and one torso bob; it never plants a foot and
-it never infers a joint from a node name. The supported planting route is the
-one the reply already names: author the stance and swing on the IK target node
-`animator_reach` returns for each leg, then read the explicit stance windows back
-with `animator_analyze` (`contact_windows`) or with `mode: "report"`, where the
-`support`, `loop` and `ground_penetration` checks are measured from the supplied
-windows and ground plane.
+`walk_cycle` has two paths. Without a composition control it keys limb
+rotations and one torso bob and never plants a foot. With any of
+`stride_units`, `speed_units_per_s`, `support_fraction`, `lift_units`,
+`weight_shift_units` or `arm_counter_swing` present it composes a planted gait
+as a single editable clip: each bound leg must resolve to the two-link chain
+the document already holds (thigh, shin, ankle), the generator solves that chain
+analytically, bakes the solution into ordinary rotation keys and adds the hip
+weight transfer, arm counter-swing and optional torso bob in the same clip. No
+IK target node, document constraint or caller-authored assist key is needed, and
+none is created; the reply's `feedback` stays empty because there is no IK chain
+for the sampler to override.
 
-`tests/standalone-walk-cycle-gait.mjs` measures that route on three proportion
-variants of one biped, with the same relative style request on each
-(`leg_swing_rad` 0.4, `arm_swing_rad` 0.3, stride and lift as a fraction of leg
-length, `torso_bob_units.y` 0.08). The numbers below are from that run:
+Controls, all measured in rig units:
 
-| proportion | leg length | stride | arm travel | peak speed | stance slide | loop gap | single support |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| standard | 2.40 | 0.800 | 0.591 | 10.410 | 0 | 0 | 0.82 |
-| tall | 3.60 | 1.200 | 0.887 | 15.615 | 0 | 0 | 0.82 |
-| stubby | 1.70 | 0.567 | 0.414 | 7.374 | 0 | 0 | 0.82 |
+| field | meaning |
+| --- | --- |
+| `stride_units` | forward travel per cycle; the planted stance foot slides back by `stride_units * support_fraction` |
+| `speed_units_per_s` | derived stride `speed * duration_s`, taking precedence over `stride_units` |
+| `support_fraction` | fraction of the cycle each foot stays planted, `0.5..=0.95`, default `0.6` |
+| `lift_units` | swing apex above the ankle rest height, default one eighth of the bound leg length |
+| `weight_shift_units` | lateral hip sway towards the planted foot |
+| `arm_counter_swing` | `true` swings each arm against its same-side leg, `false` with it |
 
-Stride, lift, arm travel and peak speed scale with the authored limb lengths to
-within 1e-9 (1e-6 for the sampled speed), so one relative request needs no
-per-rig stride tuning. Every planted stance window reports `max_slide_units` 0,
-the loop gap is 0 on the sampled seam, and the report returns no `support`,
-`loop` or `ground_penetration` finding. A stance key moved 0.2 units off the
-plant point is reported instead of absorbed: the contact window exceeds its
-tolerance and the report emits a `support` finding.
+The locomotion frame advances at `speed_units_per_s`, so a planted foot keeps
+`world_x + speed * time` constant while its root-space x slides backwards. The
+clip seam sits half a stance after the left heel strike, so `t = 0` and
+`t = duration_s` agree in both position and velocity.
+
+`tests/standalone-walk-cycle-gait.mjs` drives the real request on three
+proportion variants of one biped, with the same relative style on each:
+`leg_swing_rad` 0.4, `arm_swing_rad` 0.3, `stride_units` one third of leg
+length, `support_fraction` 0.6, `lift_units` 0.21 of leg length and
+`weight_shift_units` 0.05 of leg length. The numbers below are from that run:
+
+| proportion | leg length | stride | stance drift | seam position | seam velocity step | peak speed | lift | hip sway |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| standard | 2.40 | 0.800 | 6.6e-6 | 0 | 2.0e-4 | 0.800 | 0.504 | 0.240 |
+| tall | 3.60 | 1.200 | 9.1e-6 | 0 | 3.0e-4 | 1.200 | 0.756 | 0.360 |
+| stubby | 1.70 | 0.567 | 7.7e-6 | 0 | 1.4e-4 | 0.567 | 0.357 | 0.170 |
+
+Stance drift is measured in the locomotion frame over the contact that spans
+the seam, and the seam velocity step is the finite-difference difference across
+`t = 0` against the cycle's interior motion. Each generated clip is exactly one
+revision and one undo step, and undo removes it whole. Doubling `stride_units`
+doubles measured foot travel, doubling `lift_units` raises the apex about twice,
+a larger `support_fraction` extends the plant, and `weight_shift_units: 0`
+removes hip sway.
 
 Authored annotation roles are read with `animator_select`
 (`kinds: ["annotation"], role: "left_leg"`) and passed as explicit bindings; the
 generator still refuses an unknown, duplicate or unbound node with
 `procedural_error` `unknown_binding_node`, `duplicate_binding` or
-`torso_bob_without_binding`. A rig with no authored role answers an empty
-annotation page, so a caller reports the missing role instead of guessing an id.
-Mapping a role label to a binding automatically is still caller work. A locked
-bone refuses the insertion with `invalid_argument` and keeps the revision and
-document; unlocking and re-sending the same request is the supported path.
+`torso_bob_without_binding`. A bound node that is locked in the document refuses
+the composed generation with `procedural_error` `locked_node` before anything is
+authored, and a leg that is not a two-link chain refuses it with
+`unsupported_limb_chain`, so an unsupported rig is reported instead of guessed.
+A rig with no authored role answers an empty annotation page. Mapping a role
+label to a binding automatically is still caller work.
 
 ## Storyboarding a clip
 

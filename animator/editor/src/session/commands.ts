@@ -658,6 +658,18 @@ export type WalkCycleRequest = {
   torso_bob_units: Vec2;
   phases: WalkCyclePhases;
   easing: CubicEasing;
+  /** Forward travel per cycle in rig units; enables planted composition. */
+  stride_units?: number;
+  /** Forward speed in rig units per second; derived stride wins over stride_units. */
+  speed_units_per_s?: number;
+  /** Fraction of the cycle each foot stays planted, `0.5..=0.95`. */
+  support_fraction?: number;
+  /** Swing apex height above the ankle rest height, in rig units. */
+  lift_units?: number;
+  /** Lateral hip sway towards the planted foot, in rig units. */
+  weight_shift_units?: number;
+  /** Swing each arm against its same-side leg; defaults to true. */
+  arm_counter_swing?: boolean;
   base_revision?: number;
 };
 
