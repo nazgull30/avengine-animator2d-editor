@@ -5,6 +5,18 @@ project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) for
 the editor, the portable folder and the Rust workspace, which share one version
 number.
 
+## [Unreleased]
+
+### Fixed
+
+- The tank example opens. A drawable whose bone scale collapses it to no area,
+  which is how the rig hides its muzzle smoke until a clip fires, is omitted from
+  the frame instead of being reported as non-finite geometry and ending the
+  stage with the unexpected-stop sentence on WebGPU, WebGL2 and WebKit.
+- A renderer failure keeps its own message: the status line carries it in the
+  element title and in `data-renderer-detail` instead of discarding it, so a
+  defect and a lost device are no longer the same sentence.
+
 ## [1.0.0] - 2026-12-19
 
 Second versioned release. The studio now renders on one Rust stage on both

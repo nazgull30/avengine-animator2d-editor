@@ -213,6 +213,13 @@ const clamp = (x: number, min: number, max: number) =>
   Math.max(min, Math.min(x, max));
 const pad = (n: number) => String(n).padStart(2, "0");
 const icons = [Box, Diamond, Activity, ScanEye];
+// Channel order shared by the timeline lanes and the track summary dots.
+const channelOrder: TransformChannel[] = [
+  "translation",
+  "rotation",
+  "scale",
+  "shear",
+];
 function displayLabels(items: readonly { name: string; id: string }[]) {
   const labels = items.map(item => item.name || item.id);
   const seen = new Set<string>(), repeated = new Set<string>();
@@ -410,13 +417,17 @@ function AnimatorEditor({
   // live clip draws: another skin is another extent, so it refits on the same
   // terms. Without that, a skin whose frame draws nothing leaves the camera on
   // the extent of the clip before it instead of the one the user returns to.
-  const followedContent = useRef(`${clipId}\u0000${skin}`);
+  // Setup samples the rest pose rather than the live clip, so entering or
+  // leaving it is a content change for the same reason another clip is: the
+  // extent on stage differs and an automatic camera must refit once.
+  const restPose = mode === "Setup";
+  const followedContent = useRef(`${restPose ? "" : clipId}\u0000${skin}`);
   useEffect(() => {
-    const content = `${clipId}\u0000${skin}`;
+    const content = `${restPose ? "" : clipId}\u0000${skin}`;
     if (followedContent.current === content) return;
     followedContent.current = content;
     if (camera.follow) setCamera((current) => ({ ...current, fit: "request" }));
-  }, [clipId, skin, camera.follow]);
+  }, [restPose, clipId, skin, camera.follow]);
   const [layout, setLayout] = useState<LayoutState>(() =>
     loadLayout(browserLayoutStorage(), {
       width: innerWidth,
@@ -876,6 +887,12 @@ function AnimatorEditor({
     ? visibleMesh : undefined;
   const meshEditing = setup && !pathId && sample ? {
     sample, revision, layers: doc.layers,
+    // The overlay shows the influenced mesh; its vertices are the ones the
+    // user can see, so the geometry editor starts there instead of at the
+    // first mesh in the skin.
+    preferred: visibleMesh
+      ? JSON.stringify([skin, visibleMesh.slot, visibleMesh.attachment])
+      : undefined,
     apply(command: MeshVertexCommand | MeshCorrectiveCommand) {
       play(false);
       session.apply(revision, command);
@@ -1119,6 +1136,23 @@ function AnimatorEditor({
     setFrame(Math.round(keyFrame(time)));
     setExact(time);
     report("");
+  }
+  // A track row's summary dot stands for every channel keyed at that time,
+  // so selecting one selects the joint and opens its channel lanes.
+  function pickTrackKey(
+    node: string,
+    time: number,
+    modifiers?: Pick<MouseEvent, "ctrlKey" | "metaKey">,
+  ) {
+    const track = rig.get(node);
+    if (!track) return;
+    const channel =
+      channelOrder.find((name) =>
+        channelKeys(track.track, name).some((key) => key.time_s === time),
+      ) ?? active;
+    select(node);
+    choose(channel, time);
+    multi.pickTime(node, time, modifiers);
   }
   const multi = useMultiKeys({
     doc, session, revision, mutate, fps, choose, node: selected, time_s,
@@ -1627,13 +1661,17 @@ function AnimatorEditor({
               sample={meshPreview ?? sample}
               draftRon={stageDraft?.ron}
               revision={revision}
+              skeleton={doc.skeleton.nodes}
+              boneTargets={setup && bones && !pan && !preview && !painting}
               select={select}
               onStatus={setRendererStatus}
-              onFallback={(failure) => {
+              onFallback={(failure, detail) => {
                 // A failure ends this presentation, not the preference: the
                 // next project open mounts the Rust stage again and the banner
-                // keeps the retry.
-                setRendererStatus({ kind: "fallback", failure, detail: "" });
+                // keeps the retry. The renderer's own message travels with the
+                // sentence instead of being dropped, so the status line can show
+                // what actually happened and a browser check can read it.
+                setRendererStatus({ kind: "fallback", failure, detail });
                 releaseStageHost();
               }}
             />
@@ -2286,16 +2324,41 @@ function AnimatorEditor({
                             "lane " + (selected === i ? "selected" : "")
                           }
                         >
-                          {rig.get(i)!.times.map((k) => (
-                            <i
-                              key={k}
-                              className={multi.byNode.get(i)?.includes(k) ? "pickedTime" : undefined}
-                              style={{
-                                left: at(keyFrame(k)),
-                                background: rig.get(i)!.color,
-                              }}
-                            />
-                          ))}
+                          {rig.get(i)!.times.map((k) => {
+                            const track = rig.get(i)!;
+                            const channelsAtKey = channelOrder.filter((channel) =>
+                              channelKeys(track.track, channel).some((key) => key.time_s === k),
+                            );
+                            const picked = multi.byNode.get(i)?.includes(k);
+                            const detail =
+                              channelsAtKey.length > 1
+                                ? `${channelsAtKey.length} channels`
+                                : channelsAtKey[0] ?? "no channel";
+                            return (
+                              <button
+                                key={k}
+                                type="button"
+                                className={
+                                  "trackDot" + (picked ? " pickedTime" : "")
+                                }
+                                style={{
+                                  left: at(keyFrame(k)),
+                                  background: track.color,
+                                }}
+                                aria-pressed={!!picked}
+                                aria-label={`${track.name} keys at ${k}s`}
+                                title={`${track.name} · ${k}s · ${detail} · Select this joint and its keys`}
+                                onPointerDown={(e) => e.stopPropagation()}
+                                onKeyDown={(e) => {
+                                  if (e.code === "Space") e.stopPropagation();
+                                }}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  pickTrackKey(i, k, e);
+                                }}
+                              />
+                            );
+                          })}
                         </div>
                         {i === selected && (
                           <KeyLanes

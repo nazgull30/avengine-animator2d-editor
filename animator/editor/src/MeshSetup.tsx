@@ -1,4 +1,4 @@
-import { useState, type PointerEvent } from "react";
+import { useEffect, useState, type PointerEvent } from "react";
 import { Correctives } from "./Correctives";
 import type { MeshCorrectiveCommand, MeshVertexCommand } from "./session/commands";
 import type { Layer, MeshDraw, Vec2 } from "./session/types";
@@ -9,6 +9,8 @@ export type MeshEditing = {
   layers: Layer[];
   revision: number;
   apply: (command: MeshVertexCommand | MeshCorrectiveCommand) => number;
+  /** Mesh identity the influence overlay currently shows, if any. */
+  preferred?: string;
 };
 
 type View = Vec2 & { scale: number };
@@ -19,10 +21,11 @@ export function MeshSetup(props: MeshEditing & { view: View; pan: boolean }) {
   const [choice, choose] = useState("");
   const meshes = props.sample.meshes ?? [];
   const id = (m: MeshDraw) => JSON.stringify([props.sample.skin, m.slot, m.attachment]);
-  const mesh = meshes.find((m) => id(m) === choice) ?? meshes[0];
+  const mesh = meshes.find((m) => id(m) === choice)
+    ?? meshes.find((m) => id(m) === props.preferred) ?? meshes[0];
   if (!mesh || !active) return (
     <div className="meshTools">
-      <button disabled={!mesh} title={mesh ? "Edit visible mesh geometry" : "No visible mesh in this skin"}
+      <button disabled={!mesh} title={mesh ? "Edit rest mesh geometry" : "No visible mesh in this skin"}
         onClick={() => setActive(true)}>Edit mesh</button>
     </div>
   );
@@ -41,6 +44,24 @@ function Editor({ sample, layers, revision, apply, mesh, view, pan, picker }: Me
   const [adding, add] = useState(false);
   const [selection, select] = useState<{ revision: number } & ({ vertex: number } | { edge: string })>();
   const [drag, setDrag] = useState<Drag>();
+  // Alt belongs to the stage: holding it turns any drag into a camera pan, so
+  // the vertex layer must stop taking the pointer instead of swallowing the
+  // gesture this layer deliberately refuses.
+  const [alt, setAlt] = useState(false);
+  useEffect(() => {
+    const key = (event: KeyboardEvent) => {
+      if (event.key === "Alt") setAlt(event.type === "keydown");
+    };
+    const blur = () => setAlt(false);
+    window.addEventListener("keydown", key);
+    window.addEventListener("keyup", key);
+    window.addEventListener("blur", blur);
+    return () => {
+      window.removeEventListener("keydown", key);
+      window.removeEventListener("keyup", key);
+      window.removeEventListener("blur", blur);
+    };
+  }, []);
   const [failure, setFailure] = useState<{ revision: number; message: string }>();
   const report = (message: string) => setFailure(message ? { revision, message } : undefined);
   const error = failure?.revision === revision ? failure.message : "";
@@ -120,7 +141,7 @@ function Editor({ sample, layers, revision, apply, mesh, view, pan, picker }: Me
       </>}
     </div>
     <svg aria-label="Mesh vertices" width="100%" height="100%"
-      style={{ position: "absolute", inset: 0, zIndex: 2, pointerEvents: pan || (!correcting && blocked) ? "none" : "auto", cursor: adding ? "crosshair" : "default" }}
+      style={{ position: "absolute", inset: 0, zIndex: 2, pointerEvents: pan || alt || (!correcting && blocked) ? "none" : "auto", cursor: adding ? "crosshair" : "default" }}
       onPointerDown={(e) => {
         if (e.button !== 0 || e.altKey || drag) return;
         const target = e.target as SVGElement;

@@ -49,8 +49,13 @@ WebGPU canvas is converted to a world point and `pickBone` walks the runtime
 sample's drawables front to back, testing rects, images, circles, polygons and
 mesh triangles and honouring slot visibility. The picked slot's bone is the
 selection identity the rest of the editor uses, so a pick on the stage selects
-the same joint everywhere. Mouse wheel zoom, Alt or hand pan and drag panning
-run on the WebGPU canvas through that same camera.
+the same joint everywhere. Setup has no pose gizmo, so with the skeleton shown
+the stage tests the drawn bones first: `overlays/bones.ts` projects each joint
+and its local X shaft through the same shared transform and picks the nearest
+joint, then the nearest shaft, before `pickBone` sees the click. A joint without
+a visible slot and a joint under an overlapping sprite stay selectable, while a
+click that misses every bone keeps the sprite's bone. Mouse wheel zoom, Alt or
+hand pan and drag panning run on the WebGPU canvas through that same camera.
 
 An overlay renderer that takes the shared `ViewTransform` from
 `renderer/overlays/transform.ts` can build it from `overlayTransform(view)`:
@@ -134,6 +139,7 @@ size without a per-frame readback.
 | Device lost and no replacement offered | The device-lost sentence with the retry; the stored preference stays |
 | Import or exception | The localized `exception` sentence and a retry |
 | A backend that never settles (adapter, device or wasm future) | Abandoned after the 8 s start budget, recorded as a timeout, and the next backend is tried; a host that arrives late is freed instead of mounted |
+| A drawable collapsed to no area | Omitted from the frame instead of failing it: a zero-scale bone is how a rig hides an element, and the tank example rests its muzzle smoke that way |
 
 A failure ends the current presentation only: the document, revision, history
 and selection stay, and the stored preference is left alone, so the next launch
@@ -141,6 +147,12 @@ starts on the Rust stage again. The status line keeps an explicit retry, which
 remounts the stage through a counter instead of reloading the project, keeps one
 ellipsized line so a recovered sentence never resizes the pane, and follows the
 Help language toggle.
+
+A failure also carries the renderer's own message. The localized sentence stays
+the visible line, and the message is appended to its title and published as
+`data-renderer-detail` on the status element, so a defect is distinguishable
+from a device loss without opening a console - the tank example's
+`non-finite geometry` report was readable that way.
 
 ## Independent backend selection and lifecycle
 

@@ -143,6 +143,13 @@ safely:
 | `InvalidClip` | a clip outline has fewer than three points or a non-finite point |
 | `MeshBinding`, `Sample` | the shared runtime rejected the sample or the mesh bind |
 
+A drawable whose transform collapses it to no area is not an error: it cannot
+add a pixel, so it is omitted from the list and the frame around it still
+presents. That is how a rig hides an element - the tank example rests its
+muzzle smoke at a zero bone scale until the clip fires - and a zero-size
+attachment, a zero radius or an untriangulable polygon stay validation errors
+because they are malformed data rather than a hidden element.
+
 ### Slot range clipping
 
 `animator/crates/render/src/clip.rs` is the production intersection, engine

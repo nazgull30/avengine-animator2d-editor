@@ -48,9 +48,9 @@ export const IPC_MAX_REQUEST_BYTES =
 /**
  * One reply frame, which may carry an image-bearing MCP result.
  *
- * `animator_preview` and `animator_screenshot` answer with a base64 PNG next to
- * their text envelope, bounded by the bridge at 8 MiB + 64 KiB per complete
- * frame. The launcher passes that raw result through unchanged, so a reply needs
+ * `animator_preview`, `animator_screenshot` and `animator_storyboard` answer
+ * with a base64 PNG next to their text envelope, bounded by the bridge at
+ * 8 MiB + 64 KiB per complete frame. The launcher passes that raw result through unchanged, so a reply needs
  * the same bound.
  */
 export const IPC_MAX_REPLY_BYTES = 8 * 1024 * 1024 + 64 * 1024;

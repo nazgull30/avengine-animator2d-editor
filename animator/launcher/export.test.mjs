@@ -1205,6 +1205,31 @@ test("a preview with --out writes a sheet PNG and keeps its arguments", async (t
   assert.deepEqual(await fsp.readFile(out), bytes);
   // The preview arguments are forwarded unchanged to the launcher.
   assert.deepEqual(fake.calls[0].arguments, args);
+
+test("a storyboard --out receipt names the fitted sheet size", async (t) => {
+  const bytes = pngBytes(3072);
+  const envelope = {
+    ok: true,
+    revision: 4,
+    clip: "wave",
+    layout: { columns: 2, rows: 2, cell_width: 128, cell_height: 96, width: 256, height: 192 },
+  };
+  const fake = await startFakePng(t, () => pngSuccess("animator_storyboard", bytes, envelope));
+  const out = path.join(fake.root, "board.png");
+  const args = { project: "orbit", clip: "wave", sample_count: 4 };
+  const result = await runCli(["animator_storyboard", JSON.stringify(args), "--out", out], {
+    socketPath: fake.socketPath,
+  });
+
+  assert.equal(result.code, 0, result.stderr);
+  const receipt = JSON.parse(result.stdout);
+  assert.equal(receipt.tool, "animator_storyboard");
+  assert.equal(receipt.revision, 4);
+  assert.equal(receipt.width, 256);
+  assert.equal(receipt.height, 192);
+  assert.deepEqual(await fsp.readFile(out), bytes);
+  assert.equal(result.stdout.includes(bytes.toString("base64")), false);
+});
 });
 
 test("without --out the text envelope is printed and the image is not", async (t) => {
@@ -1425,7 +1450,11 @@ test("PNG tool names and out paths are validated", () => {
   assert.equal(isPngTool("animator_preview"), true);
   assert.equal(isPngTool("animator_screenshot"), true);
   assert.equal(isPngTool(EXPORT_TOOL), false);
-  assert.deepEqual([...PNG_TOOLS], ["animator_preview", "animator_screenshot"]);
+  assert.deepEqual([...PNG_TOOLS], [
+    "animator_preview",
+    "animator_screenshot",
+    "animator_storyboard",
+  ]);
   assert.equal(PNG_MAX_BASE64_CHARS, 6 * 1024 * 1024);
 
   assert.equal(pngOutPath("stage.png"), path.resolve("stage.png"));

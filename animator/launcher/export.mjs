@@ -648,12 +648,17 @@ export function isExportTool(tool) {
 
 /**
  * Tools whose successful MCP result carries one `image/png` content item.
- * Both are bridge-only: the bytes are produced by the browser tab, so the CLI
- * is the only agent-side place that may look at them. Without `--out` the CLI
- * keeps its old behaviour and prints only the text envelope, so a capture is
- * never dumped into a terminal or a model context as base64.
+ * The previews and the stage screenshot are produced by a renderer, so the CLI
+ * is the only agent-side place that may look at them; the storyboard planner
+ * returns the same image item from whichever preview it forwarded to. Without
+ * `--out` the CLI keeps its old behaviour and prints only the text envelope, so
+ * a capture is never dumped into a terminal or a model context as base64.
  */
-export const PNG_TOOLS = Object.freeze(["animator_preview", "animator_screenshot"]);
+export const PNG_TOOLS = Object.freeze([
+  "animator_preview",
+  "animator_screenshot",
+  "animator_storyboard",
+]);
 
 /** Base64 bound for one PNG block, mirrored from the bridge contract. */
 export const PNG_MAX_BASE64_CHARS = 6 * 1024 * 1024;
@@ -911,8 +916,16 @@ export async function writePngToFile({
       mime: PNG_MIME,
       revision: envelope.revision,
     };
+    // A preview reports its own dimensions; the storyboard planner reports the
+    // fitted sheet layout instead, so both captures name the written size.
+    const layout = envelope.layout;
     for (const side of ["width", "height"]) {
-      const value = envelope[side];
+      const value =
+        Number.isSafeInteger(envelope[side]) && envelope[side] > 0
+          ? envelope[side]
+          : Number.isSafeInteger(layout?.[side]) && layout[side] > 0
+            ? layout[side]
+            : undefined;
       if (Number.isSafeInteger(value) && value > 0 && value <= 8192) {
         receipt[side] = value;
       }
