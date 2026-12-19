@@ -2372,7 +2372,7 @@ function AnimatorEditor({
               {mode === "Animate" && <RecentEvents recent={playback.recent} />}
               {!preview && (
                 <MotionPanel
-                  key={JSON.stringify([revision, clip.id, skin])}
+                  key={JSON.stringify(["motion", revision, clip.id, skin])}
                   session={session}
                   revision={revision}
                   clip={clip}
@@ -2388,7 +2388,7 @@ function AnimatorEditor({
               )}
               {!preview && (
                 <PoseChecks
-                  key={JSON.stringify([revision, clip.id, skin])}
+                  key={JSON.stringify(["poseChecks", revision, clip.id, skin])}
                   session={session}
                   revision={revision}
                   clip={clip}

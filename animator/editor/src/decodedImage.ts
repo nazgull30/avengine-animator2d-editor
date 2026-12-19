@@ -20,10 +20,11 @@ export type DecodedImage = {
   readonly width: number;
   readonly height: number;
   /**
-   * Alpha layout the decoder produced for `bitmap`: browsers premultiply it on
-   * request. `rgba8()` returns the same pixels in straight alpha for GPU upload.
+   * Alpha layout of `bitmap`: straight bytes avoid a premultiply round trip, so
+   * PNG and WebP lossless texels agree. `rgba8()` keeps the same straight
+   * alpha for GPU upload.
    */
-  readonly alpha: "premultiplied";
+  readonly alpha: "straight";
   /** The decoded bitmap resource, borrowed from this image until disposal. */
   readonly bitmap: ImageBitmap;
   /** Rasterise to straight RGBA8 once; later calls return the same bytes. */
@@ -35,7 +36,7 @@ export type DecodedImage = {
 /** Decode one image blob; the caller owns the result and must dispose it. */
 export async function decodeImage(blob: Blob): Promise<DecodedImage> {
   const bitmap = await createImageBitmap(blob, {
-    premultiplyAlpha: "premultiply",
+    premultiplyAlpha: "none",
   });
   // A closed bitmap reports zero dimensions, so keep the decode-time size.
   const width = bitmap.width;
@@ -46,7 +47,7 @@ export async function decodeImage(blob: Blob): Promise<DecodedImage> {
   return {
     width,
     height,
-    alpha: "premultiplied",
+    alpha: "straight",
     bitmap,
     get disposed() {
       return disposed;

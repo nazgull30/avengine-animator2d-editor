@@ -47,20 +47,34 @@ export function imageHeaderDimensions(
       width = view.getUint32(16);
       height = view.getUint32(20);
     } else if (
-      bytes.length >= 30 &&
+      bytes.length >= 12 &&
       tag(0) === "RIFF" &&
       tag(8) === "WEBP"
     ) {
       kind = "webp";
       const chunk = tag(12);
       if (chunk === "VP8X") {
+        if (bytes.length < 30 || view.getUint32(16, true) !== 10)
+          throw Error(FAILURE);
         width = 1 + (view.getUint32(24, true) & 0xffffff);
         height = 1 + (view.getUint32(26, true) >>> 8);
-      } else if (chunk === "VP8L" && bytes[20] === 0x2f) {
+      } else if (chunk === "VP8L") {
+        if (bytes.length < 25 || view.getUint32(16, true) < 5 || bytes[20] !== 0x2f)
+          throw Error(FAILURE);
         const packed = view.getUint32(21, true);
+        if (packed >>> 29 !== 0) throw Error(FAILURE);
         width = 1 + (packed & 0x3fff);
         height = 1 + ((packed >>> 14) & 0x3fff);
       } else if (chunk === "VP8 ") {
+        if (
+          bytes.length < 30 ||
+          view.getUint32(16, true) < 10 ||
+          bytes[23] !== 0x9d ||
+          bytes[24] !== 0x01 ||
+          bytes[25] !== 0x2a ||
+          (bytes[20] & 1) !== 0
+        )
+          throw Error(FAILURE);
         width = view.getUint16(26, true) & 0x3fff;
         height = view.getUint16(28, true) & 0x3fff;
       }

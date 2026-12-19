@@ -105,7 +105,7 @@ export async function renderAtlas(
         ]);
       let bitmap: ImageBitmap;
       try {
-        bitmap = await createImageBitmap(file);
+        bitmap = await createImageBitmap(file, { premultiplyAlpha: "none" });
       } catch {
         throw new AtlasError([
           {

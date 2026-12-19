@@ -221,7 +221,7 @@ export async function test() {
       );
       const alpha = neutral.decoded("alpha");
       check(alpha.width === 4 && alpha.height === 2, "decode dimensions");
-      check(alpha.alpha === "premultiplied", "decoder alpha layout");
+      check(alpha.alpha === "straight", "decoder alpha layout");
       const rgba = await alpha.rgba8();
       check((await alpha.rgba8()) === rgba, "rgba8 cached");
       check(
