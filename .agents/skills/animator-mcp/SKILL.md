@@ -106,6 +106,42 @@ Work from measurements before editing timing.
 
 Diagnostics are read-only: they never change the revision or history, so measure as often as the question needs.
 
+## Repair in bounded steps
+
+When you cannot tell which correction will help, let the tools measure it: add
+`motion_repair` to one `animator_apply` and pass the candidate corrections in
+`commands`. Each step is applied, re-measured with the same aggregated report
+and kept only if unaccepted error findings fall, or stay level while warnings
+fall; a step that raises unaccepted errors or warnings, loses measured check
+coverage, or leaves every count unchanged is undone in the same reply. Stops are
+`exhausted`, `budget`, `regression`, `no_improvement`, `locked`,
+`stale_revision` and `error`, so read `stop`, `accepted`, `rejected`, `steps`,
+`pending` and the bounded `unresolved` findings instead of assuming the whole
+list ran.
+
+- Pass `sample_count`, at least one `thresholds` member or a `contact_windows`
+  list, and `report: { frame_rate }`. `report.exceptions` is preserved on every
+  read and its findings stay in `intentional_finding_count`, so a stylization
+  the author accepted is never counted as a defect or repaired away.
+- Bound the attempt with `max_steps` (accepted edits) and `max_rejections`
+  (rejected and undone edits). The reply reports both budgets and the steps it
+  never tried.
+- Name `checkpoint` before a risky repair. A store or measurement failure
+  restores it by default (`restore: "on_error"`); `"always"` also rolls back
+  after a rejection stop and `"never"` keeps whatever was accepted. A restore is
+  one undoable revision, and `restored`/`restore_error` say what happened.
+- A clip covered by a bone, track, key or time-range lock, or naming a node in
+  `protected_nodes`, is refused with `locked` and a blocker list before any
+  write. Unlock deliberately with the matching `set_locked_*` command when the
+  edit is really wanted; never unlock just to make a repair fit.
+- Redo the whole request against a fresh `base_revision` after a
+  `stale_revision`; the refusal happens before the first step, so no partial
+  repair is left behind.
+- Report the measured evidence (`steps[].before`, `steps[].after`,
+  `report_bytes`) and the remaining `unresolved` findings. A repair that stops
+  at `no_improvement` or `budget` has not fixed the clip, and the reply says
+  which findings are still open.
+
 ## Export is not saving
 
 - `animator_export` returns the document text in the tool result and writes nothing to disk. Reimporting that text with `animator_open` is the round trip; user-visible saving stays in the editor's project and package commands.

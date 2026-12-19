@@ -250,6 +250,48 @@ Stable error codes match the document store: `stale_revision`,
   the flawed motion-quality fixture, one `correct_contact_drift` apply with a
   delta was 2071 B against 87 B without it, and each internal summary read was
   938 B.
+  A bounded repair is the same tool with `motion_repair`: one candidate list in
+  `command` or `commands`, applied one step at a time and judged only from the
+  existing aggregated report. The request takes the same measurement members
+  as `motion_delta` plus `report` (forwarded to `animator_analyze`, so declared
+  `exceptions` are sent on every read), `max_steps` (1..16, default the
+  candidate count), `max_rejections` (1..8, default 1), `checkpoint` (1..64
+  characters, saved before the first edit), `restore` (`on_error` by default,
+  `always` or `never`) and `protected_nodes` (at most 64 ids). It needs at least
+  one motion threshold or contact window: a repair without measured criteria
+  cannot judge a step, so it is refused instead of reporting a clean zero.
+  Each step is committed against the revision of the previous measurement and
+  re-measured; a step is kept only when unaccepted error findings fall, or fall
+  nowhere while unaccepted warnings fall with no regression. A rise in
+  unaccepted errors, a fall in measured check coverage or a newly truncated
+  finding list is a regression, and a step that leaves every count unchanged
+  stops the repair. A rejected step is undone in the same call, so a harmful
+  correction never stays committed, and the verdict uses no composite score:
+  errors decide first and warnings only break an error tie. Findings accepted by
+  a declared exception stay in `intentional_finding_count` and out of both
+  counts, so an accepted stylization is neither a defect nor a reward. The loop
+  stops on `exhausted`, `budget` (`max_steps` or `max_rejections`), `regression`,
+  `no_improvement`, `locked`, `stale_revision` or `error`. A clip covered by a
+  bone, track, key or time-range lock, or naming a node in `protected_nodes`, is
+  refused with `locked` and its blocker list before any write, because a
+  whole-track correction cannot prove a protected pose stays untouched. A
+  `base_revision` that is no longer current is refused before the first step,
+  never after a partial run. When `restore` covers the stop and a `checkpoint`
+  was saved, the snapshot is put back as one `replace_document` revision and
+  `restored` is reported with any `restore_error`. The reply carries `stop` and
+  `detail`, `accepted`, `rejected`, one `steps` entry per attempted step with
+  `verdict`, `reason`, both `before`/`after` counts, the correction `metrics` and
+  `undone`, the unvisited `pending` steps, one `clips` row with both evidence
+  sets and `report_bytes` (`before`, `after`), the summed `report_bytes`, and a
+  bounded `unresolved` list of the findings the attempt left with a
+  `report.findings[N]` detail each. Measured on the flawed motion-quality
+  fixture, the accepted drift step turned 1 unaccepted error into 0 with two new
+  warnings and reported 1544 B before and 1833 B after bridged evidence in a
+  1903 B reply, the same request without `motion_repair` was 87 B, and the
+  rejected loop correction was undone inside the reply at revision 2. A
+  `motion_repair` call is mutually exclusive with `motion_delta`, `preview`,
+  `sample` and `variants`, and under strict scoped editing it is refused like
+  any other direct write.
 - `animator_undo { base_revision }` / `animator_redo { base_revision }` —
   bounded history operations that increment the revision monotonically. The
   store keeps the last 64 undo states, so a long editing run can age out the
@@ -2772,6 +2814,67 @@ motion changes and the reported metrics match, verifies one undo restores the
 whole document and one redo replays it, and covers an invalid late correction
 rollback, runtime option refusals, an unknown clip and a stale revision without
 writing.
+
+## Bounded motion repair
+
+`animator_apply` also answers "try these corrections and keep what helps".
+The candidate list is the same `command`/`commands` a plain apply takes, and
+`motion_repair` names the measurement request plus the stop policy:
+
+```json
+{"base_revision": 0,
+ "commands": [{"type": "correct_contact_drift", "clip": "sliding_plant",
+               "skin": "bench", "node": "tip", "start_s": 0.3, "end_s": 0.9}],
+ "motion_repair": {"sample_count": 65,
+                   "thresholds": {"joint_break_units": 0.5, "speed_units_per_s": 500},
+                   "contact_windows": [{"node": "tip", "start_s": 0.3, "end_s": 0.9,
+                                        "max_slide_units": 1}],
+                   "report": {"frame_rate": 24},
+                   "max_steps": 1, "max_rejections": 1,
+                   "checkpoint": "before-repair", "restore": "on_error",
+                   "protected_nodes": ["tip"]}}
+```
+
+Each step is committed against the revision of the previous measurement, then
+re-measured with the same `animator_analyze { mode: "report" }` read. The
+verdict is severity-ordered and never a composite score: unaccepted errors
+decide first, unaccepted warnings only break an error tie, and a rise in
+either, a fall in measured check coverage or a newly truncated finding list is
+a regression. A step that leaves every count unchanged stops the repair
+instead of staying committed, and a rejected step is undone in the same call.
+Accepted `report.exceptions` are sent on every measurement and stay in
+`intentional_finding_count`, so a declared stylization is neither a defect nor
+a reward. The reply reports the measured before/after counts per step and per
+clip, the correction `metrics`, the `report_bytes` each surface actually read,
+the unvisited `pending` steps and a bounded `unresolved` finding list with a
+`report.findings[N]` detail each.
+
+Stops are `exhausted`, `budget` (`max_steps` or `max_rejections`),
+`regression`, `no_improvement`, `locked`, `stale_revision` and `error`. A clip
+covered by a bone, track, key or time-range lock, or naming a node in
+`protected_nodes`, is refused with `locked` and its blocker list before any
+write, because a whole-track correction cannot prove a protected pose stays
+untouched; nothing unlocks itself to make a repair fit. A `base_revision` that
+is no longer current is refused before the first step rather than after a
+partial run, and a `motion_repair` call is refused together with `motion_delta`,
+`preview`, `sample` or `variants`. When `restore` covers the stop and a
+`checkpoint` was saved, the snapshot is committed as one `replace_document`
+revision and the reply reports `restored` with any `restore_error`; the restore
+is itself undoable, so nothing is lost silently.
+
+Measured on the committed `reference/motion-quality/flawed` fixture at 65
+samples: the accepted `correct_contact_drift` step turned 1 unaccepted error
+into 0 and added 2 warnings, reported 1544 B before and 1833 B after bridged
+report evidence in a 1903 B reply, and the same request without `motion_repair`
+was 87 B. A `correct_contact_drift` on `broken_loop` raised warnings from 3 to
+4 with no error gain, so it was undone inside the reply at revision 2 and the
+document stayed byte-identical. An `animator_checkpoint` restore after a
+store-refused second step put the fixture back at revision 2 with the
+pre-repair document. `node --test animator/mcp/tests/standalone-motion-repair.mjs`
+covers those decisions, the lock and protected-node refusals, the stale
+revision, the step budget and the restore; `node tests/motion-repair-bridge.mjs`
+from `animator/editor` repeats the improvements, the rejection, the preserved
+exception, the refusals and the restore through the real Chromium bridge.
 
 ## Intent-based timing and motion edits
 
