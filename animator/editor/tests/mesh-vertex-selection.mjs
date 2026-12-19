@@ -25,7 +25,7 @@ await mkdir(dir, { recursive: true });
 const point = (x, y) => ({ x, y });
 const transform = { translation: point(0, 0), rotation_rad: 0, scale: point(1, 1) };
 const PANEL = [point(-160, -40), point(-80, -40), point(-120, 40), point(-60, 40)];
-const STRIP = [point(60, 20), point(140, 20), point(100, 90)];
+const STRIP = [point(0, 0), point(140, 0), point(100, 90)];
 
 function mesh(asset, vertices, bone, triangles = [[0, 1, 2]]) {
   return {
@@ -46,7 +46,15 @@ const document = {
   skeleton: {
     nodes: [
       { id: "root", name: "Root", parent: null, rest: transform, local: transform, length: null },
-      { id: "trim", name: "Trim", parent: "root", rest: transform, local: transform, length: null },
+      { id: "trim", name: "Trim", parent: "root", rest: transform, local: transform, length: 160 },
+      {
+        id: "marker",
+        name: "Marker",
+        parent: "root",
+        rest: { translation: point(-160, 120), rotation_rad: 0, scale: point(1, 1) },
+        local: { translation: point(-160, 120), rotation_rad: 0, scale: point(1, 1) },
+        length: 40,
+      },
     ],
   },
   clips: [
@@ -131,6 +139,10 @@ async function handleCenter(page, index) {
   return [box.x + box.width / 2, box.y + box.height / 2];
 }
 
+async function selectedJoint(page) {
+  return (await page.locator(".tree .selected button[aria-pressed]").first().innerText()).trim();
+}
+
 async function openFixture(page) {
   await page.goto(server.resolvedUrls.local[0]);
   await page.locator(".stage canvas").first().waitFor({ timeout: 60_000 });
@@ -190,6 +202,26 @@ async function runRatio(deviceScaleFactor) {
     `${dpr} handle 0 is not the hidden panel mesh`,
   );
 
+  // Bone joints, artwork and misses behind the vertex layer must not move
+  // the selected joint; hierarchy clicks and keyboard activation must not
+  // either until the geometry editor closes.
+  const frozen = async (label) => {
+    assert.equal(await selectedJoint(page), "Trim", `${dpr} ${label} keeps the selected bone`);
+    assert.equal(await page.locator("[data-vertex]").count(), 3, `${dpr} ${label} keeps the geometry editor open`);
+  };
+  await page.mouse.click(...predicted(before, point(-160, 120)));
+  await frozen("a bone joint");
+  await page.mouse.click(...predicted(before, PANEL[0]));
+  await frozen("artwork away from the mesh");
+  await page.mouse.click(...predicted(before, point(-240, 220)));
+  await frozen("a stage miss");
+  const rootRow = page.locator(".tree button").filter({ hasText: "Root" }).first();
+  await rootRow.click();
+  await frozen("a hierarchy click");
+  await rootRow.focus();
+  await page.keyboard.press("Enter");
+  await frozen("a keyboard hierarchy pick");
+
   await button("Zoom in").click();
   await button("Zoom in").click();
   await page.waitForTimeout(150);
@@ -207,6 +239,7 @@ async function runRatio(deviceScaleFactor) {
     /Vertex 0/,
     `${dpr} clicking a handle selects the vertex`,
   );
+  assert.equal(await selectedJoint(page), "Trim", `${dpr} a vertex over the root joint keeps the bone`);
   const [x, y] = await handleCenter(page, 0);
   const cx = Number(await page.locator('[data-vertex="0"]').getAttribute("cx"));
   await page.mouse.move(x, y);
@@ -255,8 +288,33 @@ async function runRatio(deviceScaleFactor) {
   );
   assert.equal(await page.locator("footer").innerText(), footer, `${dpr} Alt-drag edits nothing`);
 
+  // A miss on a bone after the camera moved is still a miss, so the exit
+  // alone restores the normal stage pick.
+  await page.mouse.click(...predicted(panned, point(-160, 120)));
+  assert.equal(await selectedJoint(page), "Trim", `${dpr} a bone miss after panning keeps the bone`);
+  await page.keyboard.press("Escape");
+  assert.equal(await selectedJoint(page), "Trim", `${dpr} Escape keeps the selected bone`);
+  assert.equal(await page.locator("[data-vertex]").count(), 3, `${dpr} Escape keeps the vertex layer open`);
 
+
+  // A mode change unmounts the geometry editor and releases the selection
+  // guard, so the hierarchy works again in Animate.
+  await button("Animate").click();
+  await page.waitForTimeout(200);
+  assert.equal(await page.locator("[data-vertex]").count(), 0, `${dpr} a mode change closes the vertex layer`);
+  await page.locator(".tree button").filter({ hasText: "Root" }).first().click();
+  assert.equal(await selectedJoint(page), "Root", `${dpr} a mode change restores normal selection`);
+  await button("Setup").click();
+  await button("Edit mesh").click();
+  await page.waitForFunction(() => document.querySelectorAll("[data-vertex]").length === 3);
   await button("Done").click();
+  await page.waitForTimeout(150);
+  assert.equal(await page.locator("[data-vertex]").count(), 0, `${dpr} Done closes the vertex layer`);
+  await page.mouse.click(...predicted(panned, point(-160, 120)));
+  await page.waitForTimeout(150);
+  assert.equal(await selectedJoint(page), "Marker", `${dpr} exit restores normal bone picks`);
+  await page.locator(".tree button").filter({ hasText: "Trim" }).first().click();
+  assert.equal(await selectedJoint(page), "Trim", `${dpr} the hierarchy selects again after exit`);
   await button("Animate").click();
   await page.waitForTimeout(300);
   assert.equal(await button("Edit mesh").count(), 0, `${dpr} Animate offers no geometry editor`);
