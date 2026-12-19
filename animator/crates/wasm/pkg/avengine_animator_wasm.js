@@ -116,6 +116,43 @@ export class Animator {
         }
     }
     /**
+     * Report bounded temporal contact windows in clip seconds.
+     *
+     * The request is `{ clip, sample_count?, max_slide_units?, limit? }`.
+     * `sample_count` is the uniform grid used for inference (default 64, valid
+     * `3..=4096`), `max_slide_units` is the finite non-negative radius a point
+     * may drift while staying in one window (default `0.0`, exact stationarity)
+     * and `limit` bounds each returned list to `1..=256` (default 64).
+     *
+     * Windows come from two existing sources and are never invented: an
+     * `explicit` window is one authored `foot_lock` interval that lies inside
+     * the requested clip, and an `inferred` window is a maximal run of at least
+     * two uniform samples in which one authored contact or support point stays
+     * within `max_slide_units` of its run anchor, resolved through the shared
+     * `sample_skeleton` and `contact_points_in` path. A node carrying an
+     * authored `foot_lock` keeps only its explicit windows, so a contact point
+     * never double-reports; its ids appear in that window's `points`. Entries
+     * that cannot produce a window land in `unsupported` with reason
+     * `out_of_clip_range` or `no_evidence` instead of a guessed interval.
+     * Read-only: revision and history never change.
+     * @param {string} request_json
+     * @returns {string}
+     */
+    contact_windows_json(request_json) {
+        let deferred2_0;
+        let deferred2_1;
+        try {
+            const ptr0 = passStringToWasm0(request_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            const len0 = WASM_VECTOR_LEN;
+            const ret = wasm.animator_contact_windows_json(this.__wbg_ptr, ptr0, len0);
+            deferred2_0 = ret[0];
+            deferred2_1 = ret[1];
+            return getStringFromWasm0(ret[0], ret[1]);
+        } finally {
+            wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+        }
+    }
+    /**
      * Crossfade two clips with a `{ from_clip, from_time_s, to_clip,
      * to_time_s, blend, mask?, pose?, skin, discrete_policy, base_revision? }`
      * JSON request. Read-only: the store, revision and history are unchanged.
@@ -588,8 +625,9 @@ export class Animator {
      * maximal root-to-leaf kinematic chains in depth-first sibling order;
      * `secondary_chains` lists the chains that carry no authored contact or
      * support point, so follow-through appendages separate from load-bearing
-     * limbs; `contact_intervals` lists each authored point with the
-     * root-to-node interval it terminates; `role_hints` suggests a role, side,
+     * limbs; `contact_chains` lists each authored point with the structural
+     * root-to-node chain it terminates, which is rig structure and never a
+     * clip time interval; `role_hints` suggests a role, side,
      * rank, basis and fixed confidence for skeleton nodes that carry no
      * annotation role, and `ambiguous_role_hints` reports nodes whose id or
      * name fits two different roles instead of choosing one; `unknown` lists

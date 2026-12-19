@@ -1,0 +1,447 @@
+{
+  "format": 1,
+  "note": "Small deterministic synthetic fixtures for motion quality. The stylized document holds reference clips whose measured motion is accepted as authored; the flawed document holds clips that break a stated rule. Each clip lists a defect audit whose findings are measured defects, an optional artistic audit whose findings are intentional stylization at a stricter threshold profile, and the motion facts that make pauses, overlaps and asymmetric loops checkable. Values are rounded to three decimals and compared with a 0.01 tolerance.",
+  "documents": {
+    "stylized": {
+      "dir": "reference/motion-quality/stylized",
+      "skin": "bench",
+      "intent": "reference",
+      "summary": "Clean loops with a pause, an overlapping secondary channel and asymmetric timing"
+    },
+    "flawed": {
+      "dir": "reference/motion-quality/flawed",
+      "skin": "bench",
+      "intent": "flawed",
+      "summary": "One clip per broken rule: an open loop seam, a planted contact that slides, and a collapsing limb"
+    }
+  },
+  "clips": [
+    {
+      "id": "stylized/idle_breath",
+      "document": "stylized",
+      "clip": "idle_breath",
+      "duration_s": 2.0,
+      "looping": true,
+      "summary": "Breath with a short rise, a long hold and a slower settle; the arm trails the torso and both hold again before the seam",
+      "defect_audit": {
+        "request": {
+          "sample_count": 65,
+          "thresholds": {
+            "joint_break_units": 0.5,
+            "loop_gap_units": 0.5,
+            "loop_velocity_units_per_s": 1.0,
+            "speed_units_per_s": 100.0,
+            "rotation_rad_per_s": 5.0,
+            "jerk_units_per_s3": 20000.0
+          }
+        },
+        "defects": []
+      },
+      "artistic_audit": null,
+      "motion": [
+        {
+          "kind": "pause",
+          "node": "tip",
+          "interval": [
+            0.52,
+            0.79
+          ],
+          "max_speed_units_per_s": 0.5,
+          "rationale": "The torso hold and the later arm hold overlap here, so the tip is genuinely still instead of easing through a stop"
+        },
+        {
+          "kind": "pause",
+          "node": "tip",
+          "interval": [
+            1.63,
+            2.0
+          ],
+          "max_speed_units_per_s": 0.5,
+          "rationale": "The settle ends in a second authored hold before the seam"
+        },
+        {
+          "kind": "alive",
+          "node": "tip",
+          "interval": [
+            0.06,
+            0.44
+          ],
+          "min_peak_speed_units_per_s": 5.0,
+          "rationale": "The clip must move outside its pauses, or a dead clip would pass the pause check"
+        },
+        {
+          "kind": "overlap",
+          "node": "tip",
+          "leader": "hips",
+          "leader_settle_s": 0.3,
+          "settle_interval": [
+            0.3,
+            0.65
+          ],
+          "interval": [
+            0.5,
+            0.56
+          ],
+          "min_lag_s": 0.2,
+          "rationale": "The torso hold starts at 0.30 s and the arm hold 0.17 s later, so the secondary motion only settles once both have stopped"
+        },
+        {
+          "kind": "asymmetric",
+          "node": "tip",
+          "rise_interval": [
+            0.05,
+            0.3
+          ],
+          "fall_interval": [
+            0.8,
+            1.4
+          ],
+          "peak_interval": [
+            0.06,
+            0.3
+          ],
+          "rationale": "The rise takes 0.25 s and the settle 0.6 s; the measured speed peak stays inside the short rise"
+        },
+        {
+          "kind": "seam",
+          "node": "tip",
+          "max_loop_gap_units": 0.001,
+          "rationale": "The asymmetric timing still closes the pose, and both ends hold so the seam velocity matches too"
+        }
+      ]
+    },
+    {
+      "id": "stylized/stylized_snap",
+      "document": "stylized",
+      "clip": "stylized_snap",
+      "duration_s": 0.8,
+      "looping": true,
+      "summary": "A deliberate pose pop: the clip snaps up in 0.08 s, holds, and drops back quickly",
+      "defect_audit": {
+        "request": {
+          "sample_count": 65,
+          "thresholds": {
+            "joint_break_units": 0.5,
+            "loop_gap_units": 0.5
+          }
+        },
+        "defects": []
+      },
+      "artistic_audit": {
+        "request": {
+          "sample_count": 65,
+          "thresholds": {
+            "loop_gap_units": 0.5,
+            "loop_velocity_units_per_s": 0.5,
+            "speed_units_per_s": 100.0,
+            "rotation_rad_per_s": 3.0,
+            "jerk_units_per_s3": 500.0
+          }
+        },
+        "profile": "polish",
+        "findings": [
+          {
+            "kind": "loop_velocity",
+            "severity": "warning",
+            "node": "arm",
+            "interval": [
+              0.0,
+              0.05
+            ],
+            "value": 316.58,
+            "rationale": "The pop enters faster than it leaves; the pose is continuous, only the seam velocity steps"
+          },
+          {
+            "kind": "loop_velocity",
+            "severity": "warning",
+            "node": "tip",
+            "interval": [
+              0.0,
+              0.05
+            ],
+            "value": 633.161,
+            "rationale": "The tip inherits the arm seam step; the style is accepted, not corrected"
+          },
+          {
+            "kind": "speed_spike",
+            "severity": "warning",
+            "node": "arm",
+            "interval": [
+              0.0,
+              0.05
+            ],
+            "value": 249.936,
+            "rationale": "A snap travels fast on purpose; the pose still closes"
+          },
+          {
+            "kind": "speed_spike",
+            "severity": "warning",
+            "node": "tip",
+            "interval": [
+              0.0,
+              0.05
+            ],
+            "value": 499.873,
+            "rationale": "The tip is the far end of the snapping chain"
+          },
+          {
+            "kind": "rotation_spike",
+            "severity": "warning",
+            "node": "arm",
+            "interval": [
+              0.03,
+              0.08
+            ],
+            "value": 6.25,
+            "rationale": "The arm follows the torso rotation without extra keys"
+          },
+          {
+            "kind": "rotation_spike",
+            "severity": "warning",
+            "node": "hips",
+            "interval": [
+              0.03,
+              0.08
+            ],
+            "value": 6.25,
+            "rationale": "6.25 rad/s for one sample is the authored snap speed"
+          },
+          {
+            "kind": "rotation_spike",
+            "severity": "warning",
+            "node": "tip",
+            "interval": [
+              0.03,
+              0.08
+            ],
+            "value": 6.25,
+            "rationale": "The tip inherits the torso snap"
+          },
+          {
+            "kind": "jerk_spike",
+            "severity": "warning",
+            "node": "arm",
+            "interval": [
+              0.03,
+              0.08
+            ],
+            "value": 489622.62,
+            "rationale": "The corner at the end of the snap is the visual accent; a smoothed curve would read as a different style"
+          },
+          {
+            "kind": "jerk_spike",
+            "severity": "warning",
+            "node": "tip",
+            "interval": [
+              0.03,
+              0.08
+            ],
+            "value": 979245.241,
+            "rationale": "The tip corner is the same accent seen further from the pivot"
+          }
+        ]
+      },
+      "motion": [
+        {
+          "kind": "stylized_snap",
+          "node": "tip",
+          "peak_interval": [
+            0.0,
+            0.08
+          ],
+          "min_peak_speed_units_per_s": 400.0,
+          "rationale": "The snap reaches its travel inside the 0.08 s accent window"
+        },
+        {
+          "kind": "pause",
+          "node": "tip",
+          "interval": [
+            0.12,
+            0.48
+          ],
+          "max_speed_units_per_s": 0.5,
+          "rationale": "The hold after the snap is a real stop, not a slow drift"
+        },
+        {
+          "kind": "seam",
+          "node": "tip",
+          "max_loop_gap_units": 0.001,
+          "rationale": "A stylized snap still has to close its pose, even though its seam velocity steps"
+        }
+      ]
+    },
+    {
+      "id": "flawed/broken_loop",
+      "document": "flawed",
+      "clip": "broken_loop",
+      "duration_s": 1.0,
+      "looping": true,
+      "summary": "A looping clip whose authored end pose differs from its start",
+      "defect_audit": {
+        "request": {
+          "sample_count": 65,
+          "thresholds": {
+            "joint_break_units": 0.5,
+            "loop_gap_units": 0.5,
+            "loop_velocity_units_per_s": 10.0
+          }
+        },
+        "defects": [
+          {
+            "kind": "loop_gap",
+            "severity": "warning",
+            "node": "arm",
+            "interval": [
+              0.0,
+              0.05
+            ],
+            "value": 7.987
+          },
+          {
+            "kind": "loop_gap",
+            "severity": "warning",
+            "node": "tip",
+            "interval": [
+              0.0,
+              0.05
+            ],
+            "value": 29.621
+          },
+          {
+            "kind": "loop_velocity",
+            "severity": "warning",
+            "node": "tip",
+            "interval": [
+              0.0,
+              0.05
+            ],
+            "value": 13.317
+          }
+        ]
+      },
+      "artistic_audit": null,
+      "motion": []
+    },
+    {
+      "id": "flawed/sliding_plant",
+      "document": "flawed",
+      "clip": "sliding_plant",
+      "duration_s": 1.2,
+      "looping": false,
+      "summary": "A clip that translates its whole rig while a contact window claims the tip is planted",
+      "defect_audit": {
+        "request": {
+          "sample_count": 65,
+          "contact_windows": [
+            {
+              "node": "tip",
+              "start_s": 0.3,
+              "end_s": 0.9,
+              "max_slide_units": 1.0
+            }
+          ],
+          "thresholds": {
+            "joint_break_units": 0.5,
+            "speed_units_per_s": 500.0
+          }
+        },
+        "defects": [
+          {
+            "kind": "foot_slide",
+            "severity": "error",
+            "node": "tip",
+            "interval": [
+              0.3,
+              0.9
+            ],
+            "value": 18.974
+          }
+        ]
+      },
+      "artistic_audit": null,
+      "motion": []
+    },
+    {
+      "id": "flawed/limb_collapse",
+      "document": "flawed",
+      "clip": "limb_collapse",
+      "duration_s": 1.0,
+      "looping": false,
+      "summary": "A clip that detaches the arm from its parent, overspeeds the chain and pushes the tip through the floor",
+      "defect_audit": {
+        "request": {
+          "sample_count": 65,
+          "thresholds": {
+            "joint_break_units": 1.0,
+            "speed_units_per_s": 300.0,
+            "ground_y_units": 0.0,
+            "ground_nodes": [
+              "tip"
+            ]
+          }
+        },
+        "defects": [
+          {
+            "kind": "joint_break",
+            "severity": "warning",
+            "node": "arm",
+            "interval": [
+              0.6,
+              1.0
+            ],
+            "value": 30.0
+          },
+          {
+            "kind": "speed_spike",
+            "severity": "warning",
+            "node": "arm",
+            "interval": [
+              0.5,
+              0.7
+            ],
+            "value": 648.694
+          },
+          {
+            "kind": "speed_spike",
+            "severity": "warning",
+            "node": "tip",
+            "interval": [
+              0.5,
+              0.7
+            ],
+            "value": 1020.945
+          },
+          {
+            "kind": "ground_penetration",
+            "severity": "error",
+            "node": "tip",
+            "interval": [
+              0.5,
+              0.7
+            ],
+            "value": -45.933
+          }
+        ]
+      },
+      "artistic_audit": null,
+      "motion": []
+    }
+  ],
+  "defect_kinds": [
+    "foot_slide",
+    "joint_break",
+    "loop_gap",
+    "loop_velocity",
+    "speed_spike",
+    "rotation_spike",
+    "jerk_spike",
+    "ground_penetration",
+    "segment_stretch"
+  ],
+  "measured_only_kinds": [
+    "foot_slide",
+    "joint_break",
+    "loop_gap",
+    "ground_penetration"
+  ]
+}
