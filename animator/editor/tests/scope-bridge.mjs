@@ -19,7 +19,7 @@
 //   3. direct commands, replacement, mixed batches, undo, redo, checkpoint
 //      restore, patch and even `animator_view` are refused as unprovable and
 //      leave the document, revision and undo history untouched;
-//   4. clip notes stay readable and cursor-bounded, and
+//   4. clip notes and one clip's transform keys stay readable and bounded, and
 //   5. one typed selected edit inside the clip mask commits exactly one undo
 //      step that the editor's own Undo button reverts.
 
@@ -113,7 +113,9 @@ try {
 
   browser = await chromium.launch({
     executablePath: process.env.CHROMIUM_PATH,
-    args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"],
+    // Let Chromium pick its own graphics backend; the only flag enables WebGPU
+    // in automation, as the other stage tests do.
+    args: ["--enable-unsafe-webgpu"],
   });
   const context = await browser.newContext({ viewport: { width: 1280, height: 720 } });
   context.setDefaultTimeout(15000);
@@ -125,6 +127,20 @@ try {
 
   await page.goto(launcher.url);
   await page.locator(".stage canvas").waitFor();
+  // The status line leaves `loading` only once the Rust stage has opened its
+  // device, so wait for the presented backend instead of racing that state.
+  await page.waitForFunction(
+    () =>
+      document.querySelector("[data-renderer-status]")?.dataset.rendererBackend ===
+      "webgpu",
+    undefined,
+    { timeout: 60_000 },
+  );
+  assert.equal(
+    await page.locator("[data-renderer-status]").getAttribute("data-renderer-backend"),
+    "webgpu",
+    "the launcher presents the WebGPU backend on the actual stage canvas",
+  );
   await button("MCP · Connected").waitFor();
   const connectedRevision = (await call("animator_inspect", { mode: "summary" })).revision;
   assert.equal(connectedRevision, 0);
@@ -132,12 +148,16 @@ try {
 
   // Open the fixture through the editor's own file dialog so the document is a
   // user action, not an MCP write that strict mode would refuse.
-  const previous = await page.locator(".stage canvas").elementHandle();
   const chooser = page.waitForEvent("filechooser");
   await button("Open").click();
   await (await chooser).setFiles(FIXTURE);
-  await previous.waitForElementState("hidden");
-  await page.locator(".stage canvas").waitFor();
+  // The opened document replaces the example in place; the stage keeps its
+  // canvas, so the Clip selector is what proves the fixture is live.
+  await page.waitForFunction(
+    (clip) => document.querySelector('select[aria-label="Clip"]')?.value === clip,
+    CLIP,
+    { timeout: 60_000 },
+  );
   assert.equal(await clipSelect().inputValue(), CLIP);
   let snapshot = (await call("animator_inspect", { mode: "snapshot" })).document;
   assert.equal(snapshot.clips.find((clip) => clip.id === CLIP).mask, "wave.mask");
@@ -193,6 +213,20 @@ try {
     "invalid_cursor",
   );
   pass("bounded clip notes read at the selected clip under strict scope");
+  // The bounded transform-key page crosses the same gate without the document
+  // body, and its cursor is bound to this clip's key order.
+  const keys = await call("animator_inspect", { mode: "clip_keys", clip: CLIP, limit: 2 });
+  assert.equal(keys.clip, CLIP);
+  assert.ok(keys.total > 0);
+  assert.equal(keys.returned, Math.min(keys.total, 2));
+  assert.equal(keys.truncated, keys.returned < keys.total);
+  assert.equal(keys.channels.length, 4);
+  for (const entry of keys.keys) {
+    assert.equal(typeof entry.node, "string");
+    assert.equal(typeof entry.time_s, "number");
+    assert.equal(typeof entry.locked, "boolean");
+  }
+  pass("bounded clip-key page read at the selected clip under strict scope");
 
   // The clip mask still narrows the authorized nodes of the selected layer.
   await refuse("animator_apply", { base_revision: base, command: scopedEdit(CLIP, UNMASKED_NODE) }, "out_of_scope");

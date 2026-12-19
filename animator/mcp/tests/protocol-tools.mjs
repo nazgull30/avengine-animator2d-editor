@@ -1137,7 +1137,18 @@ test('the symmetric pair commands and inspect symmetry mode stay closed and comp
     'rig',
     'contact_windows',
     'clip_notes',
+    'clip_keys',
   ]);
+  assert.deepEqual(inspect.inputSchema.properties.channels, {
+    description: 'clip_keys channels; default all four.',
+    items: {
+      enum: ['translation', 'rotation', 'scale', 'shear'],
+    },
+    maxItems: 4,
+    minItems: 1,
+    type: 'array',
+    uniqueItems: true,
+  });
   assert.equal(
     inspect.inputSchema.properties.cursor.type,
     'string',
@@ -1422,20 +1433,23 @@ test('the advertised list stays inside its size budget', () => {
   // one-time step: the legacy list measures 40028 B inside 40 KiB (40960 B)
   // and the bridge list 62468 B inside 62 KiB (63488 B). The animated mask key
   // commands and the `clip_mask` target operations add their own arms to both
-  // projections, so the bridge ceiling takes another 2 KiB step to 64 KiB
-  // (65536 B); the legacy list still fits below 40 KiB.
-  // The aggregated `animator_analyze` report mode adds one closed, opt-in
-  // `report` member object with six properties and one enum value, 347 B after
-  // the other report families were compacted; the legacy list therefore takes
-  // another 2 KiB step to 42 KiB (43008 B) instead of dropping a definition.
-  const legacyKiB = 42; // 43008 B; the aggregated analyze report mode adds its closed member object
+  // (65536 B); the legacy list still fits below 40 KiB. The additive
+  // 0433b5e reads and the bounded analyze issues page plus the opt-in
+  // correction delta raise both projections; the aggregated
+  // `animator_analyze` report mode then adds one closed, opt-in `report`
+  // member object with six properties and one enum value next to the bounded
+  // issues page on the same tool, so the merged lists measure 41791 B in the
+  // legacy projection and 66153 B in the bridge projection. Both stay inside
+  // the 41 KiB (41984 B) and 65 KiB (66560 B) steps the two read-only analyze
+  // surfaces already needed instead of dropping either definition.
+  const legacyKiB = 41; // 41984 B; the issues page and the aggregated report mode share one analyze definition
   const checkpointKiB = 2; // 2048 B, 191 B of headroom over 1857 B
   const reachKiB = 2; // 2048 B, 953 B of headroom over 1095 B
   const variantKiB = 2; // 2048 B, 381 B of headroom over 1667 B
   const storyboardKiB = 4; // 4096 B, the storyboard planner is a compact closed schema
   const comparisonKiB = 4; // 4096 B, the comparison planner is a compact closed schema
   const nativeKiB = 2; // 2048 B, the native preview is a compact closed schema
-  const bridgeKiB = 64; // 65536 B; the animated mask key and clip_mask target families widen it
+  const bridgeKiB = 65; // 66560 B; the same two read-only shapes repeat in the bridge projection
   const bridgeSurface = tools.filter((tool) => !STANDALONE_ONLY_TOOL_NAMES.includes(tool.name));
   const bridgeTools = bridgeSurface.filter(
     (tool) =>
@@ -1544,8 +1558,19 @@ test('animator_analyze advertises motion and mesh triangle targets', () => {
   assert.deepEqual(thresholds.properties.min_area_ratio, { type: 'number' });
   assert.deepEqual(thresholds.properties.min_area_units2, { type: ['number', 'null'] });
   // The mesh target reuses the same read-only sample budget and mode switch;
-  // the aggregated report mode adds one closed, opt-in member object.
-  assert.deepEqual(analyze.inputSchema.properties.mode.enum, ['summary', 'full', 'report']);
+  // the bounded issues page and the aggregated report mode are two closed
+  // surfaces on one tool.
+  assert.deepEqual(analyze.inputSchema.properties.mode.enum, [
+    'summary',
+    'full',
+    'issues',
+    'report',
+  ]);
+  assert.deepEqual(analyze.inputSchema.properties.limit, {
+    maximum: 64,
+    minimum: 1,
+    type: 'integer',
+  });
   const report = analyze.inputSchema.properties.report;
   assert.equal(report.type, 'object');
   assert.equal(report.additionalProperties, false);
