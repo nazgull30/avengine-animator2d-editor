@@ -6498,17 +6498,18 @@
   },
 {
     "name": "animator_atlas",
-    "description": "Read-only atlas pages for the standalone project server: summarises named avengine.texture-atlas records, returns one bounded page of compact region rows with page coordinates, original dimensions, trim, quarter turns and measured alpha coverage, or copies selected regions into one bounded labelled PNG whose cells carry the asset name, page coordinates and source dimensions with alpha preserved. Paths stay inside the configured project root, no browser is required and no rig snapshot is returned.",
+    "description": "Read-only atlas pages for the standalone project server: summarises named avengine.texture-atlas records, returns one bounded page of compact region rows with page coordinates, original dimensions, trim, quarter turns and measured alpha coverage, copies selected regions into one bounded labelled PNG whose cells carry the asset name, page coordinates and source dimensions with alpha preserved, or joins those regions with the open document's skins in both directions. Paths stay inside the configured project root, no browser is required and the links join never writes a revision.",
     "inputSchema": {
       "type": "object",
-      "description": "Name one or more project-relative atlas metadata JSON files with path or paths. operation: \"pages\" summarises them; \"regions\" returns a bounded, filtered page of region rows; \"preview\" returns one labelled PNG for up to 12 regions named by id, or the same filter paged from cursor. Region ids are \"<page path>#<asset>\", and every sheet path is read relative to the record that names it.",
+      "description": "Name one or more project-relative atlas metadata JSON files with path or paths. operation: \"pages\" summarises them; \"regions\" returns a bounded, filtered page of region rows; \"preview\" returns one labelled PNG for up to 12 regions named by id, or the same filter paged from cursor; \"links\" joins the regions with the open document's skins, from regions to the skin, slot, bone and attachment that draw them or from slot, bone or attachment to the regions they draw; an attachment that declares a region rectangle draws only the packed region at exactly that rectangle, while one without a rectangle covers the whole page. Region ids are \"<page path>#<asset>\", one attachment identity is \"<skin>/<slot>#<attachment>\", and every sheet path is read relative to the record that names it. limit is per operation: regions defaults to 16 and caps at 64, links defaults to 12 and caps at 32 because a page also stops at 16 KiB of rows, and preview defaults to 4 and caps at 12.",
       "additionalProperties": false,
       "properties": {
         "operation": {
           "enum": [
             "pages",
             "regions",
-            "preview"
+            "preview",
+            "links"
           ]
         },
         "path": {
@@ -6570,6 +6571,21 @@
             "minLength": 1,
             "maxLength": 1200
           }
+        },
+        "slot": {
+          "type": "string",
+          "pattern": "^[A-Za-z_][A-Za-z0-9_.:-]{0,127}$"
+        },
+        "bone": {
+          "type": "string",
+          "pattern": "^[A-Za-z_][A-Za-z0-9_.:-]{0,127}$"
+        },
+        "attachment": {
+          "type": "string",
+          "pattern": "^[A-Za-z_][A-Za-z0-9_.:-]{0,127}$"
+        },
+        "unused": {
+          "type": "boolean"
         },
         "cell_width": {
           "type": "integer",

@@ -39,6 +39,9 @@ const {
   filterRegions,
   regionAtPixel,
   regionsAtPixel,
+  regionsForBone,
+  unusedRegions,
+  linkReasons,
   atlasRegionKey,
   atlasPageAssets,
 } = await loadPages();
@@ -55,8 +58,8 @@ function fixture(sizes = { sheet: { width: 64, height: 48 }, loose: { width: 10,
     bound: [],
     decoded: (asset) => sizes[asset] ?? `${asset}: missing image`,
     slots: [
-      { id: "body", name: "Body" },
-      { id: "hand", name: "Hand" },
+      { id: "body", name: "Body", bone: "chest" },
+      { id: "hand", name: "Hand", bone: "hand.bone" },
     ],
     skins: [
       {
@@ -261,4 +264,94 @@ test("an empty project has no pages and no regions", () => {
     slots: [],
   });
   assert.deepEqual(pages, []);
+});
+
+test("a region names its slot's bone", () => {
+  const sheet = buildAtlasPages(fixture()).find((page) => page.asset === "sheet");
+  assert.equal(
+    sheet.regions.find((region) => region.attachment === "hand.left").bone,
+    "hand.bone",
+  );
+  assert.equal(
+    sheet.regions.find((region) => region.attachment === "body.torso").bone,
+    "chest",
+  );
+});
+
+test("linked rows prefer the shared rectangle, then slot and bone", () => {
+  const pages = buildAtlasPages(fixture());
+  const sheet = pages.find((page) => page.asset === "sheet");
+  const left = sheet.regions.find((region) => region.attachment === "hand.left");
+  const right = sheet.regions.find((region) => region.attachment === "hand.right");
+  const torso = sheet.regions.find((region) => region.attachment === "body.torso");
+  const linked = linkReasons(sheet.regions, left);
+  assert.equal(linked.get(atlasRegionKey(right)), "rectangle");
+  assert.equal(linked.has(atlasRegionKey(torso)), false);
+  assert.equal(linked.has(atlasRegionKey(left)), false, "the focus is not its own link");
+  // The shared coordinates are the strongest reason, even though the slot and
+  // bone also match; a different rectangle still matches by bone.
+  const torsoLinked = linkReasons(sheet.regions, torso);
+  assert.equal(torsoLinked.size, 0);
+});
+
+test("slots shared by two skins link by slot and bone across pages", () => {
+  const shared = {
+    textures: { atlas: "parts/atlas.png" },
+    bound: [],
+    decoded: () => ({ width: 64, height: 64 }),
+    slots: [{ id: "hand", name: "Hand", bone: "hand.bone" }],
+    skins: [
+      {
+        id: "default",
+        name: "Default",
+        slots: [
+          {
+            slot: "hand",
+            attachments: [
+              {
+                id: "hand.open",
+                name: "open",
+                pivot: pivot(),
+                kind: { kind: "image", asset: "atlas", region: [0, 0, 16, 16], size: { x: 8, y: 8 } },
+              },
+            ],
+          },
+        ],
+      },
+      {
+        id: "closed",
+        name: "Closed",
+        slots: [
+          {
+            slot: "hand",
+            attachments: [
+              {
+                id: "hand.fist",
+                name: "fist",
+                pivot: pivot(),
+                kind: { kind: "image", asset: "atlas", region: [16, 0, 16, 16], size: { x: 8, y: 8 } },
+              },
+            ],
+          },
+        ],
+      },
+    ],
+  };
+  const [page] = buildAtlasPages(shared);
+  const open = page.regions.find((region) => region.attachment === "hand.open");
+  const fist = page.regions.find((region) => region.attachment === "hand.fist");
+  assert.equal(open.bone, "hand.bone");
+  assert.equal(fist.bone, "hand.bone");
+  assert.equal(linkReasons(page.regions, open).get(atlasRegionKey(fist)), "slot");
+  assert.deepEqual(
+    regionsForBone(page.regions, "hand.bone").map((region) => region.attachment),
+    ["hand.fist", "hand.open"],
+  );
+  assert.deepEqual(
+    unusedRegions(page.regions, "default").map((region) => region.attachment),
+    ["hand.fist"],
+  );
+  assert.deepEqual(unusedRegions(page.regions, "closed"), [
+    page.regions.find((region) => region.attachment === "hand.open"),
+  ]);
 });

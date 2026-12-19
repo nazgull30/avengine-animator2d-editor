@@ -14,3 +14,4 @@ export * from "./skeletal.ts";
 export * from "./path.ts";
 export * from "./live.ts";
 export * from "./balance.ts";
+export * from "./atlas.ts";
