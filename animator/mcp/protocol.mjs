@@ -37,16 +37,17 @@ export const ERROR_CODES = Object.freeze({
 /**
  * Tool names that only exist while the process is backed by the browser
  * bridge: the two transport tools of the previous server, then the additive
- * live-view, asset, library and stage-screenshot tools. Standalone stdio mode
+ * live-view, library and stage-screenshot tools. Standalone stdio mode
  * never advertises or accepts them, and the mode split stays a name list so a
  * further bridge-only tool is a name addition rather than a change to the
- * filtering rule.
+ * filtering rule. `animator_assets` is deliberately absent: it is live in both
+ * modes with one compatible schema, where bridge mode serves the browser
+ * registry and standalone mode serves guarded project files.
  */
 export const BRIDGE_ONLY_TOOL_NAMES = Object.freeze([
   'animator_preview',
   'animator_export_video',
   'animator_view',
-  'animator_assets',
   'animator_library',
   'animator_screenshot',
 ]);
@@ -228,18 +229,22 @@ export function redactSecrets(text, secrets = []) {
  * standalone names, the two additive target tools, the checkpoint tool, the
  * additive reach tool, the additive motion-variant preview tool, the two
  * standalone-only names (native preview and motion library), the parametric
- * motion tool, the storyboard planner, the synchronized comparison planner,
- * the standalone-only project file tool, then the bridge-only entries last.
- * Standalone mode filters the bridge-only names; bridge mode filters the
- * standalone-only names, so the two target tools, `animator_checkpoint`,
- * `animator_reach`, `animator_variants`, `animator_storyboard` and
- * `animator_compare` are live in both modes, `animator_native_preview`,
- * `animator_motion_library`, `animator_motion` and `animator_project` are live
- * only in standalone and `animator_view`, `animator_assets`,
- * `animator_library` and `animator_screenshot` stay bridge-only. The checkpoint,
- * reach, variant, native preview, motion library, parametric motion, storyboard,
- * comparison and project schemas are one definition per owner, so their costs
- * are budgeted on their own rather than folded into either mode's ceiling.
+ * motion tool, the storyboard planner, the synchronized comparison planner, the
+ * standalone-only project file tool, then the bridge-only entries last: eleven
+ * blocks in all. Standalone mode filters the bridge-only names; bridge mode
+ * filters the standalone-only names, so the two target tools,
+ * `animator_checkpoint`, `animator_reach`, `animator_variants`,
+ * `animator_storyboard`, `animator_compare` and the shared `animator_assets`
+ * are live in both modes, `animator_native_preview`, `animator_motion_library`,
+ * `animator_motion` and `animator_project` are live only in standalone, and
+ * `animator_view`, `animator_library` and `animator_screenshot` stay
+ * bridge-only. The checkpoint, reach, variant, native preview, motion library,
+ * parametric motion, storyboard, comparison and project schemas are one
+ * definition per owner, so their costs are budgeted on their own rather than
+ * folded into either mode's ceiling. `animator_assets` has one compatible
+ * schema whose `oneOf` branches dispatch by mode: bridge branches carry
+ * `revision` and `state`, standalone branches carry `base_revision` and
+ * project paths.
  *
  * @param {ReadonlyArray<{name: string}>} tools Complete advertised tool list.
  * @param {boolean} bridge Whether this process is backed by the browser bridge.

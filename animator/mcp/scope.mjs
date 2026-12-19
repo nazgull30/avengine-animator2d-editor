@@ -61,6 +61,9 @@ const READ_ONLY_TOOLS = new Set([
   "animator_analyze",
   "animator_export",
   "animator_preview",
+  "animator_native_preview",
+  "animator_storyboard",
+  "animator_compare",
   "animator_screenshot",
   "animator_export_video",
 ]);

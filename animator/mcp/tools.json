@@ -6628,10 +6628,10 @@
   },
   {
     "name": "animator_assets",
-    "description": "Bridge-only project asset store for the connected editor: list assets with their revision and state, export or import a ZIP, bind a texture, set or clear a ghost reference, convert an image attachment to a mesh from its bound pixels, and stream one transfer in sequential base64 chunks. No paths, URLs or standalone mode.",
+    "description": "Asset store for the connected editor and the standalone project server: bridge mode lists with its revision and state, exports or imports a ZIP, binds a texture, sets or clears a ghost reference, can convert an image attachment to a mesh from its bound pixels and streams one transfer in sequential base64 chunks. Standalone mode lists declared project textures with their file state, binds an existing project-relative PNG or WebP path as one asset, replaces a bound asset's bytes while holding every explicit mesh or linked-mesh region, unbinds a declaration and can convert an image attachment to a mesh from the bound PNG bytes; paths stay inside the configured project root and no browser is required.",
     "inputSchema": {
       "type": "object",
-      "description": "Browser only. list first for revision and state. export then read sequentially until done. import (ZIP), bind (texture) or reference (ghost) then write sequential canonical base64 chunks and finish. One transfer, 120 seconds, offsets in decoded bytes. cancel releases it. List again after mutations. No paths or URLs.",
+      "description": "Bridge mode: list first for revision and state. export then read sequentially until done. import (ZIP), bind (texture) or reference (ghost) then write sequential canonical base64 chunks and finish. One transfer, 120 seconds, offsets in decoded bytes. cancel releases it. List again after mutations. No paths or URLs. Standalone mode binds project files instead: list reports declared textures and their file state, bind declares an existing project-relative PNG or WebP path as one asset, replace swaps the bytes of a bound asset from another project-relative image, unbind removes the declaration, and convert traces an image attachment to a mesh from the bound PNG bytes. Standalone calls need base_revision and never take a path or URL from outside the configured project root; export, import, reference, clear_reference and the transfer actions answer unsupported_operation.",
       "additionalProperties": false,
       "properties": {
         "action": {
@@ -6641,6 +6641,7 @@
             "export",
             "import",
             "bind",
+            "replace",
             "unbind",
             "reference",
             "clear_reference",
@@ -6658,6 +6659,10 @@
           "type": "string",
           "format": "uuid"
         },
+        "base_revision": {
+          "type": "integer",
+          "minimum": 0
+        },
         "asset": {
           "type": "string",
           "pattern": "^[A-Za-z_][A-Za-z0-9_.:-]{0,127}$"
@@ -6669,6 +6674,25 @@
         "attachment": {
           "type": "string",
           "pattern": "^[A-Za-z_][A-Za-z0-9_.:-]{0,127}$"
+        },
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024
+        },
+        "source": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024
+        },
+        "rebind": {
+          "type": "boolean"
+        },
+        "remove_file": {
+          "type": "boolean"
+        },
+        "include_sha256": {
+          "type": "boolean"
         },
         "threshold": {
           "type": "number",
@@ -6719,6 +6743,86 @@
             }
           },
           "maxProperties": 1
+        },
+        {
+          "properties": {
+            "action": {
+              "const": "list"
+            },
+            "include_sha256": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "action",
+            "include_sha256"
+          ],
+          "maxProperties": 2
+        },
+        {
+          "properties": {
+            "action": {
+              "const": "bind"
+            }
+          },
+          "required": [
+            "action",
+            "base_revision",
+            "asset",
+            "path"
+          ],
+          "maxProperties": 5
+        },
+        {
+          "properties": {
+            "action": {
+              "const": "replace"
+            }
+          },
+          "required": [
+            "action",
+            "base_revision",
+            "asset",
+            "source"
+          ],
+          "maxProperties": 4
+        },
+        {
+          "properties": {
+            "action": {
+              "const": "unbind"
+            }
+          },
+          "required": [
+            "action",
+            "base_revision",
+            "asset"
+          ],
+          "maxProperties": 4
+        },
+        {
+          "properties": {
+            "action": {
+              "const": "convert"
+            },
+            "threshold": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1
+            },
+            "grid_step": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 65535
+            }
+          },
+          "required": [
+            "action",
+            "base_revision",
+            "slot",
+            "attachment"
+          ],
+          "maxProperties": 6
         },
         {
           "properties": {

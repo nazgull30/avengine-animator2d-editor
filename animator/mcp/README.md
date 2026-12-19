@@ -40,7 +40,9 @@ clip and mask is then refused before the store is touched.
 standalone-only [`animator_project`](#filesystem-projects) tool: when it is set,
 that tool opens and saves RON and JSON project files by relative path below it,
 and when it is unset or not absolute every call answers `project_unavailable`
-and no file is touched.
+and no file is touched. The standalone
+[`animator_assets`](#project-assets-without-a-browser) tool reads and writes
+image bytes through the same root.
 `AVENGINE_ANIMATOR_NATIVE_PREVIEW` optionally names the absolute prebuilt native
 preview sidecar and `AVENGINE_ANIMATOR_NATIVE_PREVIEW_ROOT` the absolute allowed
 project root; with that root, standalone `animator_native_preview` renders the
@@ -76,6 +78,8 @@ host sets these; no tool argument chooses the executable or the root.
 | `project.mjs` | Standalone-only `animator_project`: the opt-in allowed root, relative-path containment, format detection, atomic save and the external-edit and overwrite refusals |
 | `storyboard-detail.mjs` | `animator_storyboard` details: a crop, neighbouring poses or an onion skin copied out of one stored sheet capture without rendering again |
 | `image-labels.mjs` | PNG reader/writer, 5x7 label font and the caption bands a storyboard cell or a comparison sheet composes around artwork, plus the crop and onion detail renderers |
+| `image-alpha.mjs` | Independent PNG alpha coverage for standalone conversion: header bounds, row-major decoding with `node:zlib`, explicit-region checks and the conversion cap |
+| `assets.mjs` | Standalone `animator_assets`: project-relative listing, binding, byte replacement, region checks, unbinding and alpha-extracted image-to-mesh conversion over the shared project guards |
 | `frame-selection.mjs` | Representative frame selection for `animator_storyboard`: category mapping over summary peaks, motion-report findings and contact windows, an even-context reservation and a bounded cell budget |
 | `bridge.mjs` | Loopback WebSocket client transport; `createBridge()` |
 | `bridge-protocol.mjs`, `bridge-validators.mjs` | Bridge wire types, framing, auth and argument/result validation |
@@ -97,22 +101,26 @@ must be pure JavaScript with no native addon, and is shipped from
 ## Tools
 
 `tools/list` advertises all twenty-six definitions. Standalone mode filters
-the six bridge-only names and advertises the twenty tools it can actually
+the five bridge-only names and advertises the twenty-one tools it can actually
 serve, including `animator_native_preview`, `animator_motion_library`,
-`animator_motion` and `animator_project`; bridge mode filters those four
-standalone-only names and advertises the other twenty-two,
-including `animator_preview`, `animator_export_video`, `animator_view`,
-`animator_assets`, `animator_library` and `animator_screenshot`. The nine
+`animator_motion`, `animator_project` and the shared `animator_assets`; bridge
+mode filters the four standalone-only names and advertises the other
+twenty-two, including `animator_preview`, `animator_export_video`,
+`animator_view`, `animator_library` and `animator_screenshot`. The nine
 standalone tools keep their names, arguments, results and error codes; the
 additive names, `animator_checkpoint`, `animator_reach`, `animator_variants`,
 `animator_native_preview`, `animator_motion_library`, `animator_motion`,
-`animator_storyboard`, `animator_compare` and `animator_project` are the only
-additions, with no protocol revision change. `animator_native_preview`,
-`animator_motion_library` and `animator_project` are standalone-only names
-because a connected editor already serves `animator_preview` from its live
-stage, keeps browser-local motions behind its own `animator_library` and owns
-its own project files; `animator_motion` is standalone-only because the
-parametric layer needs the private document store. The one additive argument is
+`animator_storyboard`, `animator_compare`, `animator_project` and the shared
+`animator_assets` are the additions, with no protocol revision change.
+`animator_native_preview`, `animator_motion_library`, `animator_motion` and
+`animator_project` are standalone-only names because a connected editor already
+serves `animator_preview` from its live stage, keeps browser-local motions
+behind its own `animator_library`, the parametric layer needs the private
+document store, and the bridge has no document store to open a file into while
+the editor owns its own project files; `animator_assets` is live in both modes
+through one compatible schema whose `oneOf` branches dispatch by session: bridge
+branches carry `revision` and the connection `state`, standalone branches carry
+`base_revision` and project-relative paths. The one additive argument is
 `animator_apply`'s optional `preview` switch, together with the `variants` and
 `sample` members that compare two proposals; each changes nothing when it is
 omitted. See [Previewing a batch](#previewing-a-batch) and
@@ -155,20 +163,21 @@ room, so a refused save leaves the old snapshot and both history stacks intact.
 any allowed field updates it. `server.mjs` passes it through to the bridge
 unchanged; a standalone session rejects it like any other bridge-only tool.
 
-`animator_assets`, `animator_library` and `animator_screenshot` are bridge-only
-too, each carrying the editor's schema verbatim
-(`animator/editor/src/bridge/{assets,library,screenshot}.schema.json`). The
-connected editor owns their behaviour, arguments, transfers and approvals; the
-MCP layer only forwards the call and validates the result shape. The asset tool
-includes the `convert` action, which turns one bound image attachment into a
-mesh in the editor session and returns the new `revision` with the stored
-`vertices` and `triangles` counts. A `bind` reply keeps one asset id for the
-refreshed bytes; the editor refuses a replacement image that cannot hold an
-explicit mesh or linked-mesh pixel region, and that error arrives unchanged
-with the previous texture retained. See
-[the asset bridge](../editor/src/bridge/assets.md),
+`animator_library` and `animator_screenshot` are bridge-only and carry the
+editor's schema verbatim
+(`animator/editor/src/bridge/{library,screenshot}.schema.json`). The connected
+editor owns their behaviour, arguments, transfers and approvals; the MCP layer
+only forwards the call and validates the result shape. See
 [the library bridge](../editor/src/bridge/library.md) and
 [the stage screenshot](../editor/src/bridge/screenshot.md).
+
+`animator_assets` is shared. The bridge side carries the editor's own
+[asset schema](../editor/src/bridge/assets.schema.json) and keeps its
+`revision`/`state` transfer contract, including the `convert` action that
+turns one bound image attachment into a mesh in the editor session. The
+standalone side serves the same tool name from project files and needs no
+browser; see
+[project assets without a browser](#project-assets-without-a-browser).
 
 All other tool results are canonical JSON envelopes serialized into a single text
 content item: `{ "ok": true, ... }` or
@@ -2667,17 +2676,28 @@ neither document, revision nor history:
   more than one command and a command mixed with a selected edit are refused.
 - `animator_undo`, `animator_redo`, `animator_checkpoint` (including every
   restore), `animator_patch`, `animator_reach`, `animator_generate`,
-  `animator_variants`, `animator_motion`, `animator_assets`, `animator_library`
-  and `animator_view` are refused as a whole. The gate is name-based, so
-  `animator_motion` is refused with its read-only `catalogue` and `preview`
-  operations too: use `animator_inspect` and `animator_select` for reads.
+  `animator_variants`, `animator_motion_library` and `animator_library` are
+  refused as a whole. `animator_motion_library` writes snapshot files and
+  inserts a reused clip, so the same name-based rule refuses its read-only
+  `list` and `read` actions too.
   `animator_view` is refused because it can move the editor selection that
-  authorizes the scope, so the caller cannot widen it.
-- `animator_open` may load a document only into an empty store, where no
-  authorization exists yet; replacing a loaded document is refused.
+  authorizes the scope, so the caller cannot widen it. The gate is name-based,
+  so `animator_motion` is refused as a whole with its read-only `catalogue` and
+  `preview` operations too: use `animator_inspect` and `animator_select` for
+  reads.
+- `animator_project` keeps `context` available because it only reports the
+  configured root and the open file, and refuses `save` with `unscoped_write`
+  before the file is touched. A second `open` that would replace the loaded
+  document is refused by the gate below; only the first load into an empty
+  store passes.
+- `animator_assets` keeps `list` available because it only reads headers, and
+  refuses `bind`, `replace`, `unbind` and `convert` with `unscoped_write`
+  before any file byte, declaration or revision changes. A byte replacement
+  writes no document, so it needs this check in the asset owner itself.
 - Reads stay available: `animator_inspect` (including `clip_notes`),
   `animator_select`, `animator_sample`, `animator_analyze`, `animator_export`,
-  `animator_preview`, `animator_screenshot` and `animator_export_video`.
+  `animator_preview`, `animator_native_preview`, `animator_storyboard`,
+  `animator_compare`, `animator_screenshot` and `animator_export_video`.
 - A clip that the editor's mixer stack lists in several layers is still
   authorized by the selected clip and that clip's own document mask. The stack's
   layer masks are editor-local and can neither widen nor replace it.
@@ -3848,6 +3868,111 @@ found and answered. The probe request is the trusted
 `{"capabilities": true}` body on the sidecar's stdin, so it never renders and
 never starts a browser, a launcher server or Playwright.
 
+### Project assets without a browser
+
+Standalone `animator_assets` binds texture bytes to project files instead of a
+browser registry. It shares the tool name and schema with the bridge, and needs
+both host variables the project tool already uses:
+
+```sh
+export AVENGINE_ANIMATOR_MCP_PROJECT_ROOT=/absolute/project/root
+node animator/mcp/server.mjs
+```
+
+A document declares each texture in `document.textures` as a document-relative
+`parts/body.png` or `parts/body.webp` path. The native preview sidecar resolves
+those paths against its project root, so a byte replacement on disk is what the
+next render shows. Every path the asset tool takes is relative and is resolved
+through the same guards as `animator_project`: absolute paths, drive prefixes,
+backslashes, `..` segments, symlink escapes and missing files are refused
+before any byte is read or written.
+
+1. `{"action":"list"}` returns `{ok, revision, project, assets, total,
+   returned, truncated, limits, unsupported}`. Each entry carries the declared
+   `asset`, its document-relative `path`, `root_path`, `bound`, byte `size`,
+   `references` (attachments that name it), and, when the header is readable,
+   `mime`, `width`, `height` and `native_preview`. Add `include_sha256: true` to
+   hash each file. A PNG is `native_preview: true`; a WebP entry carries a
+   `note` saying the sidecar decodes PNG only. List reads exactly one document
+   snapshot and never decodes pixels.
+2. `{"action":"bind", base_revision, asset, path}` declares an existing
+   project image as that asset and commits the change as one
+   `replace_document`, so it is a normal revision and one undo step. The path
+   is stored relative to the document, so a document in a subfolder keeps
+   portable paths; a file outside the document directory is refused with
+   `outside_document`. Binding an asset that is already declared needs
+   `rebind: true`, and the new image must still hold every explicit region
+   that names the asset. An identical binding changes nothing.
+3. `{"action":"replace", base_revision, asset, source}` swaps the bound
+   file's bytes from another project image and keeps the asset id, every
+   attachment, the document revision and the undo history. A replacement that
+   cannot hold an explicit `image`, `mesh` or `linked_mesh` region is refused
+   with `region_out_of_bounds` and the owning `slot / attachment`, the region
+   and the new image size; the failure happens before the target is touched,
+   so the previous bytes stay exactly as they were. The write itself is a
+   temporary sibling, `fsync` and `rename`, so a reader sees the old or the new
+   image, never a partial one. `changed: false` means the bytes were already
+   identical.
+4. `{"action":"unbind", base_revision, asset, remove_file?}` removes the
+   declaration. `remove_file: true` also deletes the image, but refuses a path
+   another declared asset shares (`shared_path`) and reports
+   `file_removed: false` if the unlink fails; undo restores the declaration, not
+   the deleted file.
+5. `{"action":"convert", base_revision, slot, attachment, threshold?,
+   grid_step?}` replaces one image attachment with a textured mesh. The alpha
+   coverage is read from the declared PNG by `image-alpha.mjs` with
+   `node:zlib`, independently of the browser, and the edit is one
+   `convert_image_attachment_to_mesh` command at `base_revision`, so the
+   revision check, the atomic replacement and undo are the store's own. A
+   failed conversion leaves the document, the history and the file bytes
+   untouched. The reply reports the mask size, the source region, the new
+   `revision` and the stored `vertices` and `triangles` counts.
+
+Under strict scoped editing (`AVENGINE_ANIMATOR_MCP_SCOPED_EDITING=1`) the
+asset tool keeps `list` and refuses `bind`, `replace`, `unbind` and `convert`
+with `unscoped_write` before any file byte or revision changes; see
+[Strict scoped editing](#strict-scoped-editing).
+
+Alpha extraction accepts 8-bit, non-interlaced PNG color types 0, 2, 3, 4 and
+6. The shared image limits apply before any allocation: 8192 pixels per side,
+16 777 216 pixels per image, and 1 048 576 pixels for the effective conversion
+region. A WebP header is measured for the listing, but conversion refuses it
+with `unsupported_format` because the sidecar and the standalone decoder read
+PNG only.
+
+The bridge `revision`/`state` transfer actions stay bridge-only and answer
+`unsupported_operation` with the standalone `supported` list: `export`,
+`import`, `reference`, `clear_reference`, `read`, `write`, `finish` and
+`cancel`. A ZIP import or export, a ghost reference image and one chunked
+transfer all need the connected editor's browser session.
+
+### WebP, reference media and bridge retirement
+
+Standalone asset support is the durable path once the browser bridge is
+retired, so its limits are explicit rather than implied:
+
+- `bind` and `replace` accept a document-relative `.png` or `.webp` file.
+  `list` measures a WebP `VP8X` header for width and height and reports
+  `native_preview: false` with a note. `convert` and the native preview need
+  PNG bytes, so a WebP declaration keeps the existing image attachment and
+  reports `unsupported_format` instead of writing an approximate mesh.
+- A WebP texture is preserved byte for byte by `replace` and by a project save;
+  converting it to PNG is a file step the host performs outside the tool.
+- `reference` and `clear_reference` (ghost reference media held in the editor
+  registry), ZIP `import`/`export` and the chunked `read`/`write`/`finish`
+  transfer have no standalone owner: they are refused with
+  `unsupported_operation`, and they will disappear with the bridge rather than
+  move into the filesystem tool. A host that needs to import or export an asset
+  writes the image file itself and then calls `bind` or `replace`.
+- The portable package ships `project.mjs`, `assets.mjs` and `image-alpha.mjs`
+  with the other MCP modules, so a freshly extracted folder can open a project,
+  bind or replace a texture and reopen the saved file in a later process.
+
+`node --test animator/mcp/tests/standalone-assets.mjs` covers the tool,
+including one actual native preview render before and after a byte
+replacement when `AVENGINE_ANIMATOR_NATIVE_PREVIEW` names a built sidecar,
+and `node --test animator/mcp/tests/image-alpha-standalone.mjs` covers the
+independent alpha extraction on its own.
 ### Bridge-only preview tool
 
 `tools/list` advertises `animator_preview` only when the server runs in bridge
@@ -4058,6 +4183,8 @@ node --test animator/mcp/tests/storyboard-native-preview.mjs # real sidecar shee
 node --test animator/mcp/tests/standalone-compare.mjs # comparison arguments, seconds/phase planning, budgets, composition and discovery
 node --test animator/mcp/tests/standalone-compare-native.mjs # real sidecar comparison: labelled rows/columns and samples under runs/compare-native (needs the built sidecar, skips without it)
 node --test animator/mcp/tests/standalone-export-json.mjs # JSON export reopens with the same sampled poses
+node --test animator/mcp/tests/image-alpha-standalone.mjs # independent PNG alpha coverage, regions and bounds without a browser
+node --test animator/mcp/tests/standalone-assets.mjs # project asset list/bind/replace/unbind/convert, region refusals, save/reopen and one real native preview render (needs AVENGINE_ANIMATOR_NATIVE_PREVIEW for the render)
 node --test animator/mcp/tests/targets-select-mesh.test.mjs # mesh weight pages through select
 node --test animator/mcp/tests/bridge-simulated-peer.mjs  # bridge wire and peer
 ```
