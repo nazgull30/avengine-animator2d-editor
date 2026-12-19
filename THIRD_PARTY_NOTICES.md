@@ -57,6 +57,9 @@ time and contribute to the artifacts only through the code the compiler emits.
 | serde_json | 1.0.157 | MIT OR Apache-2.0 | <https://github.com/serde-rs/json> |
 | ron | 0.12.3 | MIT OR Apache-2.0 | <https://github.com/ron-rs/ron> |
 | memchr | 2.8.4 | Unlicense OR MIT | <https://github.com/BurntSushi/memchr> |
+| image-webp | 0.2.4 | MIT OR Apache-2.0 | <https://github.com/image-rs/image-webp> |
+| byteorder-lite | 0.1.0 | Unlicense OR MIT | <https://github.com/image-rs/byteorder-lite> |
+| quick-error | 2.0.1 | MIT/Apache-2.0 | <http://github.com/tailhook/quick-error> |
 | itoa | 1.0.19 | MIT OR Apache-2.0 | <https://github.com/dtolnay/itoa> |
 | zmij | 1.0.23 | MIT | <https://github.com/dtolnay/zmij> |
 | bitflags | 2.13.2 | MIT OR Apache-2.0 | <https://github.com/bitflags/bitflags> |
@@ -77,9 +80,10 @@ For every `A OR B` entry above this distribution is used under the first option
 (MIT), so the MIT text in section 3 applies together with the copyright notice
 listed for that crate in section 2. The Apache-2.0 text those projects
 alternatively offer is at
-<https://www.apache.org/licenses/LICENSE-2.0>. memchr is used under its MIT
-option. unicode-ident is used under MIT together with the Unicode-3.0 text,
-which is required in addition and reproduced in section 3.
+<https://www.apache.org/licenses/LICENSE-2.0>. byteorder-lite is used under its
+MIT option. memchr is used under its MIT option. unicode-ident is used under
+MIT together with the Unicode-3.0 text, which is required in addition and
+reproduced in section 3.
 
 ### 1.3 Build and test tools (not distributed)
 
@@ -134,6 +138,9 @@ license file.
 - ron — Copyright (c) 2017 RON developers
 - unicode-ident — Copyright © 1991-2023 Unicode, Inc.
 - proc-macro2, quote, syn, rustversion, typeid, itoa, serde, serde_core, serde_derive, serde_json, zmij — these crates publish their MIT text with no separate copyright line; the attribution above is the crate name and version listed in section 1.2, which is the only ownership statement their releases carry.
+- byteorder-lite — Copyright (c) 2015 Andrew Gallant
+- quick-error — Copyright (c) 2015 The quick-error Developers
+- image-webp — publishes its MIT text with no separate copyright line; the attribution above is the crate name and version listed in section 1.2, which is the only ownership statement its release carries.
 
 ## 3. License texts
 
@@ -166,7 +173,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### MIT License, text as published by proc-macro2, quote, syn, rustversion, typeid, itoa, serde, serde_core, serde_derive, serde_json and zmij
+### MIT License, text as published by proc-macro2, quote, syn, rustversion, typeid, itoa, serde, serde_core, serde_derive, serde_json, zmij and image-webp
 
 Identical terms to the MIT license above, with the line breaks their releases
 use and without a copyright line:

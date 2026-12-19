@@ -2,8 +2,8 @@
   "format": 1,
   "generator": "scripts/pack-web.mjs",
   "folder": "avengine-animator-web",
-  "version": "1.2.0",
-  "tag": "v1.2.0",
+  "version": "1.3.0",
+  "tag": "v1.3.0",
   "serving": {
     "base": "relative",
     "nested": true,
@@ -22,8 +22,8 @@
     },
     {
       "path": "THIRD_PARTY_NOTICES.md",
-      "bytes": 18910,
-      "sha256": "914a42735939057105ea39625846f893d5e386a8dace3b6023afc1a56b037bd5"
+      "bytes": 19556,
+      "sha256": "6b9c62ffa5b41eab981aca3f9e4709ab07e927b4478fec7d2604c60ceb4dcb76"
     },
     {
       "path": "assets/L_eye-closed-uIHIcCk0.png",
@@ -131,9 +131,9 @@
       "sha256": "0815d8599e536838b0c6c248150f8c473184b8afd96fd4c03bc979896503ac60"
     },
     {
-      "path": "assets/avengine_animator_wasm_bg-DUVqt_WN.wasm",
-      "bytes": 8050227,
-      "sha256": "3436402901eb28990021cd85116be2c9003e8693f2dd303861e415188cd40d18"
+      "path": "assets/avengine_animator_wasm_bg-BRmHJ8sV.wasm",
+      "bytes": 8243510,
+      "sha256": "9f3f87b167d07e6c7ac129e6c363b66094d940e154aa474ce97572521795b96b"
     },
     {
       "path": "assets/back-arm-B5MZnVkn.png",
@@ -266,14 +266,14 @@
       "sha256": "91e63c827c62d6d8aae49cf74c7ee465cf70f36f6eb07ed0f820a6067dd46a25"
     },
     {
-      "path": "assets/export-BPOaW3gg.js",
-      "bytes": 9145,
-      "sha256": "c07ce3ddb647bd728a06ac2276f32bfc1a281bb20717f577e0a6e47430386838"
+      "path": "assets/export-Bju76nB4.js",
+      "bytes": 24837,
+      "sha256": "16ff668e2fc39089f21e7d9e06e46dda88622c17c1ff2b26c6fdc185f01ab0c3"
     },
     {
-      "path": "assets/export-D69HJaEJ.js",
-      "bytes": 24837,
-      "sha256": "9f0bb2b172e2d0e83175556c42983a8ebd07fb36b78b4e1eabce00c609f81ef2"
+      "path": "assets/export-C2ApzfWU.js",
+      "bytes": 9145,
+      "sha256": "6299f7cd75d1a26a8bc1992afd0667cbbcffc08c91d108ed0c0cb42e5d603f7b"
     },
     {
       "path": "assets/eyes-open-vw8msII6.png",
@@ -601,14 +601,14 @@
       "sha256": "2677aa0821fe274f4db95db4bde7f0e92450e80f895f9ad1d1696ec0b6200c52"
     },
     {
-      "path": "assets/index-8ZgYaC_k.js",
-      "bytes": 1623094,
-      "sha256": "8d9294ee875f3464c488f5dfa0ccd657e4388d4cb780a8cab6456e7d2882e326"
-    },
-    {
       "path": "assets/index-DmqzUAZ3.css",
       "bytes": 114957,
       "sha256": "c78c8582924f052bca65c9dcb394fc16787dcaf902e06c0295b650189f312645"
+    },
+    {
+      "path": "assets/index-kJNpNiDp.js",
+      "bytes": 1629818,
+      "sha256": "7339c894cfa5481b716665a9ea2d9362208d3830340ef51c9c352137b234a4ef"
     },
     {
       "path": "assets/leaf-1-C_VV1QzB.png",
@@ -786,9 +786,9 @@
       "sha256": "fdb780b73203bdb22b3cad9ea47e30b014ebf1fe88bdbb648d3a0629d0ded761"
     },
     {
-      "path": "assets/select-B4TH5tAL.js",
+      "path": "assets/select-bgpA6o49.js",
       "bytes": 1414,
-      "sha256": "6112e3665a848fc87a326d00f2d27cc6f4164044f38e422b5d1102c70a0f33d8"
+      "sha256": "511fcbb3aa7fa49022ba0ceda839fe92a2e0c0c492c8a59ce14ceaef88f23b14"
     },
     {
       "path": "assets/smoke-puff01-fg-DeJfkyp1.png",
@@ -988,7 +988,7 @@
     {
       "path": "index.html",
       "bytes": 715,
-      "sha256": "dc7a10d1236eb782300e03308ed2531f17790c46c455a6b831102e5e082040da"
+      "sha256": "82c0a219f9aa2da5c2bc407cb7ab1d787012aa516537985c4d58f6a94b1dbde2"
     },
     {
       "path": "webgl2/avengine_animator_wasm_render.js",
@@ -997,13 +997,13 @@
     },
     {
       "path": "webgl2/avengine_animator_wasm_render_bg.wasm",
-      "bytes": 6593206,
-      "sha256": "aa3edf690fa6ac63747f891e93d7fc3de39d935ec0595435c66fa05d20d2fb03"
+      "bytes": 6593297,
+      "sha256": "d07701a9c4c1778dd5ac8943965dd9c96a16792277420594743aeac13a065106"
     },
     {
       "path": "webgl2/manifest.json",
       "bytes": 622,
-      "sha256": "3ae49d405d85eaece140e92c8317064918183388956ba9f38d35c59143f0a12c"
+      "sha256": "bc1b85e0c458a1e35d42e43eeee4cf2e77f77bd12726f48482489a0ffd69a45b"
     },
     {
       "path": "webgl2/package.json",
@@ -1017,13 +1017,13 @@
     },
     {
       "path": "webgpu/avengine_animator_wasm_render_bg.wasm",
-      "bytes": 2724162,
-      "sha256": "b1005663d930a92d0379119aa70d8d0727bebbeb74a23f8db7e8aa8c59122239"
+      "bytes": 2724157,
+      "sha256": "9474bf89969d4e8f09c19ae2c10218f7f45d9e29a614b1ed30d7169f253d2e91"
     },
     {
       "path": "webgpu/manifest.json",
       "bytes": 621,
-      "sha256": "927c60d56503888f9cdc661b0b228c8af5964a1ba8304404854febd47607037f"
+      "sha256": "e082a6a12659204c0b4a1d791dbb351d37edbb26f5f5e441e3627975dd98dda2"
     },
     {
       "path": "webgpu/package.json",
