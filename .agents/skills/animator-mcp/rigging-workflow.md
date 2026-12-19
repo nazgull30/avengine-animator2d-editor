@@ -144,10 +144,11 @@ revision, and that needs a placement or a document-side rename: a record-only
 `document.applied:false` and the reason, and a later `animator_undo` has
 nothing to pair. With placements the record and the document move together
 and one `animator_undo` restores both. A record-only call still checks
-`base_revision` against the open document before it writes: a stale value is
-refused with `stale_revision` and the record bytes, the sheet and the revision
-stay exactly as they were, so re-read `animator_inspect` and retry at the
-current revision.
+a supplied `base_revision` against the open document before it writes: a stale
+value is refused with `stale_revision` and the record bytes, the sheet and the
+revision stay exactly as they were, so re-read `animator_inspect` and retry at
+the current revision. With no document open, a supplied `base_revision` is
+refused with `document_unavailable`; omit it for a file-only edit.
 
 ## 3. Resolve role uncertainty before rigging
 
