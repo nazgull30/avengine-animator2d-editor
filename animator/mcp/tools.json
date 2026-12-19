@@ -5325,6 +5325,15 @@
           "minimum": 1,
           "maximum": 6,
           "description": "Grid columns; defaults to min(4, sample count)."
+        },
+        "framing": {
+          "type": "string",
+          "enum": [
+            "clip",
+            "document"
+          ],
+          "default": "clip",
+          "description": "clip fits the samples this request names; document fits one camera over every clip, so separate rows of one sheet share a camera and scale."
         }
       }
     }

@@ -18,10 +18,10 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, test } from "node:test";
 
-import { decodePng } from "../image-labels.mjs";
+import { decodePng, readLabelText } from "../image-labels.mjs";
 import { composeNativePreview } from "../native-preview.mjs";
 import { createStandalone } from "../standalone.mjs";
-import { COMPARISON_TOOL, composeComparison } from "../comparison.mjs";
+import { COMPARISON_TOOL, comparisonLabelChips, composeComparison } from "../comparison.mjs";
 import { composeTargets } from "../server.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -44,9 +44,38 @@ try {
 }
 
 const document = await readFile(join(examplesRoot, "orbit/animator.ron"), "utf8");
+const fabric = await readFile(join(examplesRoot, "fabric/animator.ron"), "utf8");
 const bodyOf = (result) => JSON.parse(result.content[0].text);
 const imageOf = (result) => result.content.find((item) => item?.type === "image");
 const digest = (pixels) => createHash("sha256").update(pixels).digest("hex").slice(0, 16);
+/** One artwork row of the composed sheet, as straight RGBA pixels. */
+function rowPixels(image, layout, row) {
+  const rows = [];
+  for (let line = 0; line < layout.cell_height; line += 1) {
+    const y = layout.header_height + row * (layout.cell_height + layout.footer_height) + line;
+    const from = y * image.width * 4;
+    rows.push(image.pixels.subarray(from, from + image.width * 4));
+  }
+  return Buffer.concat(rows);
+}
+
+/** Read the painted header and footer text back out of a comparison sheet. */
+function readPaintedLabels(image, body) {
+  const chips = comparisonLabelChips(body.layout);
+  return {
+    header: readLabelText(image, {
+      layout: body.layout,
+      geometry: body.labels.header_geometry,
+      chips: chips.header,
+    }),
+    footer: readLabelText(image, {
+      layout: body.layout,
+      geometry: body.labels.footer_geometry,
+      chips: chips.footer,
+    }),
+  };
+}
+
 
 /** One artwork cell of the composed sheet, as a pixel digest. */
 function cellDigest(image, layout, column, row) {
@@ -98,8 +127,8 @@ describe("comparison over the native preview sidecar", () => {
       const result = await tool.call(COMPARISON_TOOL, {
         project: "orbit",
         sides: [
-          { label: "wave", clip: "wave" },
-          { label: "reach", clip: "clip-e0b08d383cd261bab5f937e19870dcb5" },
+          { label: "Wave", clip: "wave" },
+          { label: "Reach", clip: "clip-e0b08d383cd261bab5f937e19870dcb5" },
         ],
         sample_count: 3,
       });
@@ -113,7 +142,7 @@ describe("comparison over the native preview sidecar", () => {
         [1, 1],
         [2, 2],
       ]);
-      assert.deepEqual(body.sides.map((side) => side.label), ["wave", "reach"]);
+      assert.deepEqual(body.sides.map((side) => side.label), ["Wave", "Reach"]);
       assert.equal(body.sides[0].duration_s, 2);
       assert.deepEqual(body.discovery, [
         "animator_inspect",
@@ -174,6 +203,64 @@ describe("comparison over the native preview sidecar", () => {
       for (let column = 0; column < body.layout.columns; column += 1) {
         assert.notEqual(rowCells[0][column], rowCells[1][column], `column ${column} repeats one clip`);
       }
+      // One framing request for both rows: the receipt names it and the artwork
+      // equals a direct document-framed render, so no row was rescaled.
+      assert.equal(body.framing, "document");
+      const direct = async (clip, times) => {
+        const rendered = await owner.call("animator_native_preview", {
+          project: "orbit",
+          clip,
+          times_s: times,
+          cell_width: body.layout.cell_width,
+          cell_height: body.layout.cell_height,
+          columns: body.layout.columns,
+          framing: "document",
+        });
+        return decodePng(Buffer.from(imageOf(rendered).data, "base64"));
+      };
+      for (let row = 0; row < body.layout.rows; row += 1) {
+        const times = body.columns.map((column) => column.times_s[row]);
+        const shared = await direct(body.sides[row].clip, times);
+        assert.deepEqual(
+          rowPixels(image, body.layout, row),
+          rowPixels(shared, { ...body.layout, header_height: 0, footer_height: 0 }, 0),
+          `row ${row} keeps the shared camera and scale`
+        );
+        // The same clip fitted on its own samples lands differently, so the
+        // shared framing is doing real work rather than repeating the default.
+        const ownClip = await owner.call("animator_native_preview", {
+          project: "orbit",
+          clip: body.sides[row].clip,
+          times_s: times,
+          cell_width: body.layout.cell_width,
+          cell_height: body.layout.cell_height,
+          columns: body.layout.columns,
+        });
+        assert.equal(bodyOf(ownClip).framing, "clip");
+        assert.notDeepEqual(
+          rowPixels(image, body.layout, row),
+          rowPixels(
+            decodePng(Buffer.from(imageOf(ownClip).data, "base64")),
+            { ...body.layout, header_height: 0, footer_height: 0 },
+            0,
+          ),
+          `row ${row} would have drifted under per-clip framing`
+        );
+      }
+      // The painted glyphs, not only the receipt, carry both row names.
+      const paintedLabels = readPaintedLabels(image, body);
+      assert.deepEqual(paintedLabels.header, body.labels.header_texts);
+      assert.deepEqual(paintedLabels.footer, body.labels.rows_text);
+      assert.deepEqual(paintedLabels.footer.map((lines) => lines[0]), ["Wave", "Reach"]);
+      assert.deepEqual(paintedLabels.footer, [
+        ["Wave", "2.000s"],
+        ["Reach", "2.000s"],
+      ]);
+      assert.deepEqual(paintedLabels.header, [
+        ["#0", "0.000s"],
+        ["#24", "1.000s"],
+        ["#48", "2.000s"],
+      ]);
       await mkdir(captureDir, { recursive: true });
       const name = "orbit-wave-vs-reach";
       await writeFile(join(captureDir, `${name}.png`), png);
@@ -188,9 +275,9 @@ describe("comparison over the native preview sidecar", () => {
     }
   });
 
-  test("keeps normalized phase columns explicit on real artwork", async () => {
+  test("keeps unequal clip lengths explicit in normalized phase", async () => {
     const store = composeTargets(await createStandalone());
-    const opened = await store.call("animator_open", { content: document });
+    const opened = await store.call("animator_open", { content: fabric });
     assert.equal(opened.isError, false, opened.content[0].text);
     const owner = composeNativePreview(store, {
       mode: "standalone",
@@ -202,32 +289,53 @@ describe("comparison over the native preview sidecar", () => {
     const tool = composeComparison(owner, { mode: "standalone" });
     try {
       const result = await tool.call(COMPARISON_TOOL, {
-        project: "orbit",
-        sides: [{ label: "A", clip: "wave" }, { label: "B", clip: "wave" }],
+        project: "fabric",
+        sides: [
+          { label: "Breeze", clip: "breeze" },
+          { label: "Gust", clip: "gust" },
+        ],
         basis: "phase",
         sample_count: 3,
       });
       const body = bodyOf(result);
       assert.equal(body.ok, true, result.content[0].text);
-      assert.equal(body.basis, "phase");
+      assert.equal(body.basis, "phase", "auto and explicit phase agree here");
+      // The two clips really are different lengths, and each row says so.
+      assert.deepEqual(body.sides.map((side) => side.duration_s), [2, 1]);
+      assert.notEqual(body.sides[0].duration_s, body.sides[1].duration_s);
       assert.deepEqual(body.columns.map((column) => column.phase), [0, 0.3333, 0.6667]);
       assert.deepEqual(body.columns.map((column) => column.header), [
         ["0%", "phase"],
         ["33%", "phase"],
         ["67%", "phase"],
       ]);
+      // Normalized phase keeps one column per fraction and seconds per side.
       assert.deepEqual(body.columns.map((column) => column.times_s), [
         [0, 0],
-        [0.667, 0.667],
-        [1.333, 1.333],
+        [0.667, 0.333],
+        [1.333, 0.667],
       ]);
+      assert.equal(body.framing, "document");
       const image = decodePng(Buffer.from(imageOf(result).data, "base64"));
       assert.equal(image.width, body.layout.width);
+      const paintedLabels = readPaintedLabels(image, body);
+      assert.deepEqual(paintedLabels.header, body.labels.header_texts);
+      assert.deepEqual(paintedLabels.footer, body.labels.rows_text);
+      assert.deepEqual(paintedLabels.header.map((lines) => lines[0]), ["0%", "33%", "67%"]);
+      assert.deepEqual(paintedLabels.footer, [
+        ["Breeze", "2.000s"],
+        ["Gust", "1.000s"],
+      ]);
       await mkdir(captureDir, { recursive: true });
+      const name = "fabric-breeze-vs-gust-phase";
+      await writeFile(join(captureDir, `${name}.png`), Buffer.from(imageOf(result).data, "base64"));
       await writeFile(
-        join(captureDir, "orbit-wave-phase.png"),
-        Buffer.from(imageOf(result).data, "base64"),
+        join(captureDir, `${name}.json`),
+        `${JSON.stringify({ ...body, capture: `${name}.png` }, null, 2)}\n`,
       );
+      const receipt = JSON.parse(await readFile(join(captureDir, `${name}.json`), "utf8"));
+      assert.deepEqual(receipt.sides.map((side) => side.duration_s), [2, 1]);
+      assert.equal(receipt.framing, "document");
     } finally {
       await tool.close();
     }

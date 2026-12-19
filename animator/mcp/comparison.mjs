@@ -23,6 +23,7 @@ import {
   encodePng,
   labelGeometry,
   paintChips,
+  unpaintableText,
 } from "./image-labels.mjs";
 
 import {
@@ -56,6 +57,8 @@ export const PHASE_THRESHOLD = 0.01;
 export const MAX_LABEL_CHARS = 24;
 /** Tolerance below which two planned times count as one column. */
 const TIME_EPSILON_S = 1e-6;
+/** Framing that makes both preview rows share one camera and one scale. */
+export const SHARED_FRAMING = "document";
 
 const isPlainObject = (value) =>
   typeof value === "object" && value !== null && !Array.isArray(value);
@@ -548,6 +551,68 @@ function copyRow(target, source, offsetY) {
 }
 
 /**
+ * Refuse a label the bundled font cannot paint.
+ *
+ * A character outside the font used to paint nothing, leaving a blank chip
+ * that the receipt still described as a name. Failing here keeps the pixels and
+ * the metadata in agreement.
+ */
+function assertPaintable(lines, what) {
+  for (const line of lines) {
+    for (const text of line) {
+      const missing = unpaintableText(text);
+      if (missing.length > 0) {
+        throw new ComparisonError(
+          "invalid_argument",
+          `${what} ${JSON.stringify(text)} contains characters the 5x7 label font cannot paint: ${missing.join(", ")}`,
+        );
+      }
+    }
+  }
+}
+
+/**
+ * The header chip of every column and the footer chip of every row.
+ *
+ * The comparison sheet owns this placement, so receipts can read a chip's text
+ * back out of the returned PNG with the same rectangles that painted it.
+ */
+export function comparisonLabelChips(layout) {
+  const header = [];
+  for (let column = 0; column < layout.columns; column += 1) {
+    header.push({
+      x: column * layout.cell_width,
+      y: 0,
+      width: layout.cell_width,
+      height: layout.header_height,
+    });
+  }
+  const footer = [];
+  for (let row = 0; row < COMPARE_ROWS; row += 1) {
+    footer.push({
+      x: 0,
+      y: layout.header_height + row * (layout.cell_height + layout.footer_height) + layout.cell_height,
+      width: layout.width,
+      height: layout.footer_height,
+    });
+  }
+  return { header, footer };
+}
+
+/** The geometry fields a receipt needs to read its own pixels back. */
+function geometryReceipt(geometry) {
+  return {
+    scale: geometry.scale,
+    advance: geometry.advance,
+    glyph_width: geometry.glyph_width,
+    glyph_height: geometry.glyph_height,
+    line_gap: geometry.line_gap,
+    padding: geometry.padding,
+    inset: geometry.inset,
+  };
+}
+
+/**
  * Compose the labelled comparison sheet from two rendered artwork rows.
  *
  * Both preview calls return a one-row grid of the same cell size and columns,
@@ -575,22 +640,18 @@ export function composeComparisonSheet({ layout, column_lines, row_lines, images
   }
   const header = layout.header_geometry;
   const footer = layout.footer_geometry;
+  const labelChips = comparisonLabelChips(layout);
   const chips = [];
   column_lines.forEach((lines, column) => {
     chips.push({
-      rect: { x: column * layout.cell_width, y: 0, width: layout.cell_width, height: layout.header_height },
+      rect: labelChips.header[column],
       geometry: header,
       lines: lines.map((line) => fitText(line, header, layout.cell_width)),
     });
   });
   row_lines.forEach((lines, row) => {
     chips.push({
-      rect: {
-        x: 0,
-        y: layout.header_height + row * (layout.cell_height + layout.footer_height) + layout.cell_height,
-        width,
-        height: layout.footer_height,
-      },
+      rect: labelChips.footer[row],
       geometry: footer,
       lines: lines.map((line) => fitText(line, footer, width)),
     });
@@ -711,6 +772,8 @@ export function composeComparison(owner, { mode = "standalone" } = {}) {
     ];
     const columnLines = plan.columns.map(headerLinesFor);
     const rowLines = plan.sides.map(footerLines);
+    assertPaintable(columnLines, "column header");
+    assertPaintable(rowLines, "row label");
     const headerChars = columnLines.reduce(
       (longest, lines) => Math.max(longest, ...lines.map((line) => line.length)),
       1,
@@ -740,6 +803,7 @@ export function composeComparison(owner, { mode = "standalone" } = {}) {
         cell_width: layout.cell_width,
         cell_height: layout.cell_height,
         columns: plan.columns.length,
+        ...(mode === "standalone" ? { framing: SHARED_FRAMING } : {}),
       };
       const rendered = await owner.call(previewName, forwarded);
       discovery.push(previewName);
@@ -808,6 +872,7 @@ export function composeComparison(owner, { mode = "standalone" } = {}) {
       ...(revision !== undefined ? { revision } : {}),
       comparison: true,
       basis: plan.basis,
+      framing: mode === "standalone" ? SHARED_FRAMING : "clip",
       sides: plan.sides.map((side, index) => ({
         label: side.label,
         clip: side.clip,
@@ -846,6 +911,9 @@ export function composeComparison(owner, { mode = "standalone" } = {}) {
         columns: composed.geometry.header.scale,
         rows: composed.geometry.footer.scale,
         rows_text: composed.footer_texts,
+        header_texts: composed.header_texts,
+        header_geometry: geometryReceipt(composed.geometry.header),
+        footer_geometry: geometryReceipt(composed.geometry.footer),
         placement: "header_and_footer",
         chip_color: composed.geometry.header.chip,
         ink: composed.geometry.header.ink,

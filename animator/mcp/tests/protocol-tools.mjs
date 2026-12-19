@@ -1559,6 +1559,7 @@ test('animator_native_preview is standalone-only, compact and bounded', () => {
     'cell_width',
     'cell_height',
     'columns',
+    'framing',
   ]);
   assert.equal(native.inputSchema.properties.cell_width.minimum, 64);
   assert.equal(native.inputSchema.properties.cell_width.maximum, 512);

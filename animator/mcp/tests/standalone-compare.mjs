@@ -32,11 +32,12 @@ import {
   DEFAULT_COMPARE_SAMPLES,
   composeComparison,
   composeComparisonSheet,
+  comparisonLabelChips,
   fitComparisonLayout,
   parseComparisonArgs,
   planComparison,
 } from "../comparison.mjs";
-import { decodePng } from "../image-labels.mjs";
+import { decodePng, readLabelText } from "../image-labels.mjs";
 import { DEFAULT_SAMPLE_COUNT, imageBytes } from "../storyboard.mjs";
 import { COMPARISON_TOOL_NAMES, LEGACY_TOOL_NAMES } from "../protocol.mjs";
 
@@ -102,6 +103,12 @@ const imageOf = (result) => {
   const item = result.content.find((entry) => entry.type === "image");
   assert.ok(item, "the comparison returns one image");
   return decodePng(Buffer.from(item.data, "base64"));
+};
+/** The returned PNG bytes, decoded only where a test needs pixels. */
+const pngOf = (result) => {
+  const item = result.content.find((entry) => entry.type === "image");
+  assert.ok(item, "the comparison returns one image");
+  return Buffer.from(item.data, "base64");
 };
 
 /** One owner whose analyze answers the given timelines and whose previews are solid rows. */
@@ -447,6 +454,31 @@ describe("animator_compare tool", () => {
       ["before", "1.000s"],
       ["after", "2.000s"],
     ]);
+    assert.deepEqual(body.labels.header_texts, [
+      ["0%", "phase"],
+      ["50%", "phase"],
+      ["100%", "phase"],
+    ]);
+    assert.equal(body.framing, "document");
+    // The painted glyphs, not just the metadata, carry both names and percents.
+    const painted = decodePng(pngOf(result));
+    const chips = comparisonLabelChips(body.layout);
+    assert.deepEqual(
+      readLabelText(painted, {
+        layout: body.layout,
+        geometry: body.labels.header_geometry,
+        chips: chips.header,
+      }),
+      body.labels.header_texts,
+    );
+    assert.deepEqual(
+      readLabelText(painted, {
+        layout: body.layout,
+        geometry: body.labels.footer_geometry,
+        chips: chips.footer,
+      }),
+      body.labels.rows_text,
+    );
     assert.deepEqual(body.discovery, [
       "animator_inspect",
       "animator_analyze",
@@ -527,6 +559,28 @@ describe("animator_compare tool", () => {
     const staleFailure = failureOf(stale);
     assert.equal(staleFailure.error.code, "revision_changed");
     assert.match(staleFailure.error.message, /retry the comparison/);
+  });
+
+  test("refuses a row label the label font cannot paint", async () => {
+    const { calls, owner } = stubOwner({
+      timelines: [
+        { clip: "walk", duration_s: 1, looping: false },
+        { clip: "walk_fixed", duration_s: 1, looping: false },
+      ],
+    });
+    const tool = composeComparison(owner, { mode: "bridge" });
+    const result = await tool.call(COMPARISON_TOOL, {
+      sides: [
+        { label: "café", clip: "walk" },
+        { label: "after", clip: "walk_fixed" },
+      ],
+      sample_count: 2,
+    });
+    const failure = failureOf(result);
+    assert.equal(failure.error.code, "invalid_argument");
+    assert.match(failure.error.message, /cannot paint/);
+    // Nothing was rendered, so no blank chip can reach a caller.
+    assert.equal(calls.filter((call) => call.name === "animator_preview").length, 0);
   });
 
   test("rejects malformed arguments through the bounded envelope", async () => {

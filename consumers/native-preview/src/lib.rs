@@ -71,6 +71,12 @@ pub struct PreviewRequest {
     pub cell_height: u32,
     /// Grid columns, 1..=6.
     pub columns: u32,
+    /// Optional framing: `clip` (the default) fits the samples this request
+    /// names, while `document` fits one camera over every clip of the
+    /// document. Two rows of one comparison sheet pass `document`, so both
+    /// rows keep one camera and one scale instead of fitting their own pose.
+    #[serde(default)]
+    pub framing: Option<String>,
 }
 
 /// One rendered PNG and the sheet dimensions that bound it.
@@ -224,6 +230,14 @@ fn validate_request(request: &PreviewRequest) -> Result<(), PreviewError> {
                 "times_s must contain finite nonnegative numbers".to_owned(),
             ));
         }
+    }
+    if let Some(framing) = request.framing.as_deref()
+        && framing != "clip"
+        && framing != "document"
+    {
+        return Err(PreviewError::InvalidRequest(
+            "framing must be clip or document".to_owned(),
+        ));
     }
     let rows = (request.times_s.len() as u32).div_ceil(request.columns);
     let width = u64::from(request.columns) * u64::from(request.cell_width);
@@ -389,9 +403,48 @@ fn render(
     Ok(Preview { width, height, png })
 }
 
-/// Fit the union of every sampled pose into one cell with the editor's 16 px
-/// margin. One camera serves all cells so poses stay comparable.
-fn fitted_camera(
+/// Normalized phases probed in every clip for document-wide framing.
+const SHARED_FRAMING_PHASES: [f64; 5] = [0.0, 0.25, 0.5, 0.75, 1.0];
+/// Largest number of clips one document-wide framing probes.
+const MAX_SHARED_FRAMING_CLIPS: usize = 6;
+
+/// The clip and time pairs whose poses bound the camera.
+///
+/// `document` framing answers the same list for every request on one document,
+/// because it never reads the requested clip or times: each clip contributes
+/// the shared phase grid scaled into its own duration. Every other request
+/// keeps the sampled times of its own clip.
+fn landmark_samples(
+    document: &AnimDocument,
+    times: &[f64],
+    clip: Option<&ClipId>,
+    request: &PreviewRequest,
+) -> Vec<(Option<ClipId>, f64)> {
+    if request.framing.as_deref() != Some("document") {
+        return times.iter().map(|time| (clip.cloned(), *time)).collect();
+    }
+    let mut probes = Vec::new();
+    for probe_clip in document.clips.iter().take(MAX_SHARED_FRAMING_CLIPS) {
+        let duration = if probe_clip.duration_s.is_finite() && probe_clip.duration_s > 0.0 {
+            probe_clip.duration_s
+        } else {
+            0.0
+        };
+        for phase in SHARED_FRAMING_PHASES {
+            probes.push((Some(probe_clip.id.clone()), duration * phase));
+        }
+    }
+    probes
+}
+
+/// Fit one camera over the samples this request names, or over every clip.
+///
+/// With framing `document` the landmark set is the same for every request on
+/// one document: each clip is probed at the shared phase grid, so two rows of a
+/// comparison sheet cannot drift apart in camera or scale. Otherwise the
+/// requested clip's own samples are fitted as before. One camera serves all
+/// cells, keeping the poses inside a sheet comparable.
+pub fn fitted_camera(
     document: &AnimDocument,
     times: &[f64],
     clip: Option<&ClipId>,
@@ -409,12 +462,12 @@ fn fitted_camera(
     .map_err(|error| PreviewError::Render(format!("probe camera: {error}")))?;
     let mut min: Option<avengine_animator_schema::Vec2> = None;
     let mut max: Option<avengine_animator_schema::Vec2> = None;
-    for time in times {
+    for (probe_clip, time) in landmark_samples(document, times, clip, request) {
         let sample = SampleRequest {
-            clip: clip.cloned(),
+            clip: probe_clip,
             pose: None,
             skin: skin.clone(),
-            time_s: *time,
+            time_s: time,
         };
         let built = Frame::from_document(document, &sample, provisional.presentation())
             .map_err(|error| PreviewError::Render(format!("probe frame {time}: {error}")))?;

@@ -664,14 +664,18 @@ The returned image has one header chip per column and one label chip below
 each side. Column headers carry the frame number and explicit seconds in
 `seconds` mode, or the percentage and `phase` in `phase` mode; row chips carry
 the side label and its clip duration. Artwork pixels are copied row for row,
-so neither side is rescaled or cropped. The compact text envelope adds
-`basis`, `range`, `sample_count`, `columns` (`phase` or `frame`, `label`,
-`times_s` for both sides, painted `header`), `sides` (`label`, `clip`,
-`duration_s`, `looping`, `row`), `layout` with the measured header and footer
-bands, `labels` metrics, `image` bytes and `discovery`. `image_budget
-{ max_pixels, max_bytes }` shrinks the cells until the stacked sheet fits and
-refuses a byte overrun with `image_budget_exceeded`, so one request returns one
-bounded image and no second render.
+so neither side is rescaled or cropped. The bundled 5x7 font paints digits,
+uppercase and lowercase names and the punctuation a project name uses; a label
+carrying a character it cannot paint is refused with `invalid_argument`
+instead of leaving a blank chip. The compact text envelope adds
+`basis`, `framing`, `range`, `sample_count`, `columns` (`phase` or `frame`,
+`label`, `times_s` for both sides, painted `header`), `sides` (`label`,
+`clip`, `duration_s`, `looping`, `row`), `layout` with the measured header and
+footer bands, `labels` with the painted `header_texts`/`rows_text` and the
+geometry a receipt needs to read them back, `image` bytes and `discovery`.
+`image_budget { max_pixels, max_bytes }` shrinks the cells until the stacked
+sheet fits, and refuses a byte overrun with `image_budget_exceeded`, so one
+request returns one bounded image and no second render.
 
 Discovery is bounded and reported exactly: one `animator_analyze` summary per
 side for `duration_s`, `looping` and the revision, then one preview call per
@@ -680,27 +684,31 @@ call answers `revision_changed` instead of mixing two document states. A
 preview that reports other times, another image size or different artwork rows
 is refused with `preview_mismatch`.
 
-The cells share one frame, but each side's camera is fitted by the existing
-preview renderer from that side's sampled bounds; the comparison does not
-introduce a union camera across two sessions, so a side whose artwork grew can
-still occupy its cell at a different scale. That is the same framing contract
-the storyboard sheet already has, and it keeps both advertised preview schemas
-unchanged.
+In standalone mode the comparison forwards `framing: "document"` to both native
+preview rows, so one camera is fitted over the phase grid of every clip of the
+document and the two rows cannot drift apart in camera or scale: the same world
+landmark lands on the same pixel in either row. The receipt records
+`framing: "document"`, and each row is pixel-identical to a direct
+document-framed render at the same times. A connected-editor comparison keeps
+the bridge preview's own per-row fit, because `animator_preview` does not
+advertise framing, so the receipts record `framing: "clip"` there.
 
 ### Measured overhead
 
-Apple Silicon macOS, Node 24, the committed Orbit project, both clips rendered
-by the real native preview sidecar over wgpu/Metal, three columns of 256 px
-cells. `runs/compare-native/orbit-wave-vs-reach.png` and its `.json` receipt
-are the committed shape of this run:
+Apple Silicon macOS, Node 24, real renders through the native preview sidecar
+over wgpu/Metal, three columns of 256 px cells. Both receipts live under
+`runs/compare-native` and each names its own PNG:
 
 ```text
-seconds pair: 768x632 (3 columns, 2 rows, 40 px header, 40 px row footer),
-              PNG 71,791 B, image budget 2,000,000 px / 1,500,000 B
-phase pair:   768x632, PNG 128,899 B
+orbit Wave vs Reach, shared seconds:
+  768x632 (3 columns, 2 rows, 40 px header, 40 px row footer), framing
+  document, both clips 2.000 s, PNG 68,873 B, budget 2,000,000 px / 1,500,000 B
+fabric Breeze vs Gust, normalized phase:
+  768x632, framing document, 2.000 s vs 1.000 s, columns 0% / 33% / 67%
+  resolving to 0 / 0.667 / 1.333 s on Breeze and 0 / 0.333 / 0.667 s on Gust,
+  PNG 155,688 B
 discovery:    inspect 1 (only when a skin is omitted) + analyze 2 + preview 2
 ```
-
 
 ## Previewing and baking motion variants
 
@@ -2947,22 +2955,26 @@ target, pass, readback and PNG encoding.
 
 The closed schema takes `project` (required, relative to
 `AVENGINE_ANIMATOR_NATIVE_PREVIEW_ROOT`), optional `clip` and `skin`, exactly
-one of `times_s` or `frames`, and optional `cell_width`, `cell_height` and
-`columns`. `times_s` holds 1..12 finite nonnegative seconds; `frames` holds
-1..12 integers 0..1000000 at 24 fps and the success text echoes the resolved
-`times_s`. Cells are 64..512 pixels per side (default 256), columns are 1..6
-(default `min(4, sample count)`), and the sheet never exceeds 12 * 512 * 512
-pixels. `overlays`, `bones` and `node` are refused with an explicit
+one of `times_s` or `frames`, optional `cell_width`, `cell_height` and
+`columns`, and optional `framing`. `times_s` holds 1..12 finite nonnegative
+seconds; `frames` holds 1..12 integers 0..1000000 at 24 fps and the success
+text echoes the resolved `times_s`. Cells are 64..512 pixels per side (default
+256), columns are 1..6 (default `min(4, sample count)`), and the sheet never
+exceeds 12 * 512 * 512 pixels. `framing` `clip` (the default) fits the camera
+to the samples the request names; `document` fits one camera over the phase
+grid of every clip, so two preview calls on one document share a camera and a
+scale. `overlays`, `bones` and `node` are refused with an explicit
 `invalid_argument` because the native renderer has no editor overlay pass.
 
 Success returns the bridge preview's two-item shape: compact text
-`{ "ok": true, "revision": N, "times_s": [...] }` and one standard MCP PNG
-image. The tool never calls `animator_apply`, `animator_undo` or `animator_redo`,
-so the revision, document and history are unchanged. A missing sidecar, root or
-adapter, or a render failure, is one canonical failure envelope with
-`native_preview_unavailable` or `native_preview_failed`; an absolute project or
-a symlink that resolves outside the allowed root is `unsafe_asset` and the
-sidecar never starts. There is no Chromium fallback in a private session.
+`{ "ok": true, "revision": N, "times_s": [...], "framing": "clip" }` and one
+standard MCP PNG image. The tool never calls `animator_apply`, `animator_undo`
+or `animator_redo`, so the revision, document and history are unchanged. A
+missing sidecar, root or adapter, or a render failure, is one canonical
+failure envelope with `native_preview_unavailable` or `native_preview_failed`;
+an absolute project or a symlink that resolves outside the allowed root is
+`unsafe_asset` and the sidecar never starts. There is no Chromium fallback in
+a private session.
 
 Build the sidecar once from the repository root (it is not built implicitly by
 the Node server, which never runs Cargo):
