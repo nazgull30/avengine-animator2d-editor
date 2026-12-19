@@ -767,8 +767,10 @@ Two further refusals keep the file on disk intact:
   overwritten; reopen it to accept the outside edit.
 
 `base_revision` is required on a save and is compared with the revision of the
-text that would be written, so a concurrent edit is `revision_conflict` with
-`expected` and `actual`, the same optimistic guard `animator_apply` uses.
+text that would be written, so a concurrent edit is `revision_conflict`. This
+tool and `animator_rig` report the same pair as the store's `stale_revision`:
+`expected` is the revision the caller requested and `actual` is the current
+revision, so a client reconciles every refusal one way.
 Unreadable input is `file_not_found`, `read_failed`, `not_text` or
 `file_too_large`; an invalid root is `project_unavailable`; and any filesystem
 write error is `write_failed`. Under strict scoped editing
@@ -794,10 +796,13 @@ moves exactly one joint, a preview writes nothing, and one undo restores the
 reopened document. A save made after the person's edit is `external_edit` and
 leaves their bytes on disk, and reopening that edit and saving it is
 byte-identical to the reopened export. Both revision refusals are covered
-there: `animator_rig` reports `expected` as the requested revision and
-`actual` as the current one, while a `revision_conflict` from this tool
-reports `expected` as the current revision and `actual` as the requested one,
-so a client reconciling the two reads each field per tool.
+there with the shared convention: `expected` is the requested revision and
+`actual` is the current one, whether the refusal comes from `animator_rig` or
+from a project save. The browser-side half of the same handoff is
+[`../editor/tests/agent-handoff.mjs`](../editor/tests/agent-handoff.mjs), which
+opens the saved folder in Chromium, makes a joint correction and lock through
+the Setup panel, saves, and lets a fresh stdio session reopen and reanalyse
+it before the editor reopens and verifies both.
 
 ## Storyboarding a clip
 

@@ -339,6 +339,10 @@ describe("human and standalone agent project handoff", () => {
 
     const staleSave = await refuse(agent, "animator_project", { operation: "save", base_revision: 0 });
     assert.equal(staleSave.error.code, "revision_conflict");
+    // Both tools report the same pair: expected is the revision the caller
+    // requested and actual is the revision that is current now.
+    assert.equal(staleSave.error.expected, 0);
+    assert.equal(staleSave.error.actual, 1);
     const after = await exported(agent);
     assert.deepEqual(after.document, before.document, "a refusal writes nothing");
   });
@@ -442,8 +446,8 @@ describe("human and standalone agent project handoff", () => {
 
     // A stale save revision is still refused after the reopen.
     const stale = await refuse(agent, "animator_project", { operation: "save", base_revision: 3 });
-    assert.equal(stale.error.expected, 0);
-    assert.equal(stale.error.actual, 3);
+    assert.equal(stale.error.expected, 3);
+    assert.equal(stale.error.actual, 0);
     assert.equal(stale.error.code, "revision_conflict");
     assert.equal(await projectFile(), reopenedText);
   });
