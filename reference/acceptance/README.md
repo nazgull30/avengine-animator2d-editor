@@ -2,8 +2,11 @@
 
 Two independent checks hand one authoring brief to a fresh client and then to a
 fresh pair of eyes. Neither imports a production module it is checking, neither
-edits the document format, and neither runs the launcher, the bridge or another
-agent:
+edits the document format, and neither runs the launcher, a browser bridge or
+another agent. The bridge was retired before the run recorded below, so the pair
+also answers that question: neither check may import a bridge module (none is
+left in the tree), and both fail on any request beyond the page's own origin or
+on any socket the page opens:
 
 | Check | Runs on | Answers |
 | --- | --- | --- |
@@ -88,16 +91,22 @@ and never showed a contact or the seam.
 
 ## Measured on the recorded run
 
-Recorded on the acceptance worktree with the humanoid reference rig, so the
-numbers are a baseline rather than a threshold. The receipt below the run
-repeats them.
+Recorded on the acceptance worktree with the humanoid reference rig after the
+bridge retirement was merged, so the numbers are a baseline rather than a
+threshold and the receipt below the run repeats them. The host was compiling in
+other worktrees during this run, so the two start figures carry load noise: the
+brief scene's cold start is the first sandboxed process start of the run and its
+warm maximum is the first native storyboard, not a steady-state call. The
+receipt's ceilings are 20 000 ms for a cold start, 20 000 ms for a first call,
+30 000 ms for one warm call, 70 tool calls, 500 000 text bytes and 400 000 image
+bytes, and every scene stays inside them.
 
 | Scene | cold start ms | first call ms | warm calls | warm median ms | warm max ms | tool calls | text bytes | image bytes |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| brief | 61.2 | 11.3 | 7 | 8.7 | 163.3 | 8 | 11 722 | 0 |
-| reopen | 73.0 | 23.7 | 24 | 0.9 | 378.4 | 25 | 393 194 | 12 170 |
-| repair | 62.2 | 14.0 | 13 | 0.7 | 199.5 | 14 | 52 827 | 0 |
-| repair reopen | 78.4 | 16.3 | 2 | 4.0 | 6.8 | 3 | 2 899 | 0 |
+| brief | 293.8 | 11.6 | 7 | 8.9 | 281.5 | 8 | 11 722 | 0 |
+| reopen | 66.5 | 25.5 | 24 | 1.4 | 826.0 | 25 | 393 194 | 12 170 |
+| repair | 65.2 | 14.5 | 13 | 0.9 | 90.9 | 14 | 52 827 | 0 |
+| repair reopen | 61.0 | 16.8 | 2 | 4.2 | 7.1 | 3 | 2 899 | 0 |
 | **total** | | | 46 | | | **50** | **460 642** | **12 170** |
 
 Two saves came back atomic: `brief/animator.ron` at 180 141 bytes with the
@@ -205,17 +214,25 @@ the two packages.
 
 - **Provider tokens.** The MCP check drives tools only. No model, judge or paid
   API is started, so billed tokens are `null` rather than derived from bytes.
+  The text and image byte columns above are what the tools moved over stdio, not
+  tokens: a provider reading would need a directly observable provider, and the
+  receipt records the reason instead of converting the bytes.
 - **Rig-only sheets.** The humanoid reference rig carries no artwork, so the
   sheets show silhouettes and joints. A textured project would add the artwork
   read that only the browser stage can answer anyway.
-  adds four sampler reads; each sampler reply carries the whole filtered store,
-  so the reading sits close to the ceiling.
-- **The merged cross-rig check is red.** `standalone-cross-rig.mjs` from main
-  fails 2 of its 12 checks on this branch: the uniform-scale control's sheet
-  digest for the tall rig differs from the stubby one, and the `longlegs`
-  proportion variant no longer keeps the fitted centre x at -1.036. Both are
-  recorded baselines measured against the pre-fix gait, so the gait fix moved
-  them; re-recording or investigating them belongs to the cross-rig work, not
-  to this acceptance pair, which does not import it.
+- **One host, one run, one rig.** Each scene is sampled once, so the numbers
+  above describe this machine under the load named in the section above rather
+  than a distribution. Compared with the run taken before the merge, every
+  warm median moved by under a millisecond and every byte column came back
+  identical, while the cold start and the two warm maxima did not.
+- **The cross-rig check is green again.** `standalone-cross-rig.mjs` moved with
+  the gait correction into this merge and passes all 12 of its checks here,
+  including the tall-rig sheet digest and the `longlegs` fitted centre x, so the
+  earlier red gap is closed rather than carried.
+- **Bridge retirement.** `animator/mcp/tests/standalone-review-cost.mjs` reads
+  the advertised tool list, which the retirement trimmed from 26 tools to 21, so
+  its committed baseline was re-recorded with `REVIEW_COST_UPDATE=1`; the five
+  workflow budgets came back unchanged and only the discovery count and the
+  78 619-byte schema moved.
 - **Final rerun.** These numbers are the hand-off baseline. The run should be
   repeated from a clean checkout before the acceptance is considered closed.

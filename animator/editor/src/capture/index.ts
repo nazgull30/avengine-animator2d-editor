@@ -2,10 +2,9 @@
 // offscreen renderer, with no editor stage and no canvas snapshot.
 //
 // PNG workers use [`capturePreviewPng`]; video workers open one
-// [`openCapture`] session and seek it; the MCP bridge adapters in `bridge.ts`
-// speak the existing `onPreview` and screenshot envelopes; the editor's PNG
-// archive and sprite sheet actions use [`exportCapturePngZip`] and
-// [`exportCaptureSheet`] when the studio presents with WebGPU.
+// [`openCapture`] session and seek it; the editor's PNG archive and sprite
+// sheet actions use [`exportCapturePngZip`] and [`exportCaptureSheet`] when
+// the studio presents with WebGPU.
 
 export {
   CAPTURE_CLEAR_RGBA8,
@@ -70,14 +69,6 @@ export {
   type PreviewCapture,
   type PreviewCaptureRequest,
 } from "./preview";
-export {
-  MAX_BRIDGE_CAPTURE_BASE64_CHARS,
-  MAX_BRIDGE_CAPTURE_SIDE,
-  bridgePreviewCapture,
-  bridgeScreenshotResult,
-  captureBridgePreview,
-  centeredCamera,
-} from "./bridge";
 export {
   captureOverlayDraws,
   paintCaptureOverlay,

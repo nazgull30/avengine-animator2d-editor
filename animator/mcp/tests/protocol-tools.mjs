@@ -1,17 +1,15 @@
 //! Advertised tool surface for the Node stdio server.
 //!
-//! `tools.json` is the single copy of the twenty-four `tools/list` definitions:
 //! the nine legacy standalone tools, the two additive target tools, the
 //! checkpoint, IK reach, motion variant, standalone native preview and motion
-//! library tools, the storyboard planner, the comparison planner and the
-//! filesystem project tool, then the bridge-only entries last (the previous
-//! transport tools and the additive live-view tool). These checks keep
-//! it structurally valid, keep the shared `$defs` reference block resolvable and
-//! bounded, and — when `AVENGINE_ANIMATOR_MCP_BIN` points at a server binary —
-//! keep the legacy tool names byte-for-byte identical to what the previous
-//! server advertised. The binary comparison is parity evidence only: no runtime
-//! code imports or spawns it, and the additive names are filtered out before
-//! comparing.
+//! library tools, the parametric motion tool, the storyboard planner, the
+//! comparison planner, the filesystem project tool and the standalone asset
+//! tool. These checks keep it structurally valid, keep the shared `$defs`
+//! reference block resolvable and bounded, and — when `AVENGINE_ANIMATOR_MCP_BIN`
+//! points at a server binary — keep the legacy tool names byte-for-byte
+//! identical to what the previous server advertised. The binary comparison is
+//! parity evidence only: no runtime code imports or spawns it, and the additive
+//! names are filtered out before comparing.
 
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -20,17 +18,12 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-import { createSession, ADDITIVE_BRIDGE_TOOL_NAMES, BRIDGE_ONLY_TOOL_NAMES, LEGACY_TOOL_NAMES, CHECKPOINT_TOOL_NAMES, MOTION_TOOL_NAMES, REACH_TOOL_NAMES, STANDALONE_ONLY_TOOL_NAMES, STANDALONE_TOOL_NAMES, STORYBOARD_TOOL_NAMES, COMPARISON_TOOL_NAMES, PROJECT_TOOL_NAMES, TARGET_TOOL_NAMES, VARIANT_TOOL_NAMES } from '../protocol.mjs';
-import { previewTimesIfValid, validPreviewSuccessText } from '../bridge-validators.mjs';
+import { createSession, LEGACY_TOOL_NAMES, CHECKPOINT_TOOL_NAMES, MOTION_TOOL_NAMES, REACH_TOOL_NAMES, STANDALONE_ONLY_TOOL_NAMES, STANDALONE_TOOL_NAMES, STORYBOARD_TOOL_NAMES, COMPARISON_TOOL_NAMES, PROJECT_TOOL_NAMES, TARGET_TOOL_NAMES, VARIANT_TOOL_NAMES } from '../protocol.mjs';
 
 const tools = JSON.parse(readFileSync(new URL('../tools.json', import.meta.url), 'utf8'));
 
-/** The editor's own live-view schema, the source `animator_view` advertises. */
-const viewSchema = JSON.parse(
-  readFileSync(new URL('../../editor/src/bridge/view.schema.json', import.meta.url), 'utf8'),
-);
 
-/** Names live in both modes with one compatible schema. */
+/** The shared asset tool, advertised with one standalone schema. */
 const SHARED_TOOL_NAMES = ['animator_assets'];
 
 /** The tool list without any additive name, i.e. the previous surface. */
@@ -45,8 +38,7 @@ const legacyTools = tools.filter(
     !STORYBOARD_TOOL_NAMES.includes(tool.name) &&
     !COMPARISON_TOOL_NAMES.includes(tool.name) &&
     !SHARED_TOOL_NAMES.includes(tool.name) &&
-    !PROJECT_TOOL_NAMES.includes(tool.name) &&
-    !ADDITIVE_BRIDGE_TOOL_NAMES.includes(tool.name),
+    !PROJECT_TOOL_NAMES.includes(tool.name),
 );
 const KEYS = { text: ['text', 'string'], image: ['data', 'string'] };
 const FIXTURE = join(fileURLToPath(new URL('.', import.meta.url)), 'protocol-fixture.mjs');
@@ -57,9 +49,6 @@ function resolveRef(defs, schema) {
   return defs[schema.$ref.slice('#/$defs/'.length)];
 }
 
-function bridgeSecret() {
-  return 'nodestdio-parity-secret-0123456789';
-}
 
 function askBinary(args, env) {
   const bin = process.env.AVENGINE_ANIMATOR_MCP_BIN;
@@ -107,9 +96,9 @@ function initializeRequest(id) {
   };
 }
 
-test('declares the advertised tools in stable mode order: nine legacy, two additive, one checkpoint, one reach, one variant, two standalone-only, one parametric motion, one storyboard, one comparison, one project, one shared asset and five bridge-only last', () => {
+test('declares the advertised tools in stable order: nine legacy, two additive, one checkpoint, one reach, one variant, two standalone-only, one parametric motion, one storyboard, one comparison, one project and one shared asset', () => {
   assert.ok(Array.isArray(tools), 'tools.json must be a JSON array');
-  assert.equal(tools.length, 26);
+  assert.equal(tools.length, 21);
   const names = tools.map((tool) => tool.name);
   assert.deepEqual(names, [
     ...STANDALONE_TOOL_NAMES,
@@ -122,16 +111,9 @@ test('declares the advertised tools in stable mode order: nine legacy, two addit
     ...STORYBOARD_TOOL_NAMES,
     ...COMPARISON_TOOL_NAMES,
     ...PROJECT_TOOL_NAMES,
-    ...BRIDGE_ONLY_TOOL_NAMES.slice(0, 3),
     ...SHARED_TOOL_NAMES,
-    ...BRIDGE_ONLY_TOOL_NAMES.slice(3),
   ]);
   assert.deepEqual(legacyTools.map((tool) => tool.name), [...LEGACY_TOOL_NAMES]);
-  assert.deepEqual(ADDITIVE_BRIDGE_TOOL_NAMES, [
-    'animator_view',
-    'animator_library',
-    'animator_screenshot',
-  ]);
   assert.equal(new Set(names).size, names.length, 'tool names must be unique');
   for (const name of names) {
     assert.match(name, /^[a-z][a-z0-9_]{0,63}$/);
@@ -153,40 +135,6 @@ test('every tool has a description and a closed object input schema', () => {
   }
 });
 
-test('animator_export_video advertises one closed begin shape per clip set', () => {
-  const tool = tools.find((entry) => entry.name === 'animator_export_video');
-  const branches = tool.inputSchema.oneOf;
-  assert.deepEqual(
-    branches.map((branch) => branch.properties.action.const),
-    ['begin', 'status', 'chunk', 'end'],
-  );
-  for (const branch of branches) {
-    assert.equal(branch.additionalProperties, false, JSON.stringify(branch.properties.action));
-  }
-  const options = branches[0].properties.options;
-  assert.equal(options.additionalProperties, false);
-  assert.deepEqual(options.anyOf, [{ required: ['clip'] }, { required: ['clips'] }]);
-  assert.deepEqual(Object.keys(options.properties), [
-    'background',
-    'clip',
-    'clips',
-    'format',
-    'maxBytes',
-    'preset',
-    'repeats',
-    'skin',
-  ]);
-  const clips = options.properties.clips;
-  assert.equal(clips.type, 'array');
-  assert.equal(clips.minItems, 1);
-  assert.equal(clips.maxItems, 8);
-  assert.equal(clips.uniqueItems, true);
-  assert.equal(clips.items.type, 'string');
-  assert.equal(clips.items.minLength, 1);
-  assert.equal(clips.items.maxLength, 256);
-  // A batch reuses the single-clip settings, so `clip` is never required twice.
-  assert.deepEqual(options.required, ['skin', 'format', 'preset', 'background', 'repeats']);
-});
 
 test('every $ref resolves inside the same tool input schema', () => {
   const visit = (value, defs, toolName, refs) => {
@@ -1015,43 +963,6 @@ test('the two-bone switch command variants stay closed and complete', () => {
   assert.match(apply.description, /refuse/i);
 });
 
-test('animator_view is bridge-only and carries the editor view schema verbatim', () => {
-  const view = tools.find((tool) => tool.name === 'animator_view');
-  assert.ok(view !== undefined, 'tools.json is missing animator_view');
-  assert.deepEqual(view.inputSchema, viewSchema);
-  assert.equal(STANDALONE_TOOL_NAMES.includes('animator_view'), false);
-  assert.equal(BRIDGE_ONLY_TOOL_NAMES.includes('animator_view'), true);
-  // A future bridge tool is a name addition: neither list is a fixed pair.
-  assert.ok(BRIDGE_ONLY_TOOL_NAMES.length >= 3);
-});
-
-/** One editor bridge input schema, the source its tool advertises verbatim. */
-function editorSchema(name) {
-  return JSON.parse(
-    readFileSync(new URL(`../../editor/src/bridge/${name}.schema.json`, import.meta.url), 'utf8'),
-  );
-}
-
-test('the shared asset tool and the bridge library and screenshot tools carry the editor schemas verbatim', () => {
-  for (const [toolName, schemaName] of [
-    ['animator_assets', 'assets'],
-    ['animator_library', 'library'],
-    ['animator_screenshot', 'screenshot'],
-  ]) {
-    const tool = tools.find((entry) => entry.name === toolName);
-    assert.ok(tool !== undefined, `tools.json is missing ${toolName}`);
-    assert.deepEqual(tool.inputSchema, editorSchema(schemaName));
-    assert.equal(STANDALONE_TOOL_NAMES.includes(toolName), false);
-    assert.ok(tool.description.length > 20, `${toolName} description is too thin`);
-  }
-  for (const toolName of SHARED_TOOL_NAMES) {
-    assert.equal(BRIDGE_ONLY_TOOL_NAMES.includes(toolName), false, `${toolName} is live in both modes`);
-  }
-  for (const toolName of ['animator_library', 'animator_screenshot']) {
-    assert.equal(BRIDGE_ONLY_TOOL_NAMES.includes(toolName), true);
-  }
-});
-
 test('the slot range mask command variants stay closed, bounded and complete', () => {
   const apply = tools.find((tool) => tool.name === 'animator_apply');
   const defs = apply.inputSchema.$defs;
@@ -1269,89 +1180,6 @@ test('the contact point command variants and inspect mode stay closed and discov
   assert.ok(inspect.inputSchema.properties.mode.enum.includes('rig'));
 });
 
-test('animator_preview exposes closed overlay and bounded frame options', () => {
-  const preview = tools.find((tool) => tool.name === 'animator_preview');
-  assert.ok(preview, 'tools.json is missing animator_preview');
-  const schema = preview.inputSchema;
-  assert.equal(schema.additionalProperties, false);
-  assert.deepEqual(schema.anyOf, [{ required: ['times_s'] }, { required: ['frames'] }]);
-  assert.deepEqual(Object.keys(schema.properties).sort(), [
-    'bones',
-    'cell_height',
-    'cell_width',
-    'clip',
-    'columns',
-    'frames',
-    'node',
-    'overlays',
-    'skin',
-    'times_s',
-  ]);
-  const overlays = schema.properties.overlays;
-  assert.deepEqual(overlays.items.enum, [
-    'bones',
-    'motion_path',
-    'speed_path',
-    'speed',
-    'silhouette_balance',
-    'silhouette',
-    'balance',
-  ]);
-  assert.equal(overlays.uniqueItems, true);
-  assert.equal(overlays.minItems, 1);
-  assert.equal(overlays.maxItems, 4);
-  assert.deepEqual(schema.properties.frames.items, {
-    maximum: 1000000,
-    minimum: 0,
-    type: 'integer',
-  });
-  assert.equal(schema.properties.frames.minItems, 1);
-  assert.equal(schema.properties.frames.maxItems, 12);
-  assert.equal(schema.properties.node.minLength, 1);
-  assert.equal(schema.properties.node.maxLength, 128);
-});
-test('bridge preview validation accepts bounded frames and closed diagnostic overlays', () => {
-  assert.deepEqual(previewTimesIfValid({ times_s: [0, 0.5] }), { times_s: [0, 0.5] });
-  assert.deepEqual(previewTimesIfValid({ frames: [0, 12, 24] }), { times_s: [0, 0.5, 1] });
-  assert.deepEqual(
-    previewTimesIfValid({
-      times_s: [0],
-      overlays: ['bones', 'motion_path', 'silhouette_balance'],
-      node: 'forearm.R',
-    }),
-    { times_s: [0] },
-  );
-  assert.deepEqual(previewTimesIfValid({ frames: [24], overlays: ['speed_path', 'balance'] }), { times_s: [1] });
-  for (const invalid of [
-    {},
-    { times_s: [0], frames: [0] },
-    { frames: [] },
-    { frames: new Array(13).fill(0) },
-    { frames: [-1] },
-    { frames: [0.5] },
-    { frames: [1000001] },
-    { frames: ['0'] },
-    { times_s: [0], overlays: [] },
-    { times_s: [0], overlays: ['bones', 'bones'] },
-    { times_s: [0], overlays: ['unknown'] },
-    { times_s: [0], overlays: new Array(5).fill('bones') },
-    { times_s: [0], overlays: 'bones' },
-    { times_s: [0], node: '' },
-    { times_s: [0], node: 'x'.repeat(129) },
-    { times_s: [0], node: null },
-    { times_s: [0], extra: true },
-  ]) {
-    assert.equal(previewTimesIfValid(invalid), null, JSON.stringify(invalid));
-  }
-  const expected = previewTimesIfValid({ frames: [0, 12] });
-  assert.equal(
-    validPreviewSuccessText(
-      JSON.stringify({ ok: true, revision: 3, times_s: [0, 0.5] }),
-      expected.times_s,
-    ),
-    true,
-  );
-});
 test('the advertised list stays inside its size budget', () => {
   const legacyCount = STANDALONE_TOOL_NAMES.length;
   const additiveCount = TARGET_TOOL_NAMES.length;
@@ -1494,51 +1322,7 @@ test('the advertised list stays inside its size budget', () => {
   const comparisonKiB = 4; // 4096 B, the comparison planner is a compact closed schema
   const nativeKiB = 2; // 2048 B, the native preview is a compact closed schema
   const libraryKiB = 6; // 6144 B, the motion library advertises one closed shape per action
-  const bridgeKiB = 78; // 79872 B; the assets, project, motion, gait and library surfaces widen it
   const motionKiB = 2; // 2048 B, the parametric motion tool is a compact closed schema
-  const bridgeSurface = tools.filter(
-    (tool) =>
-      !STANDALONE_ONLY_TOOL_NAMES.includes(tool.name) &&
-      !MOTION_TOOL_NAMES.includes(tool.name) &&
-      !PROJECT_TOOL_NAMES.includes(tool.name),
-  );
-  const bridgeTools = bridgeSurface.filter(
-    (tool) =>
-      !CHECKPOINT_TOOL_NAMES.includes(tool.name) &&
-      !REACH_TOOL_NAMES.includes(tool.name) &&
-      !VARIANT_TOOL_NAMES.includes(tool.name) &&
-      !STORYBOARD_TOOL_NAMES.includes(tool.name) &&
-      !COMPARISON_TOOL_NAMES.includes(tool.name),
-  );
-  const bridge = JSON.stringify(bridgeTools);
-  const bridgeWithCheckpoint = JSON.stringify(
-    bridgeSurface.filter(
-      (tool) =>
-        !REACH_TOOL_NAMES.includes(tool.name) &&
-        !VARIANT_TOOL_NAMES.includes(tool.name) &&
-        !STORYBOARD_TOOL_NAMES.includes(tool.name) &&
-        !COMPARISON_TOOL_NAMES.includes(tool.name),
-    ),
-  );
-  const bridgeWithReach = JSON.stringify(
-    bridgeSurface.filter(
-      (tool) =>
-        !VARIANT_TOOL_NAMES.includes(tool.name) &&
-        !STORYBOARD_TOOL_NAMES.includes(tool.name) &&
-        !COMPARISON_TOOL_NAMES.includes(tool.name),
-    ),
-  );
-  const bridgeWithVariant = JSON.stringify(
-    bridgeSurface.filter(
-      (tool) =>
-        !STORYBOARD_TOOL_NAMES.includes(tool.name) &&
-        !COMPARISON_TOOL_NAMES.includes(tool.name),
-    ),
-  );
-  const bridgeWithStoryboard = JSON.stringify(
-    bridgeSurface.filter((tool) => !COMPARISON_TOOL_NAMES.includes(tool.name)),
-  );
-  const bridgeWithAll = JSON.stringify(bridgeSurface);
   const project = JSON.stringify(
     tools.filter((tool) => PROJECT_TOOL_NAMES.includes(tool.name)),
   );
@@ -1572,40 +1356,6 @@ test('the advertised list stays inside its size budget', () => {
   assert.ok(
     project.length < 3 * 1024,
     `the standalone project tool grew to ${project.length} B`,
-  );
-  assert.ok(bridge.length < bridgeKiB * 1024, `bridge tools/list grew to ${bridge.length} B`);
-  // The slice wraps one definition in array brackets; appending it to another
-  // array replaces those brackets with one separator.
-  assert.equal(bridgeWithCheckpoint.length - bridge.length, checkpoint.length - 1);
-  assert.ok(
-    bridgeWithCheckpoint.length - bridge.length < checkpointKiB * 1024,
-    `the checkpoint increment grew to ${bridgeWithCheckpoint.length - bridge.length} B`,
-  );
-  assert.equal(bridgeWithReach.length - bridgeWithCheckpoint.length, reach.length - 1);
-  assert.ok(
-    bridgeWithReach.length - bridgeWithCheckpoint.length < reachKiB * 1024,
-    `the reach increment grew to ${bridgeWithReach.length - bridgeWithCheckpoint.length} B`,
-  );
-  assert.equal(bridgeWithVariant.length - bridgeWithReach.length, variant.length - 1);
-  assert.ok(
-    bridgeWithVariant.length - bridgeWithReach.length < variantKiB * 1024,
-    `the variant increment grew to ${bridgeWithVariant.length - bridgeWithReach.length} B`,
-  );
-  const storyboard = JSON.stringify(
-    tools.filter((tool) => STORYBOARD_TOOL_NAMES.includes(tool.name)),
-  );
-  assert.equal(bridgeWithStoryboard.length - bridgeWithVariant.length, storyboard.length - 1);
-  assert.ok(
-    bridgeWithStoryboard.length - bridgeWithVariant.length < storyboardKiB * 1024,
-    `the storyboard increment grew to ${bridgeWithStoryboard.length - bridgeWithVariant.length} B`,
-  );
-  const comparison = JSON.stringify(
-    tools.filter((tool) => COMPARISON_TOOL_NAMES.includes(tool.name)),
-  );
-  assert.equal(bridgeWithAll.length - bridgeWithStoryboard.length, comparison.length - 1);
-  assert.ok(
-    bridgeWithAll.length - bridgeWithStoryboard.length < comparisonKiB * 1024,
-    `the comparison increment grew to ${bridgeWithAll.length - bridgeWithStoryboard.length} B`,
   );
 });
 test('animator_analyze advertises motion and mesh triangle targets', () => {
@@ -1681,14 +1431,7 @@ test('animator_native_preview is standalone-only, compact and bounded', () => {
   assert.equal(native.inputSchema.properties.times_s.maxItems, 12);
   assert.equal(Object.hasOwn(native.inputSchema.properties, 'overlays'), false);
   assert.equal(Object.hasOwn(native.inputSchema.properties, '$defs'), false, 'the native tool must not grow the shared defs budget');
-  assert.ok(
-    !BRIDGE_ONLY_TOOL_NAMES.includes('animator_native_preview'),
-    'the native preview is not a bridge tool',
-  );
-  assert.ok(
-    STANDALONE_ONLY_TOOL_NAMES.includes('animator_native_preview'),
-    'the native preview is standalone-only',
-  );
+  assert.ok(STANDALONE_ONLY_TOOL_NAMES.includes('animator_native_preview'));
 });
 
 test('animator_project is standalone-only and closed', () => {
@@ -1704,13 +1447,7 @@ test('animator_project is standalone-only and closed', () => {
   assert.deepEqual(project.inputSchema.properties.format.enum, ['ron', 'json']);
   assert.equal(project.inputSchema.properties.path.maxLength, 1024);
   assert.equal(project.inputSchema.additionalProperties, false);
-  assert.equal(BRIDGE_ONLY_TOOL_NAMES.includes('animator_project'), false);
-  const call = async () => ({ content: [{ type: 'text', text: '{}' }] });
-  assert.equal(
-    createSession({ tools, call, bridge: true }).toolNames().includes('animator_project'),
-    false,
-    'a bridge session never advertises the filesystem project tool',
-  );
+  assert.deepEqual(PROJECT_TOOL_NAMES, ['animator_project']);
 });
 
 test('animator_motion is standalone-only with a closed bounded schema', () => {
@@ -1731,47 +1468,26 @@ test('animator_motion is standalone-only with a closed bounded schema', () => {
     'phases',
   ]);
   assert.equal(Object.hasOwn(motion.inputSchema, '$defs'), false, 'the motion tool must not grow the shared defs budget');
-  // Standalone only: the parametric layer needs the private store, so bridge
-  // mode keeps forwarding `animator_generate` and never sees this name.
   assert.deepEqual(MOTION_TOOL_NAMES, ['animator_motion']);
-  assert.ok(!BRIDGE_ONLY_TOOL_NAMES.includes('animator_motion'));
-  assert.ok(!STANDALONE_ONLY_TOOL_NAMES.includes('animator_motion'), 'the motion tool keeps its own family');
 });
 
-test('session tool names follow the mode and reject the hidden bridge tools', async () => {
+test('session tool names match the advertised list', async () => {
   const call = async () => ({ content: [{ type: 'text', text: '{}' }] });
-  const standalone = createSession({ tools, call, bridge: false });
-  assert.deepEqual(standalone.toolNames(), [...STANDALONE_TOOL_NAMES, ...TARGET_TOOL_NAMES, ...CHECKPOINT_TOOL_NAMES, ...REACH_TOOL_NAMES, ...VARIANT_TOOL_NAMES, ...STANDALONE_ONLY_TOOL_NAMES, ...MOTION_TOOL_NAMES, ...STORYBOARD_TOOL_NAMES, ...COMPARISON_TOOL_NAMES, ...PROJECT_TOOL_NAMES, ...SHARED_TOOL_NAMES]);
-  const bridge = createSession({ tools, call, bridge: true });
-  assert.deepEqual(bridge.toolNames(), [...STANDALONE_TOOL_NAMES, ...TARGET_TOOL_NAMES, ...CHECKPOINT_TOOL_NAMES, ...REACH_TOOL_NAMES, ...VARIANT_TOOL_NAMES, ...STORYBOARD_TOOL_NAMES, ...COMPARISON_TOOL_NAMES, ...BRIDGE_ONLY_TOOL_NAMES.slice(0, 3), ...SHARED_TOOL_NAMES, ...BRIDGE_ONLY_TOOL_NAMES.slice(3)]);
-
-  for (const name of BRIDGE_ONLY_TOOL_NAMES) {
-    const response = await standalone.handleLine(
-      JSON.stringify({
-        jsonrpc: '2.0',
-        id: 9,
-        method: 'tools/call',
-        params: { name, arguments: { times_s: [0] } },
-      }),
-    );
-    const parsed = JSON.parse(response);
-    assert.equal(parsed.error.code, -32602);
-    assert.equal(parsed.error.message, `Unknown tool: ${name}`);
-  }
+  const session = createSession({ tools, call });
+  assert.deepEqual(session.toolNames(), [...STANDALONE_TOOL_NAMES, ...TARGET_TOOL_NAMES, ...CHECKPOINT_TOOL_NAMES, ...REACH_TOOL_NAMES, ...VARIANT_TOOL_NAMES, ...STANDALONE_ONLY_TOOL_NAMES, ...MOTION_TOOL_NAMES, ...STORYBOARD_TOOL_NAMES, ...COMPARISON_TOOL_NAMES, ...PROJECT_TOOL_NAMES, ...SHARED_TOOL_NAMES]);
 });
 
 test('content items keep the MCP tool result shape', async () => {
   const image = { type: 'image', data: 'iVBORw0KGgo=', mimeType: 'image/png' };
   const session = createSession({
     tools,
-    bridge: true,
     call: async () => ({
       content: [{ type: 'text', text: '{"ok":true}' }, image],
     }),
   });
   const parsed = JSON.parse(
     await session.handleLine(
-      JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'animator_preview', arguments: {} } }),
+      JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'animator_open', arguments: {} } }),
     ),
   );
   assert.deepEqual(Object.keys(parsed.result), ['content', 'isError']);
@@ -1790,14 +1506,6 @@ test('tools/list matches the previous server binary exactly', (t) => {
   assert.deepEqual(standalone[0].result.serverInfo, { name: 'avengine-animator-mcp', version: '0.1.0' });
   assert.deepEqual(standalone[1].result.tools, tools.slice(0, STANDALONE_TOOL_NAMES.length));
 
-  const bridge = askBinary([initializeRequest(1), { jsonrpc: '2.0', id: 2, method: 'tools/list' }], {
-    ...process.env,
-    AVENGINE_ANIMATOR_MCP_BRIDGE: '1',
-    AVENGINE_ANIMATOR_MCP_BRIDGE_ORIGIN: 'http://127.0.0.1:5173',
-    AVENGINE_ANIMATOR_MCP_BRIDGE_SECRET: bridgeSecret(),
-  });
-  assert.equal(bridge.length, 2);
-  assert.deepEqual(bridge[1].result.tools, legacyTools);
 });
 
 test('protocol responses match the previous server binary for the same script', (t) => {
@@ -1812,7 +1520,7 @@ test('protocol responses match the previous server binary for the same script', 
     { jsonrpc: '2.0', id: 3, method: 'tools/list' },
     { jsonrpc: '2.0', id: 4, method: 'does/not/exist' },
     { jsonrpc: '2.0', id: 5, method: 'tools/call', params: { name: 'animator_missing', arguments: {} } },
-    { jsonrpc: '2.0', id: 6, method: 'tools/call', params: { name: 'animator_preview', arguments: {} } },
+    { jsonrpc: '2.0', id: 6, method: 'tools/call', params: { name: 'animator_native_preview', arguments: {} } },
     { jsonrpc: '2.0', id: 7, method: 'initialize', params: [] },
   ];
 
@@ -1837,21 +1545,21 @@ test('protocol responses match the previous server binary for the same script', 
           !CHECKPOINT_TOOL_NAMES.includes(tool.name) &&
           !REACH_TOOL_NAMES.includes(tool.name),
       );
-      assert.deepEqual(
-        projected,
-        legacyTools.filter((tool) => !BRIDGE_ONLY_TOOL_NAMES.includes(tool.name)),
-        'the legacy projection is not byte-equal',
-      );
-      assert.equal(
+      assert.deepEqual(projected, legacyTools, 'the legacy projection is not byte-equal');
+      assert.ok(
         projected.length +
           TARGET_TOOL_NAMES.length +
           CHECKPOINT_TOOL_NAMES.length +
           REACH_TOOL_NAMES.length +
           VARIANT_TOOL_NAMES.length +
           STANDALONE_ONLY_TOOL_NAMES.length +
+          MOTION_TOOL_NAMES.length +
           STORYBOARD_TOOL_NAMES.length +
-          COMPARISON_TOOL_NAMES.length,
+          COMPARISON_TOOL_NAMES.length +
+          PROJECT_TOOL_NAMES.length +
+          SHARED_TOOL_NAMES.length >=
         mineReply.result.tools.length,
+        'the projection must not grow the advertised list',
       );
       comparable = { ...mineReply, result: { ...mineReply.result, tools: projected } };
     }

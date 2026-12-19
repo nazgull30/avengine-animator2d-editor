@@ -90,7 +90,6 @@ const compiled = await compileModules(editor, scratch, [
   "src/capture/fit.ts",
   "src/capture/handler.ts",
   "src/capture/preview.ts",
-  "src/capture/bridge.ts",
   "src/capture/overlay.ts",
   "src/renderer/overlays/live.ts",
   "src/renderer/overlays/path.ts",

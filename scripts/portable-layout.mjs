@@ -13,8 +13,8 @@
 //   THIRD_PARTY_NOTICES.md       copied verbatim from the checkout
 //   examples/<pack>/license.txt   exact upstream terms of a licensed pack
 //   PORTABLE-MANIFEST.json       generated, path/size/SHA-256 of everything
-//   animator/launcher/*.mjs      the six launcher modules listed below
-//   animator/mcp/*               the bridge/protocol modules and tools.json
+//   animator/launcher/*.mjs      the three launcher modules listed below
+//   animator/mcp/*               the stdio modules and tools.json
 //   animator/mcp/node_modules/   only the dependencies animator/mcp declares
 //   animator/editor/dist/**      the production bundle
 //   animator/editor/dist/webgpu/**  the WebGPU renderer: manifest, glue, module
@@ -51,19 +51,14 @@ export const MIN_NODE = ">=22.12";
 
 /**
  * Launcher modules the portable folder needs. `start.mjs` is the entry point,
- * `server.mjs` owns the loopback origin, `build.mjs` supplies the paths and the
- * dependency plan (unused at runtime because the shim passes `--no-build`), and
- * `ipc.mjs` implements the CLI socket. `call.mjs` and `export.mjs` are the CLI
- * client: `call.mjs` sends one request to a running launcher, `export.mjs` owns
- * the archive/JSON helpers it shares with the server.
+ * `server.mjs` owns the loopback origin, and `build.mjs` supplies the paths
+ * and the dependency plan (unused at runtime because the shim passes
+ * `--no-build`). The launcher starts no agent transport.
  */
 export const LAUNCHER_FILES = [
   "start.mjs",
   "server.mjs",
   "build.mjs",
-  "ipc.mjs",
-  "call.mjs",
-  "export.mjs",
 ];
 
 /**
@@ -81,11 +76,8 @@ export const LAUNCHER_FILES = [
  * standalone parametric motion and pose-preset payloads, and `storyboard.mjs`
  * with `storyboard-detail.mjs` plans and details one bounded contact sheet over
  * `frame-selection.mjs`, `image-labels.mjs` and the `comparison.mjs` report.
- * `bridge.mjs` with its two helper modules is the live-browser transport the
- * launcher starts in bridge mode; `server.mjs` imports it by name, so it is
- * required, not optional. Every `.mjs` a shipped module imports statically must
- * be listed below: the packer reads this list and refuses a folder that is
- * missing one.
+ * Every `.mjs` a shipped module imports statically must be listed below: the
+ * packer reads this list and refuses a folder that is missing one.
  */
 export const MCP_FILES = [
   "server.mjs",
@@ -108,9 +100,6 @@ export const MCP_FILES = [
   "frame-selection.mjs",
   "image-labels.mjs",
   "comparison.mjs",
-  "bridge.mjs",
-  "bridge-protocol.mjs",
-  "bridge-validators.mjs",
   "generate-feedback.mjs",
   "tools.json",
 ];
@@ -251,30 +240,18 @@ The studio can be driven over MCP without a browser:
 node animator/mcp/server.mjs
 \`\`\`
 
-It speaks JSON-RPC 2.0 on stdin/stdout; diagnostics go to stderr. Setting
-\`AVENGINE_ANIMATOR_MCP_BRIDGE=1\` switches it to the live browser bridge, which
-the launcher starts automatically when it needs one.
-
-## CLI client
-
-With the launcher running, send one command to it from any working directory:
-
-\`\`\`sh
-node animator/launcher/call.mjs animator_inspect '{}'
-\`\`\`
-
-The client resolves the launcher this folder owns, so no checkout and no socket
-argument are needed; the launcher banner prints the exact command and the socket
-path. It answers once an editor tab is connected. For automation that does not
-need the editor UI, use the MCP server above.
+It speaks JSON-RPC 2.0 on stdin/stdout; diagnostics go to stderr. There is no
+browser bridge and no live editor session: document, project, asset, library,
+storyboard, comparison and native preview work all run against the private
+store or files below a configured project root.
 
 ## Layout
 
 | Path | Contents |
 | --- | --- |
 | \`start.mjs\` | portable entry point |
-| \`animator/launcher/\` | loopback server and CLI client |
-| \`animator/mcp/\` | MCP server, protocol, bridge and tool list |
+| \`animator/launcher/\` | loopback server |
+| \`animator/mcp/\` | MCP server, protocol and tool list |
 | \`animator/editor/dist/\` | built editor bundle, with \`webgpu/\` and \`webgl2/\` beside it |
 | \`animator/crates/wasm/pkg/\` | prebuilt WebAssembly package and its glue |
 | \`PORTABLE-MANIFEST.json\` | path, size and SHA-256 of every shipped file |
@@ -529,10 +506,11 @@ async function assertNoUnlistedModules(root, relativeDir, allowlist) {
 /**
  * Collect the runtime dependencies of `animator/mcp/package.json`.
  *
- * The bridge is expected to use Node builtins only; when the package declares a
- * dependency, the installed subtree must be shipped or the bridge would fail at
- * runtime. Native add-ons are refused, because a portable folder ships no
- * per-platform binaries.
+ * The MCP server is expected to use Node builtins only; when the package
+ * declares a dependency, the installed subtree must be shipped or the server
+ * would fail at runtime. Native add-ons are refused, because a portable folder
+ * ships no per-platform binaries.
+ * ships no per-platform binaries.
  */
 /**
  * The editor bundle carries its own copy of the WebAssembly module, emitted by
@@ -637,7 +615,6 @@ export function portablePackageJson(rootManifest = {}) {
       engines: { node: MIN_NODE },
       scripts: {
         animator: "node start.mjs",
-        "animator:call": "node animator/launcher/call.mjs",
         mcp: "node animator/mcp/server.mjs",
       },
     },
@@ -703,7 +680,7 @@ export async function collectPortable({ root }) {
   }
 
   for (const name of LAUNCHER_FILES) {
-    files.push(await readShippedFile(context, `animator/launcher/${name}`, "the launcher serves the editor and starts the bridge"));
+    files.push(await readShippedFile(context, `animator/launcher/${name}`, "the launcher serves the built editor"));
   }
   for (const name of MCP_FILES) {
     files.push(await readShippedFile(context, `animator/mcp/${name}`, "the MCP server owns the document store and the stdio protocol"));

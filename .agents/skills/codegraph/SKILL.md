@@ -47,9 +47,9 @@ codegraph node openProjectZip
 
 resolves to the portable import reader in `animator/editor/src/portable/io.ts` with its
 body, its callees (`readZipIndex`, `readZipEntry`, `resolveLimits`, …) and its callers
-(`stageProject` in `animator/editor/src/bridge/assetsMedia.ts`, `readLibrary` in
+(`ProjectFiles` in `animator/editor/src/ProjectFiles.tsx`, `readLibrary` in
 `animator/editor/src/motionLibrary/projectLibrary.ts`, `ProjectFiles`). `codegraph
-impact openProjectZip` then lists the affected symbols across the bridge, the motion
+impact openProjectZip` then lists the affected symbols across the project, the motion
 library and the project UI. The same shape answers a Rust question, with `-f` when a
 name repeats across crates:
 

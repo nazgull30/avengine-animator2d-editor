@@ -11,7 +11,7 @@ Turn layered artwork into an animated character in your browser. Build a skeleto
 | Project files, GIF, WebP, video, PNG sequence and sprite sheet export | ✅ | ✅ |
 | MCP and AI assistant control | ❌ | ✅ |
 
-GitHub Pages serves static files without the local MCP bridge, so every MCP tool — the live editor view, asset and motion-library transfers, stage captures and previews included — needs a [local run](#quick-start).
+GitHub Pages serves static files without the local MCP server. The standalone stdio server, project and asset file access and native previews need a [local run](#quick-start); the static site keeps the interactive editor.
 
 [Quick start](#quick-start) · [AI-assisted editing](#ai-assisted-editing) · [Try Orbit](#try-orbit) · [Rust in an engine](#use-the-rust-libraries-in-an-engine) · [Editor guide](animator/editor/README.md) · [Developer tools](#developer-tools)
 
@@ -59,37 +59,23 @@ unzip animator-portable.zip && cd avengine-animator-portable
 node start.mjs --no-open
 ```
 
-The same folder carries the agent CLI, which finds the launcher above its own directory and needs no Git checkout. In PowerShell or `cmd.exe`, quote the arguments yourself because those shells pass single quotes literally:
+The same folder carries the standalone MCP server, so an agent needs no checkout either:
 
 ```sh
-node "C:\path\avengine-animator-portable\animator\launcher\call.mjs" animator_inspect "{}"
+node animator/mcp/server.mjs
 ```
 
 ## AI-assisted editing
 
-Bring your own AI assistant with Model Context Protocol (MCP) support. The **standalone server** (`node animator/mcp/server.mjs`) edits and analyzes a document in its own session. The **Bridge** works with the project open in your browser and adds the live editor view, asset and motion-library transfers, stage captures, image previews and video export.
+Bring your own AI assistant with Model Context Protocol (MCP) support. The **standalone stdio server** (`node animator/mcp/server.mjs`, or `npm run mcp`) edits and analyzes a document in its own session; no browser or running launcher is involved. With `AVENGINE_ANIMATOR_MCP_PROJECT_ROOT` set it also opens and saves project files and binds their textures, keeps a file-backed motion library and, with the native sidecar, renders preview PNGs.
 
-With the launcher tab connected, run this in a second terminal at the repository root to see the active document’s revision and a summary of its contents.
+Try this with [Orbit](#try-orbit) and a connected assistant. Ask it to analyze **Reach** for acceleration peaks, show the wrist poses around the sharpest change and move one keyframe to soften the motion. Compare the same frames again with `animator_native_preview`. If you prefer the original timing, ask the assistant to undo the edit with `animator_undo`.
 
-```sh
-npm run animator:call -- animator_inspect '{}'
-```
+The server and its files stay on this machine. That does not make a session private — whatever the assistant reads, documents and preview images included, goes to its own provider, so check that before opening private artwork. See the [MCP guide](animator/mcp/README.md) for the stdio server, project roots and available tools. Agents working in this repository can start with the [animator MCP skill](.agents/skills/animator-mcp/SKILL.md).
 
-Try this with [Orbit](#try-orbit) and a connected assistant. Ask it to analyze **Reach** for acceleration peaks, show the wrist poses around the sharpest change and move one keyframe to soften the motion. Compare the same frames again with `animator_preview`. If you prefer the original timing, ask the assistant to undo the edit with `animator_undo`.
+Edits can also be addressed by target: `animator_select` reads named nodes, clips, slots, layers and events, and `animator_patch` applies one atomic batch at a `base_revision`, so a stale or refused patch writes nothing. See [targeted editing](animator/mcp/tests/targets.md).
 
-The editor, the launcher and the MCP server stay on this machine: the browser tab, the server and the CLI talk over loopback only. That does not make a session private — whatever the assistant reads, documents and captured images included, goes to its own provider, so check that before connecting private artwork. See the [MCP guide](animator/mcp/README.md) for the stdio server, the bridge and available tools. Agents working in this repository can start with the [animator MCP skill](.agents/skills/animator-mcp/SKILL.md).
-
-Edits can also be addressed by target: `animator_select` reads named nodes, clips, slots, layers and events, and `animator_patch` applies one atomic batch at a `base_revision`, so a stale or refused patch writes nothing. See [targeted editing](animator/mcp/tests/targets.md). In a connected local editor the assistant can additionally steer the [live view](animator/editor/src/bridge/README.md), import a project package or upload [asset](animator/editor/src/bridge/assets.md) images, add [motions](animator/editor/src/bridge/library.md), and take a [stage capture](animator/editor/src/bridge/screenshot.md) after the browser asks you to confirm it.
-
-Previews and captures also reach disk as PNG files, and every large transfer is bounded by the [launcher contract](animator/launcher/server.md):
-
-```sh
-node animator/launcher/call.mjs animator_preview '{"clip":"orbit","times_s":[0,0.5,1]}' --out sheet.png
-node animator/launcher/call.mjs animator_screenshot '{}' --out stage.png
-node animator/launcher/call.mjs animator_export_video '{"clips":["orbit","wave"],"skin":null,"format":"webm","preset":"compact","background":"#101418","repeats":1}' --out reel.webm
-```
-
-A capture prints a short receipt with the path, byte count and SHA-256 instead of image data, and `--out` refuses to replace an existing file unless you add `--force`. A video batch replaces `clip` with `clips`, reuses every other setting and writes one distinct derived file per clip (`reel.orbit.webm`, `reel.wave.webm`); it reports a failed clip without stopping the rest and exits `1` when any clip failed.
+A project folder is the agent handoff: set `AVENGINE_ANIMATOR_MCP_PROJECT_ROOT` to it, open `animator.ron` with `animator_project`, bind textures with `animator_assets` and save with the same tool. Previews return base64 PNGs inside the tool result; nothing writes PNG or video bytes to a path. In-tab video export and portable ZIP transfers stay browser features. The [retirement record](docs/bridge-retirement-audit.md) lists every limitation and the standalone alternatives.
 
 ## Try Orbit
 
@@ -206,7 +192,7 @@ See the [changelog](CHANGELOG.md) for what each released version contains and [r
 <details>
 <summary>Launcher options and troubleshooting</summary>
 
-The launcher serves the production bundle on loopback. It starts the bundled Node MCP bridge at `animator/mcp/server.mjs` and builds the editor with `npm ci` in the editor package when needed; it never runs Cargo.
+The launcher serves the production bundle on loopback. It builds the editor with `npm ci` in the editor package when needed and never runs Cargo; the agent server is the separate stdio process.
 
 ```sh
 npm run animator -- --no-open
@@ -214,7 +200,7 @@ npm run animator -- --port 4310
 npm run animator -- --help
 ```
 
-- Use `--port 0` for an automatically selected port. Use `--no-build` to serve existing artifacts. Override their locations with `--dist` and `--mcp-bin` or `AVENGINE_ANIMATOR_DIST_DIR` and `AVENGINE_ANIMATOR_MCP_BIN`. `--mcp-bin` replaces the bundled Node bridge with an external custom bridge binary.
+- Use `--port 0` for an automatically selected port. Use `--no-build` to serve existing artifacts. Override the build location with `--dist` or `AVENGINE_ANIMATOR_DIST_DIR`.
 - Set `AVENGINE_ANIMATOR_BROWSER` to choose a browser or `AVENGINE_ANIMATOR_NO_OPEN=1` to print the URL without opening a tab.
 - `CARGO_TARGET_DIR` and `AVENGINE_BUILD_SLOTS` are read only by the Rust build scripts, not by the launcher.
 - If artwork is missing, run `git lfs pull`. If `../crates/wasm/pkg` is missing, the plan names the path it looked for: unpack a release ZIP over the repository root, or, in a checkout with the Rust sources, rebuild the package once with `bash animator/crates/wasm/build.sh animator/crates/wasm/pkg`.
@@ -242,7 +228,7 @@ Use `apply` with `--commands batch.json --output next.json` to apply an atomic c
 </details>
 
 <details>
-<summary>Start the standalone MCP server and troubleshoot the Bridge</summary>
+<summary>Start the standalone MCP server</summary>
 
 For a standalone stdio client, run the bundled Node server directly. No build step is required.
 
@@ -253,7 +239,7 @@ npm run mcp                        # same entry point
 
 The WebAssembly package it loads is committed; rebuild it only after changing the Rust crates. See the [MCP guide](animator/mcp/README.md).
 
-If `animator:call` reports `no animator bridge session is running`, check the **MCP** panel in the launcher tab. Only connect trusted peers. They can read, change and export the open project. Keep the session secret private.
+Set `AVENGINE_ANIMATOR_MCP_PROJECT_ROOT` to an absolute project folder to use `animator_project`, `animator_assets` and `animator_motion_library`; without it those tools answer `project_unavailable`. `AVENGINE_ANIMATOR_NATIVE_PREVIEW` and `AVENGINE_ANIMATOR_NATIVE_PREVIEW_ROOT` enable native previews. See [the retirement record](docs/bridge-retirement-audit.md) for the handoff and limits.
 
 </details>
 

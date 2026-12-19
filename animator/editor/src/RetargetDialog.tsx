@@ -6,7 +6,7 @@ import {
   TransferOptions,
 } from "./motionLibrary/TransferOptions";
 import { needsSourceBake, TransferStack } from "./TransferStack";
-import { supportedSchemaVersion } from "./bridge/schemaVersions";
+import { supportedSchemaVersion } from "./schemaVersions";
 import "./retargetDialog.css";
 import { MotionLibrary } from "./motionLibrary/MotionLibrary";
 import type { MotionSource } from "./motionLibrary/catalog";

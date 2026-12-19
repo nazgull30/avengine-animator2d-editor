@@ -7,13 +7,11 @@
 // Installs the missing or stale Node dependencies, builds a stale editor
 // bundle, starts the shared launcher server from `./server.mjs`, prints the
 // loopback URL and opens the default browser unless `--no-open` is given.
-// Ctrl+C, a start failure or a fatal error closes the server and the MCP bridge
-// process.
+// Ctrl+C, a start failure or a fatal error closes the server.
 //
-// The whole launch path is Node-only: the bridge is the bundled ESM server at
-// `animator/mcp/server.mjs`, started with `process.execPath`, and the
-// WebAssembly package ships prebuilt. No Cargo step runs. `--mcp-bin` and
-// `AVENGINE_ANIMATOR_MCP_BIN` remain the external custom-bridge override.
+// The whole launch path is Node-only and the WebAssembly package ships
+// prebuilt, so no Cargo step runs. The agent-facing MCP session is the
+// separate stdio server (`npm run mcp`), not a child of this launcher.
 //
 // The launcher serves built editor output only. Static or manual hosting stays
 // supported: point any static server at `animator/editor/dist` and open it
@@ -45,15 +43,12 @@ browser.
 Options:
   --port <n>        loopback port; 0 (default) picks an ephemeral port
   --dist <dir>      editor build directory (default animator/editor/dist)
-  --mcp-bin <path>  external custom MCP bridge binary; the default is the bundled
-                    Node bridge at animator/mcp/server.mjs, started with node
   --no-open         print the URL only, do not open a browser
   --no-build        skip the dependency/editor plan (serve existing artifacts)
   -h, --help        show this help
 
 Environment:
   AVENGINE_ANIMATOR_DIST_DIR  editor build directory override
-  AVENGINE_ANIMATOR_MCP_BIN   external custom MCP bridge binary override
   AVENGINE_ANIMATOR_BROWSER   browser launcher command override
   AVENGINE_ANIMATOR_NO_OPEN=1 equivalent of --no-open
 
@@ -61,16 +56,8 @@ An unpacked portable ZIP is laid out exactly like a checkout (same
 animator/... paths, a prebuilt animator/editor/dist and installed
 node_modules); start it with --no-build so no install or bundle step runs.
 
-The private CLI endpoint is keyed to the install folder this launcher runs from
-(the checkout root or the extracted portable folder), never to the working
-directory, so animator/launcher/call.mjs finds the same launcher from anywhere.
-It is a Unix socket on macOS and Linux and a named pipe on Windows; the banner
-prints it.
-
-The launcher refuses to serve a GitHub Pages bundle, never enables CORS and
-never puts the bridge secret in a URL, storage or a log. One browser tab owns
-auto-connect through navigator.locks; closing the launcher, pressing Disconnect
-or losing that tab ends the session.
+The launcher refuses to serve a GitHub Pages bundle and never enables CORS.
+Agent projects are opened and saved by the standalone MCP stdio server.
 `;
 
 /** Parse launcher arguments; throws on an unknown flag or an invalid port. */
@@ -78,7 +65,6 @@ export function parseArgs(argv = [], env = process.env) {
   const options = {
     port: 0,
     distDir: env.AVENGINE_ANIMATOR_DIST_DIR || null,
-    mcpBin: env.AVENGINE_ANIMATOR_MCP_BIN || null,
     noOpen: env.AVENGINE_ANIMATOR_NO_OPEN === "1",
     noBuild: false,
     help: false,
@@ -102,9 +88,6 @@ export function parseArgs(argv = [], env = process.env) {
       }
       case "--dist":
         options.distDir = path.resolve(next());
-        break;
-      case "--mcp-bin":
-        options.mcpBin = path.resolve(next());
         break;
       case "--no-open":
         options.noOpen = true;
@@ -166,19 +149,6 @@ export function isLoopbackUrl(url) {
   );
 }
 
-/**
- * The banner's copy-paste CLI line. Windows shells quote with double quotes,
- * POSIX shells with single quotes, and a path with spaces is quoted on both so
- * the hint always runs as printed.
- */
-export function cliInvocation({ root, platform = process.platform }) {
-  const join = platform === "win32" ? path.win32.join : path.join;
-  const cliPath = join(root, "animator", "launcher", "call.mjs");
-  const shown =
-    platform === "win32" || /[\s"'&()^]/.test(cliPath) ? `"${cliPath}"` : cliPath;
-  const emptyArgs = platform === "win32" ? '"{}"' : "'{}'";
-  return `node ${shown} animator_inspect ${emptyArgs}`;
-}
 
 export function openBrowser({
   url,
@@ -220,13 +190,13 @@ export async function loadStartAnimator({
   } catch (error) {
     if (error && error.code === "ERR_MODULE_NOT_FOUND") {
       throw new Error(
-        `the shared launcher server module is missing at ${serverModule}; it owns startAnimator({distDir,mcpServer,mcpBin,port})`,
+        `the shared launcher server module is missing at ${serverModule}; it owns startAnimator({distDir,port})`,
       );
     }
     throw error;
   }
   if (typeof module.startAnimator !== "function") {
-    throw new Error(`${serverModule} does not export async startAnimator({distDir,mcpServer,mcpBin,port})`);
+    throw new Error(`${serverModule} does not export async startAnimator({distDir,port})`);
   }
   return module.startAnimator;
 }
@@ -286,10 +256,6 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
 
   const paths = pathsOverride || resolvePaths({ root, env });
   const distDir = options.distDir || paths.editorDist;
-  // An external custom bridge binary wins; otherwise the bundled Node bridge
-  // entry point is what `server.mjs` starts with `process.execPath`.
-  const mcpBin = options.mcpBin;
-  const mcpServer = paths.mcpServer;
 
   let handle = null;
   const shutdown = async () => {
@@ -318,25 +284,11 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
         `no editor build at ${indexPath}; run without --no-build so the launcher builds the editor`,
       );
     }
-    if (mcpBin) {
-      if ((await fsio.mtime(mcpBin)) === null) {
-        throw new Error(
-          `no MCP bridge binary at ${mcpBin}; unset --mcp-bin/AVENGINE_ANIMATOR_MCP_BIN to use the bundled Node bridge at ${mcpServer}`,
-        );
-      }
-    } else if ((await fsio.mtime(mcpServer)) === null) {
-      throw new Error(
-        `no MCP bridge server at ${mcpServer}; the Node bridge must ship there (npm run mcp) or a custom bridge must be passed with --mcp-bin`,
-      );
-    }
 
     const startAnimator = startAnimatorFn || (await loadStartAnimatorFn());
     handle = await startAnimator({
       distDir,
-      mcpServer,
-      mcpBin,
       port: options.port,
-      identityRoot: root,
     });
     const url = handle?.url;
     if (typeof url !== "string" || !url.startsWith("http://127.0.0.1:")) {
@@ -344,12 +296,6 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
     }
 
     stdout.write(`[animator] editor   ${url}\n`);
-    stdout.write(
-      `[animator] agent    ${cliInvocation({ root, platform })}\n`,
-    );
-    if (typeof handle?.ipcSocket === "string" && handle.ipcSocket !== "") {
-      stdout.write(`[animator] socket   ${handle.ipcSocket}\n`);
-    }
     stdout.write("[animator] stop     Ctrl+C\n");
 
     if (!options.noOpen) {

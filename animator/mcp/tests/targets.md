@@ -274,7 +274,7 @@ stale with `revision_conflict` instead of splitting the pair.
 `build_skeleton` constructs skeleton nodes from explicit rest-space coordinates,
 without reading an image, attachment geometry or any recognition result. It is
 advertised inside `animator_patch` as a closed operation, so it adds no tool
-entry and both standalone and bridge modes share the same code path.
+entry; the standalone server is the only transport that runs it.
 ```json
 {
   "op": "build_skeleton",
@@ -348,7 +348,7 @@ undo step.
 ## Tool integration
 
 The two helpers are live as the additive MCP tools `animator_select` and
-`animator_patch`, in both standalone and bridge mode, with no protocol revision
+`animator_patch`, in the standalone stdio server, with no protocol revision
 change. `server.mjs` composes them above the transport:
 
 ```
@@ -375,14 +375,14 @@ Rules the wrapper enforces:
 - A `TargetsError` becomes `{ok:false, revision, error:{code, message, details?}}`
   and no `animator_apply` is issued; a store refusal is forwarded unchanged.
 - Every call, legacy or composed, is serialized through one queue, so a read and
-  its write cannot be split by another tool call and the bridge never has two
+  its write cannot be split by another tool call and one server never has two
   requests pending. Legacy names, arguments and results are unchanged.
 - The response never echoes the document: `animator_select` returns compact
   targets, `animator_patch` returns the applied-operation echo and counts.
 
 The two `tools/list` definitions ship in `tools.json` as
 `TARGET_TOOL_DEFINITIONS` (name, description, pruned `$defs`-local input schema)
-after the legacy document tools and before the bridge-only ones, so the legacy
+after the legacy document tools, so the legacy
 list stays byte-comparable with the previous server.
 
 ## Checks

@@ -319,9 +319,11 @@ receipt.
   clean clone needs no GPU; its numbers measure accounting. The scratch-rig
   harness covers real renderer compression, but its receipts stay under
   `runs/` and are regenerated rather than committed.
-- **Standalone only.** The bridge owner has its own capture path and its own
-  measured overhead; timing and browser bytes are not compared here, and no
-  wall-clock budget is asserted because host load varies.
+- **Standalone transport only.** One stdio server is the only transport since
+  the bridge retirement, so timing and browser bytes have nothing to be
+  compared against here, and no wall-clock budget is asserted because host
+  load varies. The byte columns are tool envelopes, never provider tokens: a
+  provider reading would need a directly observable provider.
 - **One rig, one brief.** The brief is fixed on purpose so the numbers are
   comparable between runs; a different clip or frame rate needs its own baseline
   rather than a widened tolerance.

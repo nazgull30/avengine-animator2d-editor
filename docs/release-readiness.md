@@ -1,5 +1,9 @@
 # Release readiness audit
 
+> Historical audit. It predates the editor bridge retirement, so its bridge and
+> CLI coverage describes removed surfaces. Current checks and the standalone-only
+> limits are in `docs/bridge-retirement-audit.md`.
+
 Independent audit of integrated `main` at commit `da2133f` (`da2133f22a5e8bbad704d3bc0a2f6414e84a8e15`,
 2026-12-18 Asia/Krasnoyarsk), merged into this audit branch. Every result below was re-run in
 this worktree from tracked sources with local dependencies only; nothing was fetched from a

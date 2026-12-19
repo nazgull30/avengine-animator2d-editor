@@ -1,5 +1,10 @@
 # Motion authoring baseline over MCP
 
+> Historical baseline. It records standalone stdio sessions from before the
+> bridge retirement; the live-session references below are kept as evidence, not
+> as current instructions. Current guidance is in `animator/mcp/README.md` and
+> `docs/bridge-retirement-audit.md`.
+
 This is a measured audit of what the local MCP server can do with motion on a
 biped, a nonhuman and a mechanical rig, and where a caller still has to guess,
 retry or read a document body. It records observations from real stdio sessions
@@ -327,9 +332,8 @@ measurements themselves are unchanged and stand as recorded.
   document stayed byte-identical. The advertised `motion_repair` member added
   274 B to each `tools/list` projection, which the compact description kept
   inside the existing 42 KiB and 66 KiB ceilings. Covered by
-  `node --test animator/mcp/tests/standalone-motion-repair.mjs` and
-  `node animator/editor/tests/motion-repair-bridge.mjs` over the real Chromium
-  bridge.
+  `node --test animator/mcp/tests/standalone-motion-repair.mjs`, which is the
+  only surface that drives it now that the browser bridge is retired.
 The remaining follow-ups and every measured cost still apply, except that the
 second analyze round trip above can now be folded into the correction apply.
 
