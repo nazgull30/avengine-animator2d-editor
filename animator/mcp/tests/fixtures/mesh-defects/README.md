@@ -103,7 +103,12 @@ Already present and reused here, so this fixture adds no production surface:
 ## Gaps this fixture works around
 
 These are missing capabilities, recorded here so the next task can close them
-instead of re-deriving the workarounds:
+instead of re-deriving the workarounds. The shared
+[`pose_diagnostics`](../../../crates/runtime/src/pose_diagnostics.rs) layer
+closes the gap, detached-part and weight-stability evidence at the runtime, and
+[`tests/pose_diagnostics.rs`](../../../crates/runtime/tests/pose_diagnostics.rs)
+uses this fixture as its regression. The entries below record what the JS
+checks in `standalone-mesh-defects.mjs` still measure themselves:
 
 - **No weighted diagnostics fixture before this one.** Every existing mesh
   diagnostics case is an unweighted quad, so the skinning path
