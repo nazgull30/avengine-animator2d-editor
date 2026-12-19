@@ -9,10 +9,12 @@ import {
   SessionError,
   type AnimDocument,
   type AnimatorSession,
+  type AnticipationRequest,
   type BreathingRequest,
   type Command,
   type ContactWindowsRequest,
   type GeneratedClipResult,
+  type FollowThroughRequest,
   type MeshTriangleDiagnosticsReport,
   type MeshTriangleDiagnosticsRequest,
   type MeshTriangleDiagnosticsResult,
@@ -1801,7 +1803,11 @@ function toolExport(
   }
 }
 
-type GenerateKind = "breathing" | "walk_cycle";
+type GenerateKind =
+  | "breathing"
+  | "walk_cycle"
+  | "anticipation"
+  | "follow_through";
 
 function generateSummary(
   kind: GenerateKind,
@@ -1856,8 +1862,16 @@ function toolGenerate(
   }
   const baseRevision = args.base_revision;
   const kind = args.kind;
-  if (kind !== "breathing" && kind !== "walk_cycle") {
-    return parseArgsFailure(revision, "kind must be breathing or walk_cycle");
+  if (
+    kind !== "breathing" &&
+    kind !== "walk_cycle" &&
+    kind !== "anticipation" &&
+    kind !== "follow_through"
+  ) {
+    return parseArgsFailure(
+      revision,
+      "kind must be breathing, walk_cycle, anticipation or follow_through",
+    );
   }
   if (!isRecord(args.request)) {
     return parseArgsFailure(revision, "request must be an object");
@@ -1883,7 +1897,11 @@ function toolGenerate(
     generated =
       kind === "breathing"
         ? session.generateBreathing(request as unknown as BreathingRequest)
-        : session.generateWalkCycle(request as unknown as WalkCycleRequest);
+        : kind === "walk_cycle"
+          ? session.generateWalkCycle(request as unknown as WalkCycleRequest)
+          : kind === "anticipation"
+            ? session.generateAnticipation(request as unknown as AnticipationRequest)
+            : session.generateFollowThrough(request as unknown as FollowThroughRequest);
   } catch (error) {
     return failureFromError(error, revision);
   }

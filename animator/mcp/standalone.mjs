@@ -2040,6 +2040,27 @@ export async function createStandalone() {
       "phases",
       "easing",
     ],
+    anticipation: [
+      "clip",
+      "name",
+      "node",
+      "duration_s",
+      "translation_units",
+      "rotation_rad",
+      "easing",
+    ],
+    follow_through: [
+      "clip",
+      "name",
+      "node",
+      "duration_s",
+      "lead_stop_s",
+      "translation_units",
+      "rotation_rad",
+      "oscillations",
+      "damping",
+      "easing",
+    ],
   };
 
   function toolGenerate(args) {
@@ -2049,7 +2070,12 @@ export async function createStandalone() {
       rejectUnknownFields(requireObject(args, "GenerateArgs"), ["base_revision", "kind", "request"]);
       parsed = {
         base_revision: expectU64(requireField(args, "base_revision")),
-        kind: expectVariant(requireField(args, "kind"), ["breathing", "walk_cycle"]),
+        kind: expectVariant(requireField(args, "kind"), [
+          "breathing",
+          "walk_cycle",
+          "anticipation",
+          "follow_through",
+        ]),
         request: requireField(args, "request"),
       };
     } catch (error) {
@@ -2086,7 +2112,11 @@ export async function createStandalone() {
     const envelope = parseTree(
       parsed.kind === "breathing"
         ? animator.generate_breathing_json(JSON.stringify(request))
-        : animator.generate_walk_cycle_json(JSON.stringify(request)),
+        : parsed.kind === "walk_cycle"
+          ? animator.generate_walk_cycle_json(JSON.stringify(request))
+          : parsed.kind === "anticipation"
+            ? animator.generate_anticipation_json(JSON.stringify(request))
+            : animator.generate_follow_through_json(JSON.stringify(request)),
     );
     if (booleanValue(field(envelope, "ok")) !== true) {
       return toolText(proceduralFailure(current, field(envelope, "error"), parsed.kind), true);

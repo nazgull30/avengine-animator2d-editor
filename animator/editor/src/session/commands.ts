@@ -661,6 +661,31 @@ export type WalkCycleRequest = {
   base_revision?: number;
 };
 
+export type AnticipationRequest = {
+  clip: ClipId;
+  name?: string;
+  node: NodeId;
+  duration_s: number;
+  translation_units: Vec2;
+  rotation_rad: number;
+  easing: CubicEasing;
+  base_revision?: number;
+};
+
+export type FollowThroughRequest = {
+  clip: ClipId;
+  name?: string;
+  node: NodeId;
+  duration_s: number;
+  lead_stop_s: number;
+  translation_units: Vec2;
+  rotation_rad: number;
+  oscillations: number;
+  damping: number;
+  easing: CubicEasing;
+  base_revision?: number;
+};
+
 export type GeneratedClipResult = {
   revision: number;
   clip: Clip;

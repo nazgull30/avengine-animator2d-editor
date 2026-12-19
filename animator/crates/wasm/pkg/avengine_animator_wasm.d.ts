@@ -121,6 +121,16 @@ export class Animator {
      */
     export_ron(): string;
     /**
+     * Generate an editable one-shot anticipation (preparatory motion) clip
+     * for the current session document from `{ clip, name?, node,
+     * duration_s, translation_units, rotation_rad, easing, base_revision? }`.
+     * Read-only preview: the store, revision and history are unchanged; the
+     * returned clip is an editable typed value. Success returns
+     * `{ ok, revision, clip }`; runtime failures return a `procedural_error`
+     * envelope with the runtime error `kind` and fields.
+     */
+    generate_anticipation_json(request_json: string): string;
+    /**
      * Generate an editable breathing clip for the current session document
      * from `{ clip, name?, torso, duration_s, torso_translation_units,
      * torso_rotation_rad, easing, base_revision? }`. Read-only preview: the
@@ -130,6 +140,17 @@ export class Animator {
      * `kind` and fields.
      */
     generate_breathing_json(request_json: string): string;
+    /**
+     * Generate an editable one-shot follow-through (damped trailing motion)
+     * clip for the current session document from `{ clip, name?, node,
+     * duration_s, lead_stop_s, translation_units, rotation_rad, oscillations,
+     * damping, easing, base_revision? }`. Read-only preview: the store,
+     * revision and history are unchanged; the returned clip is an editable
+     * typed value. Success returns `{ ok, revision, clip }`; runtime failures
+     * return a `procedural_error` envelope with the runtime error `kind` and
+     * fields.
+     */
+    generate_follow_through_json(request_json: string): string;
     /**
      * Generate an editable walk-cycle clip for the current session document
      * from `{ clip, name?, bindings, duration_s, leg_swing_rad,
@@ -402,7 +423,9 @@ export interface InitOutput {
     readonly animator_evaluation_order_json: (a: number) => [number, number];
     readonly animator_export_json: (a: number) => [number, number];
     readonly animator_export_ron: (a: number) => [number, number];
+    readonly animator_generate_anticipation_json: (a: number, b: number, c: number) => [number, number];
     readonly animator_generate_breathing_json: (a: number, b: number, c: number) => [number, number];
+    readonly animator_generate_follow_through_json: (a: number, b: number, c: number) => [number, number];
     readonly animator_generate_walk_cycle_json: (a: number, b: number, c: number) => [number, number];
     readonly animator_is_loaded: (a: number) => number;
     readonly animator_load_json: (a: number, b: number, c: number) => [number, number];

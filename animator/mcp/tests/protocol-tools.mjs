@@ -1432,7 +1432,11 @@ test('the advertised list stays inside its size budget', () => {
   const variantKiB = 2; // 2048 B, 381 B of headroom over 1667 B
   const storyboardKiB = 4; // 4096 B, the storyboard planner is a compact closed schema
   const nativeKiB = 2; // 2048 B, the native preview is a compact closed schema
-  const bridgeKiB = 64; // 65536 B; the animated mask key and clip_mask target families widen it
+  // The anticipation and follow-through generator kinds add their two closed
+  // request arms to the `animator_generate` definition, 926 B measured on the
+  // bridge projection, so the bridge ceiling takes a measured 2 KiB step to
+  // 66 KiB (67584 B) instead of dropping a kind or a definition.
+  const bridgeKiB = 66; // 67584 B; four animator_generate request kinds widen it
   const bridgeSurface = tools.filter((tool) => !STANDALONE_ONLY_TOOL_NAMES.includes(tool.name));
   const bridgeTools = bridgeSurface.filter(
     (tool) =>
