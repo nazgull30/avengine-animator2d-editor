@@ -69,7 +69,7 @@ echo '{"base_revision":0,"command":{"type":"batch","commands":[
 ```
 
 - `bone_path` writes each chain joint's world origin and rotation from the path tangent and keeps that joint's own sampled shear, compensating the rotation so the joint still sits on its sample. A shear key on a chain joint is therefore as meaningful as one on a bone outside the chain.
-- The schema version rises only as far as a feature needs: shear needs none, `slot.tint` raises a v1 document to v7, and path keys with their deformation to v8. Earlier documents keep their bytes until then, and a v7 document carrying path tracks is refused on open.
+- The schema version rises only as far as a feature needs: shear needs none, `slot.tint` raises a v1 document to v7, path keys with their deformation to v8, and a mask clip key to v9. Earlier documents keep their bytes until then, a v7 document carrying path tracks and a v8 document carrying mask keys are refused on open, and removing the last mask key drops that track without lowering the version.
 
 ## Do not undo other people's work
 
