@@ -35,8 +35,11 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.resolve(HERE, "../../..");
 export const REVIEW_WORK = path.join(REPO, "runs", "review-cost-real");
 export const DEFAULT_REVIEW = path.join(REPO, "runs", "blind-sheet-review.json");
+export const DEFAULT_FOLLOWUP = path.join(REPO, "runs", "blind-followup-review.json");
 export const DEFAULT_KEY = path.join(REVIEW_WORK, "answer-key.json");
 export const DEFAULT_SCORE = path.join(REVIEW_WORK, "score.json");
+export const DEFAULT_FOLLOWUP_SCORE = path.join(REVIEW_WORK, "followup-score.json");
+export const DEFAULT_RECEIPT = path.join(REVIEW_WORK, "receipt.json");
 
 /** One review label and the defect family it claims, or null for no defect. */
 export const REVIEW_LABELS = Object.freeze({
@@ -180,6 +183,59 @@ export function scoreReview({ review, key } = {}) {
   };
 }
 
+/**
+ * Layer a follow-up review over the first pass without touching other cases.
+ *
+ * Both reviews answer the same prompt. Only a revisited case is replaced by the
+ * follow-up entry; every other first-pass decision stands. A case that is not
+ * in the key or not in the first pass is reported in `ignored` rather than
+ * silently added, so a typo cannot change the score.
+ */
+export function layerFollowupReview({ review, followup, key } = {}) {
+  const reviewCases = Array.isArray(review?.cases) ? review.cases : [];
+  const followupCases = Array.isArray(followup?.cases) ? followup.cases : [];
+  const keyIds = new Set((Array.isArray(key?.cases) ? key.cases : []).map((entry) => entry.id));
+  const firstPass = new Map(reviewCases.map((entry) => [entry.id, entry]));
+  const applied = [];
+  const ignored = [];
+
+  for (const entry of followupCases) {
+    if (!keyIds.has(entry.id)) {
+      ignored.push({ id: entry.id, reason: "case is not in the answer key" });
+      continue;
+    }
+    if (!firstPass.has(entry.id)) {
+      ignored.push({ id: entry.id, reason: "case was not in the first pass" });
+      continue;
+    }
+    applied.push({
+      id: entry.id,
+      before: firstPass.get(entry.id).classification ?? null,
+      after: entry.classification ?? null,
+    });
+    firstPass.set(entry.id, { ...firstPass.get(entry.id), ...entry });
+  }
+
+  return {
+    review: { ...review, cases: reviewCases.map((entry) => firstPass.get(entry.id)) },
+    applied,
+    ignored,
+  };
+}
+
+/** Actual call, image and byte increments recorded for the follow-up stage. */
+export function followupCost(receipt) {
+  const review = receipt?.review ?? null;
+  const followup = receipt?.followups ?? null;
+  if (review === null || followup === null) return null;
+  const fields = ["calls", "images", "png_bytes", "wire_bytes", "text_in_bytes", "text_out_bytes"];
+  const increment = Object.fromEntries(fields.map((name) => [name, followup[name] ?? 0]));
+  const combined = Object.fromEntries(
+    fields.map((name) => [name, (review[name] ?? 0) + (followup[name] ?? 0)]),
+  );
+  return { review, followup, combined, increment };
+}
+
 /** Read both inputs, score them and write the score next to the key. */
 export async function runScore({ reviewPath = DEFAULT_REVIEW, keyPath = DEFAULT_KEY, scorePath = DEFAULT_SCORE } = {}) {
   const review = JSON.parse(await readFile(reviewPath, "utf8"));
@@ -215,8 +271,82 @@ export function summarizeScore(result) {
   );
 }
 
+/** Score the first pass, layer the follow-up and record both results. */
+export async function runFollowupScore({
+  reviewPath = DEFAULT_REVIEW,
+  followupPath = DEFAULT_FOLLOWUP,
+  keyPath = DEFAULT_KEY,
+  scorePath = DEFAULT_FOLLOWUP_SCORE,
+  receiptPath = DEFAULT_RECEIPT,
+} = {}) {
+  const review = JSON.parse(await readFile(reviewPath, "utf8"));
+  const followup = JSON.parse(await readFile(followupPath, "utf8"));
+  const key = JSON.parse(await readFile(keyPath, "utf8"));
+  const before = scoreReview({ review, key });
+  const layered = layerFollowupReview({ review, followup, key });
+  const after = scoreReview({ review: layered.review, key });
+
+  let costs = null;
+  try {
+    costs = followupCost(JSON.parse(await readFile(receiptPath, "utf8")));
+  } catch (error) {
+    if (error.code !== "ENOENT") throw error;
+  }
+
+  const blinded = path.resolve(REVIEW_WORK, "blinded");
+  const separate = !path.resolve(scorePath).startsWith(`${blinded}${path.sep}`);
+  if (!separate) throw new Error("the score must stay outside the blinded review inputs");
+  const output = {
+    format: 1,
+    note:
+      "Scores the first pass and the follow-up layer against the separate answer key. " +
+      "Reads both reviews, never writes them. No model, image or provider token count is involved.",
+    review: path.relative(REPO, reviewPath),
+    followup: path.relative(REPO, followupPath),
+    key: path.relative(REPO, keyPath),
+    key_separate: separate,
+    applied: layered.applied,
+    ignored: layered.ignored,
+    before,
+    after,
+    costs,
+  };
+  await writeFile(scorePath, `${JSON.stringify(output, null, 2)}\n`);
+  return {
+    before,
+    after,
+    applied: layered.applied,
+    ignored: layered.ignored,
+    costs,
+    review: path.relative(REPO, reviewPath),
+    followup: path.relative(REPO, followupPath),
+    key: path.relative(REPO, keyPath),
+    scorePath,
+  };
+}
+
+/** One line that compares the first pass with the follow-up layer. */
+export function summarizeFollowupScore(result) {
+  const { before, after, costs } = result;
+  const delta = after.summary.matched - before.summary.matched;
+  const cost =
+    costs === null
+      ? "cost receipt missing"
+      : `follow-up cost +${costs.increment.calls} calls, +${costs.increment.images} images, ` +
+        `+${costs.increment.png_bytes} PNG bytes, +${costs.increment.wire_bytes} base64 bytes, ` +
+        `+${costs.increment.text_in_bytes} text in, +${costs.increment.text_out_bytes} text out`;
+  return (
+    `follow-up score: ${before.summary.matched}/${before.summary.total} -> ` +
+    `${after.summary.matched}/${after.summary.total} matched (+${delta}), ` +
+    `recall ${before.summary.defect_recall}% -> ${after.summary.defect_recall}%, ` +
+    `precision ${before.summary.defect_precision}% -> ${after.summary.defect_precision}%, ` +
+    `false positives ${before.summary.false_positives} -> ${after.summary.false_positives}; ${cost}`
+  );
+}
+
 if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const result = await runScore();
+  const followup = process.argv.includes("--followup");
+  const result = followup ? await runFollowupScore() : await runScore();
   process.stdout.write(`wrote ${path.relative(REPO, result.scorePath)}\n`);
-  process.stdout.write(`${summarizeScore(result)}\n`);
+  process.stdout.write(`${followup ? summarizeFollowupScore(result) : summarizeScore(result)}\n`);
 }

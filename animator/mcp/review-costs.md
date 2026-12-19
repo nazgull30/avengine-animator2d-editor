@@ -223,6 +223,48 @@ confidence and is not charged. The follow-ups target exactly `case-07`,
 `case-09` and `case-10`, so a second pass can test whether the compact evidence
 changes those three answers.
 
+## Follow-up score
+
+`runs/blind-followup-review.json` revisits only the three cases the first pass
+left at medium or low confidence, or got wrong. The same scoring module with
+`--followup` layers those three answers over the first pass, keeps the other
+seven decisions, and writes `runs/review-cost-real/followup-score.json`:
+
+```sh
+node animator/mcp/tests/review-cost-real-score.mjs --followup
+node --test animator/mcp/tests/standalone-review-cost-score.mjs
+```
+
+| Measure | First pass | After follow-up |
+| --- | --- | --- |
+| Matched labels | 6/10 | 7/10 |
+| Label accuracy | 80% | 90% |
+| Defect recall | 83.3% (5/6) | 100% (6/6) |
+| Defect precision | 71.4% (5/7) | 85.7% (6/7) |
+| Missed defects | 1 | 0 |
+| Incorrect labels | 1 | 0 |
+| False positives | 1 | 1 |
+| Accents preserved / identified | 2/2, 0 | 2/2, 0 |
+
+`case-10` moves from contact slide to timing seam and becomes an exact match;
+`case-07` keeps the correct timing seam, and `case-09` remains a false positive:
+the follow-up reasserts the clean sway's overlap as a silhouette break. Both
+accent clips stay preserved but are still not named.
+
+The increment is measured on the same receipt as the run, not derived from the
+score: three calls, three images, 106,347 PNG bytes, 141,800 base64 bytes, 129
+text bytes in and 249 text bytes out, on top of the review's 16 calls, 6 images,
+138,053 PNG bytes, 184,076 base64 bytes, 2,158 text in and 26,858 text out. The
+combined stage is 19 calls, 9 images, 244,400 PNG bytes and 325,876 base64
+bytes. These are call and byte counts, not token counts; no image token or
+provider usage is inferred from them.
+
+The remaining uncertainty is concrete: `case-09` could be an intentional
+overlap that the fixed criteria must still mark as a false positive; the
+`case-10` wrap is read from four 160 px cells without a ground or camera
+reference, so a framing shift could explain part of it; and one reviewer read
+both passes, so a second reader may split the ambiguous cells differently.
+
 Known limits of the numbers:
 
 - **No paired provider run.** Nothing is sent to a provider, so there are no
@@ -232,6 +274,9 @@ Known limits of the numbers:
   vision reader, but this harness uploads none of them.
 - **One reviewer, one pass.** The score reflects a single reading of ten sheets;
   a second reviewer may split the ambiguous cases differently.
+- **Follow-ups show only the disputed interval.** A 640x160 row is enough to
+  revisit a wrap or an overlap, but it cannot show a full cycle, and it adds
+  image bytes without proving that any model reads them for fewer tokens.
 - **The review stage reads the defect profile.** Accent identification therefore
   depends on the separate polish read, not on the triage below.
 
