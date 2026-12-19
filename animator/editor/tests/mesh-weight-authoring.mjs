@@ -155,6 +155,13 @@ try {
   await panel.waitFor();
   await panel.getByText("image part").waitFor();
   assert.match(await text(panel), /hip · base layer · image part/);
+  // The sprite keeps following its slot bone: opening the panel is not a
+  // conversion, so the part gains no mesh vertices and no undo step.
+  assert.equal(
+    await page.locator("[data-weight-vertex]").count(),
+    0,
+    "an image sprite stays an image until a conversion button is pressed",
+  );
   await panel.getByLabel("Contour grid step", { exact: true }).fill("8");
   await page.screenshot({ path: join(dir, "02-panel.png") });
   await panel.getByRole("button", { name: "Make deformable mesh", exact: true }).click();
@@ -235,8 +242,81 @@ try {
   const bones = await panel.locator(".influenceBone").allInnerTexts();
   assert.deepEqual(bones, ["hip", "knee"], "both chain bones influence the mesh");
   await page.screenshot({ path: join(dir, "04-deformable.png") });
+  // The expanded brush toolbar is a stage overlay, so the fit reserves the height
+  // it really occupies: no influence marker is drawn under it and every vertex
+  // stays reachable without moving the camera by hand.
+  await panel.getByRole("button", { name: "Paint weights", exact: true }).waitFor();
+  // A fit-to-view reserves the expanded toolbar; the toolbar is not a pane, so
+  // only this explicit fit frames for it and the stage never jumps on its own.
+  await button("Fit").click();
+  await page.waitForTimeout(300);
+  const toolbar = page.locator(".influenceLegend");
+  await toolbar.getByRole("button", { name: "Collapse brush controls", exact: true }).waitFor();
+  const toolbarBox = await toolbar.boundingBox();
+  assert(toolbarBox, "the brush toolbar is on the stage");
+  const drawnTop = await page.evaluate(() => {
+    const canvas = document.querySelector(".meshOverlays canvas");
+    const frame = canvas.getBoundingClientRect();
+    const ratio = canvas.width / (canvas.clientWidth || 1);
+    const pixels = canvas.getContext("2d").getImageData(0, 0, canvas.width, canvas.height).data;
+    for (let y = 0; y < canvas.height; y++)
+      for (let x = 0; x < canvas.width; x++)
+        if (pixels[(y * canvas.width + x) * 4 + 3] > 0) return frame.top + y / ratio;
+    return null;
+  });
+  assert(drawnTop !== null, "the influence overlay draws the weighted mesh");
+  assert(
+    drawnTop > toolbarBox.y + toolbarBox.height,
+    `the top of the mesh (${drawnTop}) stays below the expanded toolbar (${toolbarBox.y + toolbarBox.height})`
+  );
+  await page.screenshot({ path: join(dir, "04b-toolbar.png") });
+
+  // The collapse control gives the stage back without a fit: the toolbar shrinks
+  // while the camera keeps exactly the framing it had.
+  const cameraKeyOf = () =>
+    page.locator(".meshOverlays").evaluate((node) => [node.dataset.scale, node.dataset.origin]);
+  const cameraBefore = await cameraKeyOf();
+  await toolbar.getByRole("button", { name: "Collapse brush controls", exact: true }).click();
+  await page.waitForTimeout(200);
+  const collapsedBox = await toolbar.boundingBox();
+  assert(collapsedBox && collapsedBox.height < toolbarBox.height, "the toolbox collapses");
+  assert.deepEqual(await cameraKeyOf(), cameraBefore, "collapsing the toolbar keeps the camera");
+  await toolbar.getByRole("button", { name: "Expand brush controls", exact: true }).click();
+  await page.waitForTimeout(200);
   await panel.getByRole("button", { name: "Paint weights", exact: true }).click();
   await page.waitForFunction(() => document.querySelectorAll("[data-weight-vertex]").length > 0);
+  // The hotspot is a ring, so the top vertex is clickable and selecting it keeps
+  // the influence colour underneath: only the pixels around it change.
+  const topHotspot = await page.locator("[data-weight-vertex]").evaluateAll((nodes) =>
+    nodes
+      .map((node) => ({ index: Number(node.dataset.weightVertex), ...node.getBoundingClientRect().toJSON() }))
+      .sort((a, b) => a.top - b.top)[0],
+  );
+  const hotspotCentre = [topHotspot.x + topHotspot.width / 2, topHotspot.y + topHotspot.height / 2];
+  const influencePixel = () =>
+    page.evaluate(({ cx, cy }) => {
+      const canvas = document.querySelector(".meshOverlays canvas");
+      const frame = canvas.getBoundingClientRect();
+      const ratio = canvas.width / (canvas.clientWidth || 1);
+      const x = Math.round((cx - frame.left) * ratio);
+      const y = Math.round((cy - frame.top) * ratio);
+      return Array.from(canvas.getContext("2d").getImageData(x, y, 1, 1).data);
+    }, { cx: hotspotCentre[0], cy: hotspotCentre[1] });
+  const colourBefore = await influencePixel();
+  await page.mouse.click(hotspotCentre[0], hotspotCentre[1]);
+  await settle();
+  assert.equal(
+    await panel.getByLabel("Mesh weight vertex", { exact: true }).inputValue(),
+    String(topHotspot.index),
+    "the top vertex hotspot is clickable",
+  );
+  assert(colourBefore[3] > 0, "the vertex draws its influence colour");
+  assert.deepEqual(
+    await influencePixel(),
+    colourBefore,
+    "the selection ring leaves the influence colour visible",
+  );
+  await page.screenshot({ path: join(dir, "04c-selection-ring.png") });
   // The deformable conversion is one revision as well: one undo restores the
   // image part and one redo restores the weighted contour mesh.
   await button("Undo").click();

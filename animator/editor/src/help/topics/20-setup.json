@@ -159,7 +159,7 @@
           "The list shows every influencing bone with its share and a numeric weight field.",
           "Type a share between 0 and 1 and press Enter or leave the field to commit it; the other free bones keep their proportions and the vertex still totals one hundred percent.",
           "Press **Free** to lock that bone at that vertex, and **Locked** to release it again.",
-          "Press **Paint weights** to paint with the brush: choose **Add** or **Reduce**, a radius and a strength, then drag across the stage."
+          "Press **Paint weights** to paint with the brush: choose **Add** or **Reduce**, a radius and a strength, then drag across the stage. The toolbar covers the top of the stage, so **Fit** frames the artwork below it, and **▴** collapses the toolbar when a manual framing needs the whole pane."
         ],
         "paragraphs": [
           "A locked cell is quoted bit for bit. A numeric edit that asks for more than the free budget is clamped to that budget and reports it, and a locked cell cannot be typed over.",

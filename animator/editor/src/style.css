@@ -444,6 +444,9 @@ h2 small {
   width: 90px;
   height: 8px;
 }
+/* A compact toggle keeps the legend one short row, so a manual framing can still
+   reach the top of the stage without a fit moving the camera. */
+.influenceLegend .legendToggle { padding: 0 6px; line-height: 1.2; }
 .toolbar code {
   width: 42px;
   text-align: center;

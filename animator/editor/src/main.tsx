@@ -412,6 +412,8 @@ function AnimatorEditor({
     [radius, setRadius] = useState(32),
     [strength, setStrength] = useState(20),
     [onion, setOnion] = useState(false),
+    [legendCompact, setLegendCompact] = useState(false),
+    [legendInset, setLegendInset] = useState(0),
     [trail, setTrail] = useState(false),
     [pinned, setPinned] = useState<PinnedPose>(),
     [pinnedShown, showPinned] = useState(true),
@@ -421,9 +423,9 @@ function AnimatorEditor({
   // The Rust pane measures itself, so a fit frames the box the canvas fills.
   const stagePane = useRef<HTMLDivElement>(null);
   const [paneSize, setPaneSize] = useState({ width: 0, height: 0 });
-  // Camera and pane the automatic fit produced; a pane that settles later refits
-  // only while that framing is untouched.
-  const fittedPane = useRef<{ width: number; height: number } | null>(null);
+  // Pane the automatic fit produced; a pane that later loses room refits only
+  // while that framing is untouched.
+  const fittedArea = useRef<{ width: number; height: number } | null>(null);
   const fittedCamera = useRef<string | null>(null);
   useEffect(() => {
     const element = stagePane.current;
@@ -922,6 +924,29 @@ function AnimatorEditor({
     sample.slots.some(s => s.id === m.slot && s.visible));
   const editableMesh = visibleMesh && !doc.layers.some(l => l.id === visibleMesh.layer && l.locked) && !playing
     ? visibleMesh : undefined;
+  // The influence legend is a stage overlay anchored to the top of the pane, and
+  // its expanded brush toolbar covers the vertices under it. A fit reserves the
+  // height the toolbar really occupies, while a collapsed or closed legend
+  // reserves nothing; collapsing it is also how a manual framing gets the whole
+  // pane back without a fit moving the camera.
+  const legendRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const legend = legendRef.current, pane = stagePane.current;
+    if (!legend || !pane) {
+      setLegendInset(0);
+      return;
+    }
+    const measure = () => {
+      const box = legend.getBoundingClientRect();
+      const frame = pane.getBoundingClientRect();
+      setLegendInset(Math.max(0, Math.round(box.bottom - frame.top + 6)));
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(legend);
+    observer.observe(pane);
+    return () => observer.disconnect();
+  }, [influenceMesh, painting, legendCompact]);
   const meshEditing = setup && !pathId && sample ? {
     sample, revision, layers: doc.layers,
     // The overlay shows the influenced mesh; its vertices are the ones the
@@ -1315,6 +1340,11 @@ function AnimatorEditor({
         height: paneSize.height,
         pixelsPerUnit: doc.units.pixels_per_unit,
         preserveOrbit: camera.fit === "open",
+        // The expanded brush toolbar sits on top of the pane; a fit keeps the
+        // artwork below the height it really occupies. A collapsed legend or a
+        // closed one reserves nothing, so a fit never frames for a bar that is
+        // not there and an appearing legend never moves the camera by itself.
+        insetTop: painting ? legendInset : 0,
       });
     } catch {
       next = null;
@@ -1324,7 +1354,7 @@ function AnimatorEditor({
     // The automatic camera remembers the view and the pane this fit measured, so
     // a pane that settles later asks for one more fit instead of keeping stale
     // geometry, while a manual zoom or pan ends the automatic framing for good.
-    fittedPane.current = { width: paneSize.width, height: paneSize.height };
+    fittedArea.current = { width: paneSize.width, height: paneSize.height };
     const fitted = next ?? { ...camera, fit: undefined };
     fittedCamera.current = cameraKey(fitted);
     setCamera(fitted);
@@ -1337,7 +1367,9 @@ function AnimatorEditor({
     preview,
     paneSize.width,
     paneSize.height,
+    legendInset,
     doc.units.pixels_per_unit,
+    paneSize.height,
     session,
     skin,
     setCamera,
@@ -1346,14 +1378,16 @@ function AnimatorEditor({
   // inspector opens or a splitter moves. An automatic camera that loses room
   // refits, because the framing it chose no longer fits the pane; gaining room
   // keeps that framing, and a camera a zoom or pan has moved is never replaced.
+  // The brush toolbar is not a pane: it reserves its height inside the next fit
+  // instead of re-framing the stage the moment it opens.
   useEffect(() => {
     if (camera.fit || !camera.follow) return;
     if (!paneSize.width || !paneSize.height) return;
-    const fitted = fittedPane.current;
+    const fitted = fittedArea.current;
     if (!fitted) return;
     if (fitted.width === paneSize.width && fitted.height === paneSize.height) return;
     const roomier = paneSize.width >= fitted.width && paneSize.height >= fitted.height;
-    fittedPane.current = { width: paneSize.width, height: paneSize.height };
+    fittedArea.current = { width: paneSize.width, height: paneSize.height };
     if (roomier) return;
     if (fittedCamera.current !== cameraKey(camera)) return;
     setCamera((current) => ({ ...current, fit: "request" }));
@@ -1884,7 +1918,7 @@ function AnimatorEditor({
             </div>
           )}
           {influenceMesh && (
-            <div className="influenceLegend">
+            <div className="influenceLegend" ref={legendRef}>
               <select aria-label="Influence mesh" value={influenceMesh.id} onChange={e => setMeshId(e.target.value)}>
                 {weighted.map(a => <option key={a.id} value={a.id}>{a.name} · {a.id}</option>)}
               </select>
@@ -1896,7 +1930,21 @@ function AnimatorEditor({
                 : <><span>0%</span><i style={{ background: `linear-gradient(to right, ${weightColors.join(",")})` }} /><span>100%</span><span>□ Locked</span></>}
               <button aria-pressed={painting} disabled={!editableMesh && !painting}
                 onClick={() => { setPan(false); setPainting(!painting); }}>Paint weights</button>
-              {painting && <div className="brushControls">
+              {/* A manual framing is never reset, so the legend itself gives the
+                  stage back: collapsing it hides the brush settings and leaves
+                  every vertex reachable without touching the camera. */}
+              <button
+                className="legendToggle"
+                aria-expanded={!legendCompact}
+                aria-label={legendCompact ? "Expand brush controls" : "Collapse brush controls"}
+                title={legendCompact
+                  ? "Show the brush settings again"
+                  : "Hide the brush settings to see the whole stage"}
+                onClick={() => setLegendCompact(!legendCompact)}
+              >
+                {legendCompact ? "▾" : "▴"}
+              </button>
+              {painting && !legendCompact && <div className="brushControls">
                 <select aria-label="Brush operation" value={reduce ? "reduce" : "add"}
                   onChange={e => setReduce(e.target.value === "reduce")}>
                   <option value="add">Add</option><option value="reduce">Reduce</option>
