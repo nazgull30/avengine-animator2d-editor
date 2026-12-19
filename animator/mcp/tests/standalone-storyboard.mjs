@@ -753,7 +753,7 @@ describe("storyboard argument validation", () => {
     );
     invalid(
       { project: "p", clip: "wave", times_s: [0], mode: "events" },
-      /times_s and mode events\/issues are exclusive/,
+      /times_s requires mode times/,
     );
     invalid(
       { project: "p", clip: "wave", include_events: true, mode: "events" },
