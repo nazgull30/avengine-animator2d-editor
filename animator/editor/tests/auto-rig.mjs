@@ -24,16 +24,86 @@
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { preview } from "vite";
 
 import { captureMetrics, decodePng } from "./png-metrics.mjs";
+
+const editorRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const pkgDir = resolve(editorRoot, "../crates/wasm/pkg");
+
+let wasmPackage = null;
+
+/** The committed WebAssembly store, so saved documents can be sampled in Node. */
+async function loadWasmPackage() {
+  if (wasmPackage) return wasmPackage;
+  const bytes = await readFile(join(pkgDir, "avengine_animator_wasm_bg.wasm"));
+  const module = await import(
+    pathToFileURL(join(pkgDir, "avengine_animator_wasm.js")).href
+  );
+  module.initSync({ module: bytes });
+  wasmPackage = module;
+  return module;
+}
+
+/** Sample one saved document at rest, with its constraints applied. */
+async function sampleDocument(documentText) {
+  const pkg = await loadWasmPackage();
+  const animator = new pkg.Animator();
+  const loaded = JSON.parse(animator.load_json(documentText));
+  assert.ok(loaded.ok, `document loads: ${JSON.stringify(loaded.error)}`);
+  const document = JSON.parse(documentText);
+  const reply = JSON.parse(
+    animator.sample_json(
+      JSON.stringify({
+        clip: null,
+        pose: null,
+        skin: document.default_skin,
+        time_s: 0,
+      }),
+    ),
+  );
+  assert.ok(reply.ok, `document samples: ${JSON.stringify(reply.error)}`);
+  return reply.sample;
+}
+
+/** Largest sampled drift of the head, any node and any drawn layer. */
+function measureDrift(before, after) {
+  const worlds = new Map(after.nodes.map((node) => [node.id, node.world]));
+  let nodeDrift = 0;
+  let headDrift = 0;
+  for (const node of before.nodes) {
+    const now = worlds.get(node.id);
+    assert.ok(now, `${node.id} is sampled after the change`);
+    const drift = Math.hypot(now.tx - node.world.tx, now.ty - node.world.ty);
+    nodeDrift = Math.max(nodeDrift, drift);
+    if (node.id === "head") headDrift = drift;
+  }
+  const drawables = new Map(
+    after.drawables.map((drawable) => [drawable.slot, drawable]),
+  );
+  let artworkDrift = 0;
+  for (const drawable of before.drawables) {
+    const now = drawables.get(drawable.slot);
+    assert.ok(now, `${drawable.slot} is drawn after the change`);
+    artworkDrift = Math.max(
+      artworkDrift,
+      Math.hypot(
+        now.attachment_world.tx - drawable.attachment_world.tx,
+        now.attachment_world.ty - drawable.attachment_world.ty,
+      ),
+    );
+  }
+  return { headDrift, artworkDrift, nodeDrift };
+}
 
 const { chromium, webkit } = createRequire(import.meta.url)("playwright");
 const engineName = process.env.BROWSER === "webkit" ? "webkit" : "chromium";
 const engine = engineName === "webkit" ? webkit : chromium;
 const gpu = process.env.AUTO_RIG_GPU === "metal";
-const dir = process.argv[2];
-assert(dir, "Usage: node tests/auto-rig.mjs <capture-dir>");
+assert(process.argv[2], "Usage: node tests/auto-rig.mjs <capture-dir>");
+const dir = resolve(process.argv[2]);
 await mkdir(dir, { recursive: true });
 const server = await preview({ preview: { host: "127.0.0.1", port: 0, open: false } });
 let browser, page;
@@ -68,6 +138,10 @@ try {
   const click = (name) => button(name).click();
   const capture = (label) =>
     page.screenshot({ path: `${dir}/1280x1024-${label}.png` });
+  const captureIn = async (folder, label) => {
+    await mkdir(`${dir}/${folder}`, { recursive: true });
+    return page.screenshot({ path: `${dir}/${folder}/${label}.png` });
+  };
   // The Rust stage is the only renderer. It presents through WebGPU when the
   // browser offers it and through the same crate's WebGL2 package otherwise, so
   // a fallback, a device loss or a blank frame fails the run.
@@ -166,7 +240,14 @@ try {
       await page.waitForTimeout(200);
     }
     await panel().waitFor();
-    await panel().locator(".autoRigTitle button").click();
+    if (
+      !(await panel()
+        .locator(".autoRigLandmarks")
+        .isVisible()
+        .catch(() => false))
+    ) {
+      await panel().locator(".autoRigTitle button").click();
+    }
     await landmarkRows().first().waitFor();
   };
   const previewButton = () => panel().getByRole("button", { name: "Preview chains" });
@@ -291,32 +372,207 @@ try {
   assert.deepEqual(await save("undo"), preApply);
   await assertStage("undo");
 
-  // Optional two-bone IK comes from complete three-joint branches and names
-  // the chosen existing target joint; an incomplete limb gets none.
+  // IK never starts at the torso or pelvis: Orbit has no complete limb, so an
+  // enabled IK pass adds no constraint and no artwork moves. Each incomplete
+  // branch is reported with its own reason instead of inventing a joint.
+  await captureIn("ik-orbit", "before");
+  const preIk = await save("ik-orbit-before");
+  const preIkSample = await sampleDocument(JSON.stringify(preIk));
   await panel().getByLabel("Add two-bone IK for complete chains").check();
   await panel().getByLabel("IK target").selectOption("head");
   await previewButton().click();
   await panel().locator(".autoRigCounts").waitFor();
-  const ikText = await panel().innerText();
-  assert.match(ikText, /two_bone_ik/);
-  assert.match(ikText, /ik_/);
-  await capture("ik");
-  const preIk = await save("pre-ik");
+  assert.doesNotMatch(
+    await panel().innerText(),
+    /two_bone_ik/,
+    "incomplete Orbit limbs get no IK constraint",
+  );
+  const ikOmissions = panel().locator(".autoRigIkOmissions li[data-reason]");
+  const ikOmissionCount = await ikOmissions.count();
+  assert.ok(ikOmissionCount > 0, "every incomplete branch names its reason");
+  assert.match(
+    await panel().locator(".autoRigIkOmissions").innerText(),
+    /cannot root a limb solve/i,
+  );
+  await captureIn("ik-orbit", "omitted");
   await applyButton().click();
   await panel().locator(".autoRigApplied").waitFor();
-  const ikApplied = await save("ik-applied");
-  const ikEntries = ikApplied.constraints.filter(
-    (entry) => entry.kind.kind === "two_bone_ik",
+  const ikIncomplete = await save("ik-orbit-applied");
+  const ikIncompleteSample = await sampleDocument(JSON.stringify(ikIncomplete));
+  const orbitDrift = measureDrift(preIkSample, ikIncompleteSample);
+  assert.equal(
+    ikIncomplete.constraints.filter((entry) => entry.kind.kind === "two_bone_ik")
+      .length,
+    0,
+    "no two-bone IK is written for incomplete Orbit limbs",
+  );
+  assert.ok(orbitDrift.headDrift < 1e-3, `head drift ${orbitDrift.headDrift}`);
+  assert.ok(
+    orbitDrift.artworkDrift < 1e-3,
+    `artwork drift ${orbitDrift.artworkDrift}`,
   );
   console.log(
-    `ik: ${JSON.stringify(ikEntries.map((entry) => ({ id: entry.id, root: entry.kind.root, mid: entry.kind.mid, tip: entry.kind.tip, target: entry.kind.target })))}`,
+    `ik-orbit: omissions=${ikOmissionCount} constraints=0 head=${orbitDrift.headDrift} artwork=${orbitDrift.artworkDrift}`,
+  );
+  await captureIn("ik-orbit", "after");
+  await assertStage("ik-orbit-after");
+  await click("Undo");
+  assert.deepEqual(await save("ik-orbit-undo"), preIk);
+  await captureIn("ik-orbit", "undo");
+
+  // IK disabled applies the same baseline, so the enabled and disabled
+  // documents sample identically and the preview stays read-only.
+  await panel().getByLabel("IK target").selectOption("");
+  await panel().getByLabel("Add two-bone IK for complete chains").uncheck();
+  await previewButton().click();
+  await panel().locator(".autoRigCounts").waitFor();
+  assert.doesNotMatch(await panel().innerText(), /two_bone_ik/);
+  assert.equal(await panel().locator(".autoRigIkOmissions").count(), 0);
+  assert.deepEqual(await save("ik-disabled-preview"), preIk);
+  await applyButton().click();
+  await panel().locator(".autoRigApplied").waitFor();
+  const ikDisabled = await save("ik-disabled-applied");
+  const disabledDrift = measureDrift(
+    ikIncompleteSample,
+    await sampleDocument(JSON.stringify(ikDisabled)),
   );
   assert.ok(
-    ikApplied.constraints.some((entry) => entry.kind.kind === "two_bone_ik"),
-    "the applied plan carries the optional IK",
+    disabledDrift.headDrift < 1e-9 &&
+      disabledDrift.artworkDrift < 1e-9 &&
+      disabledDrift.nodeDrift < 1e-9,
+    `enabled and disabled IK differ: ${JSON.stringify(disabledDrift)}`,
+  );
+  console.log(
+    `ik-disabled: head=${disabledDrift.headDrift} artwork=${disabledDrift.artworkDrift} node=${disabledDrift.nodeDrift}`,
   );
   await click("Undo");
-  assert.deepEqual(await save("ik-undo"), preIk);
+  assert.deepEqual(await save("ik-disabled-undo"), preIk);
+
+  // A synthetic complete arm proves the positive case: one constraint from the
+  // upper arm through the forearm to a hand effector, aimed at a target at the
+  // effector's rest point, so the solved pose matches rest and nothing moves.
+  const valid = structuredClone(orbit);
+  valid.skeleton.nodes.push({
+    id: "hand.L",
+    name: "Hand.L",
+    parent: "forearm.L",
+    rest: {
+      translation: { x: 51, y: 0 },
+      rotation_rad: 0,
+      scale: { x: 1, y: 1 },
+    },
+    local: {
+      translation: { x: 51, y: 0 },
+      rotation_rad: 0,
+      scale: { x: 1, y: 1 },
+    },
+    length: 10,
+  });
+  valid.slots.push({
+    id: "slot.hand.L",
+    name: "Hand.L",
+    bone: "hand.L",
+    layer: "body",
+    default_attachment: "orbit.hand.L",
+    draw_order: 11,
+  });
+  valid.skins[0].slots.push({
+    slot: "slot.hand.L",
+    attachments: [
+      {
+        id: "orbit.hand.L",
+        name: "Hand.L",
+        pivot: { offset: { x: 0, y: 0 }, rotation_rad: 0 },
+        kind: { kind: "rect", size: { x: 0.01, y: 0.01 } },
+      },
+    ],
+  });
+  // The target sits on the hand bone end, so it is the effector's rest point
+  // after the plan's own length rewrite and the solve starts from rest.
+  valid.skeleton.nodes.push({
+    id: "hand_target.L",
+    name: "Hand Target L",
+    parent: "hand.L",
+    rest: {
+      translation: { x: 51, y: 0 },
+      rotation_rad: 0,
+      scale: { x: 1, y: 1 },
+    },
+    local: {
+      translation: { x: 51, y: 0 },
+      rotation_rad: 0,
+      scale: { x: 1, y: 1 },
+    },
+    length: null,
+  });
+  const validPath = `${dir}/ik-valid.json`;
+  await writeFile(validPath, JSON.stringify(valid));
+  // A fresh page resets the panel draft, so the new document's landmarks load.
+  await page.reload();
+  await page.locator(".viewport").waitFor();
+  await load(validPath);
+  await open();
+  await panel().getByLabel("Add two-bone IK for complete chains").check();
+  await panel().getByLabel("IK target").selectOption("hand_target.L");
+  await previewButton().click();
+  await panel().locator(".autoRigCounts").waitFor();
+  assert.match(await panel().innerText(), /two_bone_ik/);
+  const preValid = await save("ik-valid-before");
+  await captureIn("ik-valid", "before");
+  await applyButton().click();
+  await panel().locator(".autoRigApplied").waitFor();
+  const validApplied = await save("ik-valid-applied");
+  const ikEntries = validApplied.constraints.filter(
+    (entry) => entry.kind.kind === "two_bone_ik",
+  );
+  assert.equal(ikEntries.length, 1, "one complete limb gets one IK");
+  const ikValid = ikEntries[0];
+  assert.deepEqual(
+    [ikValid.kind.root, ikValid.kind.mid, ikValid.kind.tip, ikValid.kind.target],
+    ["upper_arm.L", "forearm.L", "hand.L", "hand_target.L"],
+  );
+  const validDrift = measureDrift(
+    await sampleDocument(JSON.stringify(preValid)),
+    await sampleDocument(JSON.stringify(validApplied)),
+  );
+  assert.ok(validDrift.headDrift < 1e-3, `valid head drift ${validDrift.headDrift}`);
+  assert.ok(
+    validDrift.artworkDrift < 1e-3,
+    `valid artwork drift ${validDrift.artworkDrift}`,
+  );
+  assert.ok(validDrift.nodeDrift < 1e-3, `valid node drift ${validDrift.nodeDrift}`);
+  console.log(
+    `ik-valid: root=${ikValid.kind.root} mid=${ikValid.kind.mid} tip=${ikValid.kind.tip} target=${ikValid.kind.target} head=${validDrift.headDrift} artwork=${validDrift.artworkDrift} node=${validDrift.nodeDrift}`,
+  );
+  await captureIn("ik-valid", "after");
+  await assertStage("ik-valid-after");
+  await click("Undo");
+  assert.deepEqual(await save("ik-valid-undo"), preValid);
+  await captureIn("ik-valid", "undo");
+  await writeFile(
+    `${dir}/ik-report.json`,
+    JSON.stringify(
+      {
+        orbit: { constraints: 0, omissions: ikOmissionCount, ...orbitDrift },
+        disabled: disabledDrift,
+        valid: {
+          constraint: {
+            root: ikValid.kind.root,
+            mid: ikValid.kind.mid,
+            tip: ikValid.kind.tip,
+            target: ikValid.kind.target,
+          },
+          ...validDrift,
+        },
+        captures: {
+          orbit: `${dir}/ik-orbit/{before,omitted,after,undo}.png`,
+          valid: `${dir}/ik-valid/{before,after,undo}.png`,
+        },
+      },
+      null,
+      2,
+    ),
+  );
 
   // A locked joint is preserved and listed as omitted, not rewritten.
   const locked = structuredClone(orbit);

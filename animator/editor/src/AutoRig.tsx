@@ -15,6 +15,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { browserLanguage, subscribeLanguage } from "./renderer/choice";
+import { jointAlias } from "./jointMap";
 import type {
   AnimDocument,
   ConstraintKind,
@@ -106,6 +107,28 @@ const COPY = {
   ikHint: {
     en: "Optional. A complete arm or leg chain gets one two-bone IK aimed at the chosen joint; incomplete chains stay unconstrained.",
     ru: "Необязательно. Полная цепочка руки или ноги получает IK на две кости с выбранной целью; неполные цепочки остаются без ограничений.",
+  },
+  ikOmitted: { en: "IK omitted", ru: "IK пропущен" },
+  ikRootNotLimb: {
+    en: "torso or pelvis cannot root a limb solve",
+    ru: "торс или таз не могут быть корнем конечности",
+  },
+  ikIncompleteLimb: {
+    en: "incomplete limb: expected upper arm, forearm, hand or thigh, shin, foot",
+    ru: "неполная конечность: нужны плечо, предплечье, кисть или бедро, голень, стопа",
+  },
+  ikUnselected: { en: "outside the selected chains", ru: "вне выбранных цепочек" },
+  ikLocked: {
+    en: "kept: a lock protects this joint",
+    ru: "сохранено: замок защищает этот узел",
+  },
+  ikTargetInChain: {
+    en: "the IK target is inside this chain",
+    ru: "цель IK находится внутри этой цепочки",
+  },
+  ikZeroLength: {
+    en: "the effector bone has no length",
+    ru: "у кости-эффектора нет длины",
   },
   apply: { en: "Apply selected chains", ru: "Применить выбранные цепочки" },
   applyHint: {
@@ -227,6 +250,7 @@ export function AutoRigPanel(props: AutoRigPanelProps) {
   const [truncated, setTruncated] = useState(false);
   const [loaded, setLoaded] = useState(false);
   const [ik, setIk] = useState(false);
+  const [ikOmitted, setIkOmitted] = useState<IkOmission[]>([]);
   const [target, setTarget] = useState("");
   const [checked, setChecked] = useState<Set<string> | null>(null);
   const [plan, setPlan] = useState<
@@ -273,6 +297,7 @@ export function AutoRigPanel(props: AutoRigPanelProps) {
       setChecked(null);
       setPlan(null);
       setApplied(null);
+      setIkOmitted([]);
       setError("");
       setLoaded(true);
     } catch (caught) {
@@ -309,7 +334,7 @@ export function AutoRigPanel(props: AutoRigPanelProps) {
     anchors: parsed.map(({ row, x, y }) => ({ id: row.anchor, x, y })),
     slots: rows.map((row) => ({ slot: row.slot, bone: row.anchor })),
     ...(ik && targetReady && chains
-      ? { constraints: ikConstraints(chains, target) }
+      ? { constraints: ikConstraints(chains, target).constraints }
       : {}),
     ...(selection === undefined ? {} : { selection }),
   });
@@ -360,12 +385,15 @@ export function AutoRigPanel(props: AutoRigPanelProps) {
       const base = request(selection, null);
       let result = preview.current(base);
       // With IK on, a first pass finds the chains, then the second pass adds one
-      // two-bone chain per complete three-node chain; both passes are read-only.
+      // two-bone chain per complete limb branch; both passes are read-only.
       if (ik && targetReady) {
-        const constraints = ikConstraints(result.plan, target);
-        if (constraints.length > 0) {
-          result = preview.current({ ...base, constraints });
+        const ikPlan = ikConstraints(result.plan, target);
+        setIkOmitted(ikPlan.omitted);
+        if (ikPlan.constraints.length > 0) {
+          result = preview.current({ ...base, constraints: ikPlan.constraints });
         }
+      } else {
+        setIkOmitted([]);
       }
       setPlan({ revision: result.revision, signature, plan: result.plan });
       setApplied(null);
@@ -377,6 +405,7 @@ export function AutoRigPanel(props: AutoRigPanelProps) {
       });
     } catch (caught) {
       setPlan(null);
+      setIkOmitted([]);
       setError(caught instanceof Error ? caught.message : String(caught));
     }
   }
@@ -548,6 +577,23 @@ export function AutoRigPanel(props: AutoRigPanelProps) {
             </label>
           </div>
           <p className="autoRigNote">{text.ikHint}</p>
+          {plan && ikOmitted.length > 0 && (
+            <>
+              <h5>{text.ikOmitted}</h5>
+              <ul className="autoRigOmissions autoRigIkOmissions">
+                {ikOmitted.map((omission) => (
+                  <li
+                    key={`${omission.chain}:${omission.reason}`}
+                    data-reason={omission.reason}
+                  >
+                    {omission.chain} · {
+                      ikOmissionReasonText(text, omission.reason)
+                    }
+                  </li>
+                ))}
+              </ul>
+            </>
+          )}
 
           <div className="autoRigActions">
             <button
@@ -710,39 +756,116 @@ function omissionReasonText(text: Copy, reason: RigOmissionReason) {
   }
 }
 
+function ikOmissionReasonText(text: Copy, reason: IkOmissionReason) {
+  switch (reason) {
+    case "root-not-limb":
+      return text.ikRootNotLimb;
+    case "incomplete-limb":
+      return text.ikIncompleteLimb;
+    case "unselected":
+      return text.ikUnselected;
+    case "locked":
+      return text.ikLocked;
+    case "target-in-chain":
+      return text.ikTargetInChain;
+    case "zero-length":
+      return text.ikZeroLength;
+  }
+}
+
+/** One two-bone IK constraint the panel would add. */
+type IkConstraint = {
+  id: string;
+  name: string;
+  kind: ConstraintKind;
+};
+
+/** Why one candidate branch got no IK. */
+type IkOmissionReason =
+  | "root-not-limb"
+  | "incomplete-limb"
+  | "unselected"
+  | "locked"
+  | "target-in-chain"
+  | "zero-length";
+
+type IkOmission = { chain: string; reason: IkOmissionReason };
+
+/** Joint roles that may start a solved two-bone limb. */
+const IK_LIMBS: Record<string, { mid: string; effector: string }> = {
+  upperarm: { mid: "forearm", effector: "hand" },
+  thigh: { mid: "shin", effector: "foot" },
+};
+
 /**
- * Optional two-bone IK for every complete three-joint branch of the preview.
+ * Optional two-bone IK for every complete, selected limb branch of the preview.
  *
- * Each planned leaf whose parent and grandparent are also planned forms one
- * chain, so `upper_arm → forearm → hand` and `thigh → shin → foot` become IK
- * chains while an incomplete limb stays unconstrained instead of inventing a
- * joint. The chosen existing target joint is never created here. The planner
- * drops entries that fall outside the selection.
+ * A branch only becomes an IK chain when its three joints are a real limb:
+ * `upper_arm → forearm → hand` or `thigh → shin → foot`. The torso and the
+ * pelvis never start a solve, because rotating them would carry the head and
+ * every other limb along with the constrained bones. The effector is the leaf
+ * bone itself, whose own length places the solved end; the chosen target must
+ * stay outside the chain; and a preserve action (a locked joint) keeps the
+ * whole branch unconstrained. Every rejected branch is returned with one
+ * stable reason so the panel can report it instead of inventing a joint.
  */
 function ikConstraints(
   plan: RigPlan,
   target: string,
-): {
-  id: string;
-  name: string;
-  kind: ConstraintKind;
-}[] {
+): { constraints: IkConstraint[]; omitted: IkOmission[] } {
   const byId = new Map(plan.nodes.map((node) => [node.id, node]));
   const parents = new Set(
     plan.nodes
       .map((node) => node.parent)
       .filter((parent): parent is string => parent !== null),
   );
-  const result: { id: string; name: string; kind: ConstraintKind }[] = [];
+  const constraints: IkConstraint[] = [];
+  const omitted: IkOmission[] = [];
+  const reject = (chain: string, reason: IkOmissionReason) =>
+    omitted.push({ chain, reason });
   for (const tip of plan.nodes) {
     if (parents.has(tip.id) || !tip.parent) continue;
     const mid = byId.get(tip.parent);
-    const root = mid?.parent ? byId.get(mid.parent) : undefined;
-    if (!mid || !root) continue;
-    // A target inside the solved chain is refused by the document schema, so a
-    // target that is one of these three joints simply leaves this branch alone.
-    if (target === root.id || target === mid.id || target === tip.id) continue;
-    result.push({
+    if (!mid) continue;
+    const root = mid.parent ? byId.get(mid.parent) : undefined;
+    const chain = [root?.id, mid.id, tip.id]
+      .filter((id): id is string => id !== undefined)
+      .join(" → ");
+    if (!root) {
+      // A branch that stops at the skeleton root cannot name three joints.
+      reject(chain, "incomplete-limb");
+      continue;
+    }
+    const limb = IK_LIMBS[jointAlias(root).role];
+    if (!limb) {
+      // Torso and pelvis roots would rotate the whole body with the limb.
+      reject(chain, "root-not-limb");
+      continue;
+    }
+    if (
+      jointAlias(mid).role !== limb.mid ||
+      jointAlias(tip).role !== limb.effector
+    ) {
+      reject(chain, "incomplete-limb");
+      continue;
+    }
+    if (tip.length === null || !(tip.length > 0)) {
+      reject(chain, "zero-length");
+      continue;
+    }
+    if ([root, mid, tip].some((node) => node.action === "preserve")) {
+      reject(chain, "locked");
+      continue;
+    }
+    if (![root, mid, tip].every((node) => node.selected)) {
+      reject(chain, "unselected");
+      continue;
+    }
+    if (target === root.id || target === mid.id || target === tip.id) {
+      reject(chain, "target-in-chain");
+      continue;
+    }
+    constraints.push({
       id: `ik_${tip.id}`,
       name: `IK ${tip.id}`,
       kind: {
@@ -755,5 +878,5 @@ function ikConstraints(
       },
     });
   }
-  return result;
+  return { constraints, omitted };
 }

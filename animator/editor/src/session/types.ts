@@ -1159,8 +1159,10 @@ export type LandmarkProposalsRequest = {
  * One confirmed landmark anchor in document space.
  *
  * `id` is the stable joint id the plan creates or updates, and `x`/`y` are the
- * joint origin in document space. `rotation_rad` and `scale` default to zero
- * rotation and unit scale, so a caller may confirm only the position.
+ * joint origin in document space. An omitted `rotation_rad`/`scale` keeps the
+ * authored rest orientation of the node an apply updates, so a rerun over a
+ * rigged skeleton never re-aims a bone; a node the plan creates falls back to
+ * zero rotation and unit scale. An explicit orientation always wins.
  */
 export type RigLandmarkAnchor = {
   id: NodeId;
