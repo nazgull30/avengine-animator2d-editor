@@ -1,0 +1,1111 @@
+{
+  "schema_version": 2,
+  "name": "Humanoid Reference Rig",
+  "units": {
+    "pixels_per_unit": 1.0
+  },
+  "skeleton": {
+    "nodes": [
+      {
+        "id": "root",
+        "name": "root",
+        "parent": null,
+        "rest": {
+          "translation": {
+            "x": 0.0,
+            "y": 0.0
+          },
+          "rotation_rad": 0.0,
+          "scale": {
+            "x": 1.0,
+            "y": 1.0
+          }
+        },
+        "local": {
+          "translation": {
+            "x": 0.0,
+            "y": 0.0
+          },
+          "rotation_rad": 0.0,
+          "scale": {
+            "x": 1.0,
+            "y": 1.0
+          }
+        },
+        "length": null
+      },
+      {
+        "id": "pelvis",
+        "name": "pelvis",
+        "parent": "root",
+        "rest": {
+          "translation": {
+            "x": 0.0,
+            "y": 52.0
+          },
+          "rotation_rad": 1.5707963267948966,
+          "scale": {
+            "x": 1.0,
+            "y": 1.0
+          }
+        },
+        "local": {
+          "translation": {
+            "x": 0.0,
+            "y": 52.0
+          },
+          "rotation_rad": 1.5707963267948966,
+          "scale": {
+            "x": 1.0,
+            "y": 1.0
+          }
+        },
+        "length": 10.0
+      },
+      {
+        "id": "chest",
+        "name": "chest",
+        "parent": "pelvis",
+        "rest": {
+          "translation": {
+            "x": 10.0,
+            "y": 0.0
+          },
+          "rotation_rad": 0.0,
+          "scale": {
+            "x": 1.0,
+            "y": 1.0
+          }
+        },
+        "local": {
+          "translation": {
+            "x": 10.0,
+            "y": 0.0
+          },
+          "rotation_rad": 0.0,
+          "scale": {
+            "x": 1.0,
+            "y": 1.0
+          }
+        },
+        "length": 26.0
+      },
+      {
+        "id": "head",
+        "name": "head",
+        "parent": "chest",
+        "rest": {
+          "translation": {
+            "x": 26.0,
+            "y": 0.0
+          },
+          "rotation_rad": 0.0,
+          "scale": {
+            "x": 1.0,
+            "y": 1.0
+          }
+        },
+        "local": {
+          "translation": {
+            "x": 26.0,
+            "y": 0.0
+          },
+          "rotation_rad": 0.0,
+          "scale": {
+            "x": 1.0,
+            "y": 1.0
+          }
+        },
+        "length": 16.0
+      },
+      {
+        "id": "upper_arm_l",
+        "name": "upper_arm_l",
+        "parent": "chest",
+        "rest": {
+          "translation": {
+            "x": 22.0,
+            "y": 8.0
+          },
+          "rotation_rad": -3.141592653589793,
+          "scale": {
+            "x": 1.0,
+            "y": 1.0
+          }
+        },
+        "local": {
+          "translation": {
+            "x": 22.0,
+            "y": 8.0
+          },
+          "rotation_rad": -3.141592653589793,
+          "scale": {
+            "x": 1.0,
+            "y": 1.0
+          }
+        },
+        "length": 18.0
+      },
+      {
+        "id": "forearm_l",
+        "name": "forearm_l",
+        "parent": "upper_arm_l",
+        "rest": {
+          "translation": {
+            "x": 18.0,
+            "y": 0.0
+          },
+          "rotation_rad": 0.0,
+          "scale": {
+            "x": 1.0,
+            "y": 1.0
+          }
+        },
+        "local": {
+          "translation": {
+            "x": 18.0,
+            "y": 0.0
+          },
+          "rotation_rad": 0.0,
+          "scale": {
+            "x": 1.0,
+            "y": 1.0
+          }
+        },
+        "length": 16.0
+      },
+      {
+        "id": "hand_l",
+        "name": "hand_l",
+        "parent": "forearm_l",
+        "rest": {
+          "translation": {
+            "x": 16.0,
+            "y": 0.0
+          },
+          "rotation_rad": 0.0,
+          "scale": {
+            "x": 1.0,
+            "y": 1.0
+          }
+        },
+        "local": {
+          "translation": {
+            "x": 16.0,
+            "y": 0.0
+          },
+          "rotation_rad": 0.0,
+          "scale": {
+            "x": 1.0,
+            "y": 1.0
+          }
+        },
+        "length": 6.0
+      },
+      {
+        "id": "upper_arm_r",
+        "name": "upper_arm_r",
+        "parent": "chest",
+        "rest": {
+          "translation": {
+            "x": 22.0,
+            "y": -8.0
+          },
+          "rotation_rad": -3.141592653589793,
+          "scale": {
+            "x": 1.0,
+            "y": 1.0
+          }
+        },
+        "local": {
+          "translation": {
+            "x": 22.0,
+            "y": -8.0
+          },
+          "rotation_rad": -3.141592653589793,
+          "scale": {
+            "x": 1.0,
+            "y": 1.0
+          }
+        },
+        "length": 18.0
+      },
+      {
+        "id": "forearm_r",
+        "name": "forearm_r",
+        "parent": "upper_arm_r",
+        "rest": {
+          "translation": {
+            "x": 18.0,
+            "y": 0.0
+          },
+          "rotation_rad": 0.0,
+          "scale": {
+            "x": 1.0,
+            "y": 1.0
+          }
+        },
+        "local": {
+          "translation": {
+            "x": 18.0,
+            "y": 0.0
+          },
+          "rotation_rad": 0.0,
+          "scale": {
+            "x": 1.0,
+            "y": 1.0
+          }
+        },
+        "length": 16.0
+      },
+      {
+        "id": "hand_r",
+        "name": "hand_r",
+        "parent": "forearm_r",
+        "rest": {
+          "translation": {
+            "x": 16.0,
+            "y": 0.0
+          },
+          "rotation_rad": 0.0,
+          "scale": {
+            "x": 1.0,
+            "y": 1.0
+          }
+        },
+        "local": {
+          "translation": {
+            "x": 16.0,
+            "y": 0.0
+          },
+          "rotation_rad": 0.0,
+          "scale": {
+            "x": 1.0,
+            "y": 1.0
+          }
+        },
+        "length": 6.0
+      },
+      {
+        "id": "thigh_l",
+        "name": "thigh_l",
+        "parent": "pelvis",
+        "rest": {
+          "translation": {
+            "x": 0.0,
+            "y": 6.0
+          },
+          "rotation_rad": -3.141592653589793,
+          "scale": {
+            "x": 1.0,
+            "y": 1.0
+          }
+        },
+        "local": {
+          "translation": {
+            "x": 0.0,
+            "y": 6.0
+          },
+          "rotation_rad": -3.141592653589793,
+          "scale": {
+            "x": 1.0,
+            "y": 1.0
+          }
+        },
+        "length": 26.0
+      },
+      {
+        "id": "shin_l",
+        "name": "shin_l",
+        "parent": "thigh_l",
+        "rest": {
+          "translation": {
+            "x": 26.0,
+            "y": 0.0
+          },
+          "rotation_rad": 0.0,
+          "scale": {
+            "x": 1.0,
+            "y": 1.0
+          }
+        },
+        "local": {
+          "translation": {
+            "x": 26.0,
+            "y": 0.0
+          },
+          "rotation_rad": 0.0,
+          "scale": {
+            "x": 1.0,
+            "y": 1.0
+          }
+        },
+        "length": 24.0
+      },
+      {
+        "id": "foot_l",
+        "name": "foot_l",
+        "parent": "shin_l",
+        "rest": {
+          "translation": {
+            "x": 24.0,
+            "y": 0.0
+          },
+          "rotation_rad": 1.5707963267948966,
+          "scale": {
+            "x": 1.0,
+            "y": 1.0
+          }
+        },
+        "local": {
+          "translation": {
+            "x": 24.0,
+            "y": 0.0
+          },
+          "rotation_rad": 1.5707963267948966,
+          "scale": {
+            "x": 1.0,
+            "y": 1.0
+          }
+        },
+        "length": 10.0
+      },
+      {
+        "id": "thigh_r",
+        "name": "thigh_r",
+        "parent": "pelvis",
+        "rest": {
+          "translation": {
+            "x": 0.0,
+            "y": -6.0
+          },
+          "rotation_rad": -3.141592653589793,
+          "scale": {
+            "x": 1.0,
+            "y": 1.0
+          }
+        },
+        "local": {
+          "translation": {
+            "x": 0.0,
+            "y": -6.0
+          },
+          "rotation_rad": -3.141592653589793,
+          "scale": {
+            "x": 1.0,
+            "y": 1.0
+          }
+        },
+        "length": 26.0
+      },
+      {
+        "id": "shin_r",
+        "name": "shin_r",
+        "parent": "thigh_r",
+        "rest": {
+          "translation": {
+            "x": 26.0,
+            "y": 0.0
+          },
+          "rotation_rad": 0.0,
+          "scale": {
+            "x": 1.0,
+            "y": 1.0
+          }
+        },
+        "local": {
+          "translation": {
+            "x": 26.0,
+            "y": 0.0
+          },
+          "rotation_rad": 0.0,
+          "scale": {
+            "x": 1.0,
+            "y": 1.0
+          }
+        },
+        "length": 24.0
+      },
+      {
+        "id": "foot_r",
+        "name": "foot_r",
+        "parent": "shin_r",
+        "rest": {
+          "translation": {
+            "x": 24.0,
+            "y": 0.0
+          },
+          "rotation_rad": 1.5707963267948966,
+          "scale": {
+            "x": 1.0,
+            "y": 1.0
+          }
+        },
+        "local": {
+          "translation": {
+            "x": 24.0,
+            "y": 0.0
+          },
+          "rotation_rad": 1.5707963267948966,
+          "scale": {
+            "x": 1.0,
+            "y": 1.0
+          }
+        },
+        "length": 10.0
+      }
+    ]
+  },
+  "slots": [
+    {
+      "id": "pelvis_slot",
+      "name": "pelvis",
+      "bone": "pelvis",
+      "layer": "body",
+      "default_attachment": "pelvis_rect",
+      "draw_order": 0
+    },
+    {
+      "id": "chest_slot",
+      "name": "chest",
+      "bone": "chest",
+      "layer": "body",
+      "default_attachment": "chest_rect",
+      "draw_order": 1
+    },
+    {
+      "id": "head_slot",
+      "name": "head",
+      "bone": "head",
+      "layer": "body",
+      "default_attachment": "head_disc",
+      "draw_order": 2
+    },
+    {
+      "id": "upper_arm_l_slot",
+      "name": "upper_arm_l",
+      "bone": "upper_arm_l",
+      "layer": "body",
+      "default_attachment": "upper_arm_l_bar",
+      "draw_order": 3
+    },
+    {
+      "id": "forearm_l_slot",
+      "name": "forearm_l",
+      "bone": "forearm_l",
+      "layer": "body",
+      "default_attachment": "forearm_l_bar",
+      "draw_order": 4
+    },
+    {
+      "id": "hand_l_slot",
+      "name": "hand_l",
+      "bone": "hand_l",
+      "layer": "body",
+      "default_attachment": "hand_l_disc",
+      "draw_order": 5
+    },
+    {
+      "id": "upper_arm_r_slot",
+      "name": "upper_arm_r",
+      "bone": "upper_arm_r",
+      "layer": "body",
+      "default_attachment": "upper_arm_r_bar",
+      "draw_order": 6
+    },
+    {
+      "id": "forearm_r_slot",
+      "name": "forearm_r",
+      "bone": "forearm_r",
+      "layer": "body",
+      "default_attachment": "forearm_r_bar",
+      "draw_order": 7
+    },
+    {
+      "id": "hand_r_slot",
+      "name": "hand_r",
+      "bone": "hand_r",
+      "layer": "body",
+      "default_attachment": "hand_r_disc",
+      "draw_order": 8
+    },
+    {
+      "id": "thigh_l_slot",
+      "name": "thigh_l",
+      "bone": "thigh_l",
+      "layer": "body",
+      "default_attachment": "thigh_l_bar",
+      "draw_order": 9
+    },
+    {
+      "id": "shin_l_slot",
+      "name": "shin_l",
+      "bone": "shin_l",
+      "layer": "body",
+      "default_attachment": "shin_l_bar",
+      "draw_order": 10
+    },
+    {
+      "id": "foot_l_slot",
+      "name": "foot_l",
+      "bone": "foot_l",
+      "layer": "body",
+      "default_attachment": "foot_l_box",
+      "draw_order": 11
+    },
+    {
+      "id": "thigh_r_slot",
+      "name": "thigh_r",
+      "bone": "thigh_r",
+      "layer": "body",
+      "default_attachment": "thigh_r_bar",
+      "draw_order": 12
+    },
+    {
+      "id": "shin_r_slot",
+      "name": "shin_r",
+      "bone": "shin_r",
+      "layer": "body",
+      "default_attachment": "shin_r_bar",
+      "draw_order": 13
+    },
+    {
+      "id": "foot_r_slot",
+      "name": "foot_r",
+      "bone": "foot_r",
+      "layer": "body",
+      "default_attachment": "foot_r_box",
+      "draw_order": 14
+    }
+  ],
+  "skins": [
+    {
+      "id": "humanoid",
+      "name": "Humanoid",
+      "slots": [
+        {
+          "slot": "pelvis_slot",
+          "attachments": [
+            {
+              "id": "pelvis_rect",
+              "name": "Pelvis",
+              "pivot": {
+                "offset": {
+                  "x": 5.0,
+                  "y": 0.0
+                },
+                "rotation_rad": 0.0
+              },
+              "kind": {
+                "kind": "rect",
+                "size": {
+                  "x": 16.0,
+                  "y": 20.0
+                }
+              }
+            }
+          ]
+        },
+        {
+          "slot": "chest_slot",
+          "attachments": [
+            {
+              "id": "chest_rect",
+              "name": "Chest",
+              "pivot": {
+                "offset": {
+                  "x": 13.0,
+                  "y": 0.0
+                },
+                "rotation_rad": 0.0
+              },
+              "kind": {
+                "kind": "rect",
+                "size": {
+                  "x": 26.0,
+                  "y": 22.0
+                }
+              }
+            }
+          ]
+        },
+        {
+          "slot": "head_slot",
+          "attachments": [
+            {
+              "id": "head_disc",
+              "name": "Head",
+              "pivot": {
+                "offset": {
+                  "x": 8.0,
+                  "y": 0.0
+                },
+                "rotation_rad": 0.0
+              },
+              "kind": {
+                "kind": "circle",
+                "radius": 11.0
+              }
+            }
+          ]
+        },
+        {
+          "slot": "upper_arm_l_slot",
+          "attachments": [
+            {
+              "id": "upper_arm_l_bar",
+              "name": "Upper Arm L",
+              "pivot": {
+                "offset": {
+                  "x": 9.0,
+                  "y": 0.0
+                },
+                "rotation_rad": 0.0
+              },
+              "kind": {
+                "kind": "rect",
+                "size": {
+                  "x": 18.0,
+                  "y": 7.0
+                }
+              }
+            }
+          ]
+        },
+        {
+          "slot": "forearm_l_slot",
+          "attachments": [
+            {
+              "id": "forearm_l_bar",
+              "name": "Forearm L",
+              "pivot": {
+                "offset": {
+                  "x": 8.0,
+                  "y": 0.0
+                },
+                "rotation_rad": 0.0
+              },
+              "kind": {
+                "kind": "rect",
+                "size": {
+                  "x": 16.0,
+                  "y": 6.0
+                }
+              }
+            }
+          ]
+        },
+        {
+          "slot": "hand_l_slot",
+          "attachments": [
+            {
+              "id": "hand_l_disc",
+              "name": "Hand L",
+              "pivot": {
+                "offset": {
+                  "x": 3.0,
+                  "y": 0.0
+                },
+                "rotation_rad": 0.0
+              },
+              "kind": {
+                "kind": "circle",
+                "radius": 4.0
+              }
+            }
+          ]
+        },
+        {
+          "slot": "upper_arm_r_slot",
+          "attachments": [
+            {
+              "id": "upper_arm_r_bar",
+              "name": "Upper Arm R",
+              "pivot": {
+                "offset": {
+                  "x": 9.0,
+                  "y": 0.0
+                },
+                "rotation_rad": 0.0
+              },
+              "kind": {
+                "kind": "rect",
+                "size": {
+                  "x": 18.0,
+                  "y": 7.0
+                }
+              }
+            }
+          ]
+        },
+        {
+          "slot": "forearm_r_slot",
+          "attachments": [
+            {
+              "id": "forearm_r_bar",
+              "name": "Forearm R",
+              "pivot": {
+                "offset": {
+                  "x": 8.0,
+                  "y": 0.0
+                },
+                "rotation_rad": 0.0
+              },
+              "kind": {
+                "kind": "rect",
+                "size": {
+                  "x": 16.0,
+                  "y": 6.0
+                }
+              }
+            }
+          ]
+        },
+        {
+          "slot": "hand_r_slot",
+          "attachments": [
+            {
+              "id": "hand_r_disc",
+              "name": "Hand R",
+              "pivot": {
+                "offset": {
+                  "x": 3.0,
+                  "y": 0.0
+                },
+                "rotation_rad": 0.0
+              },
+              "kind": {
+                "kind": "circle",
+                "radius": 4.0
+              }
+            }
+          ]
+        },
+        {
+          "slot": "thigh_l_slot",
+          "attachments": [
+            {
+              "id": "thigh_l_bar",
+              "name": "Thigh L",
+              "pivot": {
+                "offset": {
+                  "x": 13.0,
+                  "y": 0.0
+                },
+                "rotation_rad": 0.0
+              },
+              "kind": {
+                "kind": "rect",
+                "size": {
+                  "x": 26.0,
+                  "y": 9.0
+                }
+              }
+            }
+          ]
+        },
+        {
+          "slot": "shin_l_slot",
+          "attachments": [
+            {
+              "id": "shin_l_bar",
+              "name": "Shin L",
+              "pivot": {
+                "offset": {
+                  "x": 12.0,
+                  "y": 0.0
+                },
+                "rotation_rad": 0.0
+              },
+              "kind": {
+                "kind": "rect",
+                "size": {
+                  "x": 24.0,
+                  "y": 8.0
+                }
+              }
+            }
+          ]
+        },
+        {
+          "slot": "foot_l_slot",
+          "attachments": [
+            {
+              "id": "foot_l_box",
+              "name": "Foot L",
+              "pivot": {
+                "offset": {
+                  "x": 5.0,
+                  "y": 0.0
+                },
+                "rotation_rad": 0.0
+              },
+              "kind": {
+                "kind": "rect",
+                "size": {
+                  "x": 12.0,
+                  "y": 5.0
+                }
+              }
+            }
+          ]
+        },
+        {
+          "slot": "thigh_r_slot",
+          "attachments": [
+            {
+              "id": "thigh_r_bar",
+              "name": "Thigh R",
+              "pivot": {
+                "offset": {
+                  "x": 13.0,
+                  "y": 0.0
+                },
+                "rotation_rad": 0.0
+              },
+              "kind": {
+                "kind": "rect",
+                "size": {
+                  "x": 26.0,
+                  "y": 9.0
+                }
+              }
+            }
+          ]
+        },
+        {
+          "slot": "shin_r_slot",
+          "attachments": [
+            {
+              "id": "shin_r_bar",
+              "name": "Shin R",
+              "pivot": {
+                "offset": {
+                  "x": 12.0,
+                  "y": 0.0
+                },
+                "rotation_rad": 0.0
+              },
+              "kind": {
+                "kind": "rect",
+                "size": {
+                  "x": 24.0,
+                  "y": 8.0
+                }
+              }
+            }
+          ]
+        },
+        {
+          "slot": "foot_r_slot",
+          "attachments": [
+            {
+              "id": "foot_r_box",
+              "name": "Foot R",
+              "pivot": {
+                "offset": {
+                  "x": 5.0,
+                  "y": 0.0
+                },
+                "rotation_rad": 0.0
+              },
+              "kind": {
+                "kind": "rect",
+                "size": {
+                  "x": 12.0,
+                  "y": 5.0
+                }
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "default_skin": "humanoid",
+  "constraints": [],
+  "layers": [
+    {
+      "id": "body",
+      "name": "Body",
+      "visible": true,
+      "locked": false,
+      "mask": null
+    }
+  ],
+  "masks": [],
+  "clips": [],
+  "poses": [],
+  "annotations": [
+    {
+      "target": {
+        "kind": "node",
+        "node": "chest"
+      },
+      "roles": [
+        "chest"
+      ],
+      "tags": [
+        "humanoid"
+      ]
+    },
+    {
+      "target": {
+        "kind": "node",
+        "node": "foot_l"
+      },
+      "roles": [
+        "support"
+      ],
+      "tags": [
+        "humanoid"
+      ]
+    },
+    {
+      "target": {
+        "kind": "node",
+        "node": "foot_r"
+      },
+      "roles": [
+        "support"
+      ],
+      "tags": [
+        "humanoid"
+      ]
+    },
+    {
+      "target": {
+        "kind": "node",
+        "node": "hand_l"
+      },
+      "roles": [
+        "hand_l"
+      ],
+      "tags": [
+        "humanoid"
+      ]
+    },
+    {
+      "target": {
+        "kind": "node",
+        "node": "hand_r"
+      },
+      "roles": [
+        "hand_r"
+      ],
+      "tags": [
+        "humanoid"
+      ]
+    },
+    {
+      "target": {
+        "kind": "node",
+        "node": "head"
+      },
+      "roles": [
+        "head"
+      ],
+      "tags": [
+        "humanoid"
+      ]
+    },
+    {
+      "target": {
+        "kind": "node",
+        "node": "pelvis"
+      },
+      "roles": [
+        "pelvis"
+      ],
+      "tags": [
+        "humanoid"
+      ]
+    },
+    {
+      "target": {
+        "kind": "node",
+        "node": "root"
+      },
+      "roles": [
+        "root"
+      ],
+      "tags": [
+        "humanoid"
+      ]
+    },
+    {
+      "target": {
+        "kind": "skin",
+        "skin": "humanoid"
+      },
+      "roles": [
+        "character"
+      ],
+      "tags": [
+        "rig"
+      ]
+    }
+  ],
+  "contact_points": [
+    {
+      "id": "heel_l",
+      "name": "Heel L",
+      "node": "foot_l",
+      "kind": "support",
+      "local": {
+        "x": 0.0,
+        "y": -2.0
+      }
+    },
+    {
+      "id": "heel_r",
+      "name": "Heel R",
+      "node": "foot_r",
+      "kind": "support",
+      "local": {
+        "x": 0.0,
+        "y": -2.0
+      }
+    },
+    {
+      "id": "palm_l",
+      "name": "Palm L",
+      "node": "hand_l",
+      "kind": "contact",
+      "local": {
+        "x": 3.0,
+        "y": 0.0
+      }
+    },
+    {
+      "id": "palm_r",
+      "name": "Palm R",
+      "node": "hand_r",
+      "kind": "contact",
+      "local": {
+        "x": 3.0,
+        "y": 0.0
+      }
+    },
+    {
+      "id": "toe_l",
+      "name": "Toe L",
+      "node": "foot_l",
+      "kind": "contact",
+      "local": {
+        "x": 10.0,
+        "y": -2.0
+      }
+    },
+    {
+      "id": "toe_r",
+      "name": "Toe R",
+      "node": "foot_r",
+      "kind": "contact",
+      "local": {
+        "x": 10.0,
+        "y": -2.0
+      }
+    }
+  ]
+}

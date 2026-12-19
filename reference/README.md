@@ -35,8 +35,9 @@ UPDATE_REFERENCE_METRICS=1 node --test reference/projects.test.mjs
 | Deforming mesh | [`reference/mesh`](mesh/animator.ron) | 3 nodes, 1 chain, 1 skin | Six-vertex, four-triangle mesh with three weight sets, linear clip and two named poses | The mesh has no texture bytes, so the stage draws the placeholder silhouette and the video exporter refuses it |
 | Sheared affine | [`reference/shear`](shear/animator.ron) | 3 nodes, 1 chain, 1 skin | Keyed X/Y shear on a torso, a child arm and a weighted mesh, with a skewed sprite rect | No texture bytes, so the parity frame compares placeholder geometry only |
 | Textured mesh (example) | [`examples/fabric`](../examples/fabric/animator.ron) | 5 nodes, 1 chain, 1 skin | Weighted cloth bound to its generated pattern PNG, two clips, exported as PNG and WebM | Original generated texture only; no masks, constraints or modifiers |
+| Humanoid | [`reference/humanoid`](humanoid/animator.ron) | 16 nodes, 1 skin, 15 slots | Annotated motion roles on pelvis, chest, head, arms and legs, six contact points, rect artwork and no clip | No clips, named poses or constraints: [`parametric-previews.mjs`](parametric-previews.mjs) supplies all motion |
 
-Together the six reference documents plus the `fabric` example cover a chain
+Together the seven reference documents plus the `fabric` example cover a chain
 without constraints, a rig where active constraints dominate the pose, a
 mechanical rig driven by an IK arm, shape-only artwork without images, skinned
 mesh deformation with and without texture bytes, and a keyed shear whose slanted

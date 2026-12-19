@@ -58,6 +58,7 @@ node --test animator/mcp/tests/protocol.test.mjs
 node --test animator/mcp/tests/standalone.mjs
 node --test animator/mcp/tests/standalone-checkpoint.mjs
 node --test animator/mcp/tests/standalone-motion-repair.mjs
+node --test animator/mcp/tests/parametric-motion.mjs
 node --test animator/mcp/tests/standalone-variants.mjs
 node --test animator/mcp/tests/bridge-simulated-peer.mjs
 node --test reference/projects.test.mjs

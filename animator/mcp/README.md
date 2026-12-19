@@ -2961,6 +2961,60 @@ samples, a locked key and a locked contact window refusal, the pin drift
 before and after, the mirrored pair swap, bad generator requests, and one
 undo per committed revision.
 
+### Parametric motion templates over the shipped tools
+
+[`parametric-motion.mjs`](parametric-motion.mjs) is a client-side layer for a
+rig that carries no clip catalogue. It adds no tool and no command: it resolves
+semantic roles, measures the target rig and returns the ordinary patch and
+apply payloads a caller already has.
+
+- `resolveRigRoles(document)` reads the node role annotations first and falls
+  back to a side-aware name grammar, then measures thigh, shin, leg and arm
+  lengths from the rest pose. It returns `roles`, `lengths`, `proportions`,
+  `capabilities` and the `missing` roles instead of guessing a substitute.
+- `buildMotion(document, { template, controls })` returns `patch.operations`
+  (one `create` clip plus its annotations) and `commands` (one `set_keyframe`
+  batch). The eight templates cover jumps, actions and gestures as phase
+  tables of the 26 pose presets, so a rig with other proportions, another
+  naming scheme or an extra spine joint still receives keys at the same
+  phrasing. `controls.timing` takes `tempo` and `offset_s`, `controls.amplitude`
+  scales angles and lift, `controls.style` is `soft`, `snappy` or `heavy` and
+  also changes the airborne lift, and `bend`, `travel`, `clip`, `name` and a
+  custom `phases` table remain editable. An unknown template, role, style or
+  control is refused before any write.
+- `buildPose(document, { preset, amplitude, bend })` returns complete `local`
+  node updates for one `animator_patch`, which is one revision and one undo
+  step; `delta: true` returns the deltas for composition instead.
+- `applyMotion(server, base_revision, request)` drives the two calls in order
+  and reports which stage failed, so a refused key batch is never mistaken for
+  an applied clip.
+
+A bone, track, key or time-range lock refuses the generated `set_keyframe`
+batch exactly like a hand-authored one, and the created clip stays empty when
+that happens. A rig without legs or arms reports the missing roles and refuses
+a grounded template (`missing_roles`) rather than inventing a chain. Applying a
+template then undoing twice restores the original document bytes.
+
+```js
+const rig = resolveRigRoles(document);
+const clip = buildMotion(document, {
+  template: "jump_forward",
+  controls: { timing: { tempo: 1.2 }, amplitude: 1.15, style: "snappy" },
+});
+await server.call("animator_patch", { base_revision, operations: clip.patch.operations });
+await server.call("animator_apply", { base_revision: next, commands: clip.commands });
+```
+
+`tests/parametric-motion.mjs` drives the real stdio server against the
+`reference/humanoid` rig plus the marionette and chain reference rigs and
+covers role resolution, every template and preset, the timing, amplitude,
+style, bend and travel controls, a blocked bone lock, two undos and an
+unsupported rig. `reference/parametric-previews.mjs` renders one sheet per
+template and per selected pose through `animator_native_preview` under
+`runs/parametric-motion/previews`, with byte counts and SHA-256 per capture.
+
+### Limitations
+
 ### Limitations
 
 - Mirroring is a pose swap, not a reflection across an axis or a rewrite of
