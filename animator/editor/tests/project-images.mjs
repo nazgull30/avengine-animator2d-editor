@@ -63,6 +63,7 @@ const { ImageAssets } = await import(
   pathToFileURL(join(outDir, "imageAssets.mjs")).href
 );
 const images = await import(pathToFileURL(join(outDir, "projectImages.mjs")).href);
+const headers = await import(pathToFileURL(join(outDir, "imageHeader.mjs")).href);
 
 // Synthetic decode: no pixels exist, the bitmap only records its source bytes.
 let decode = async (file) => ({
@@ -215,7 +216,7 @@ await test("one decode serves the GPU bytes and the neutral views", async () => 
   const decoded = registry.decoded("body");
   assert.equal(decoded.width, 8);
   assert.equal(decoded.height, 4);
-  assert.equal(decoded.alpha, "premultiplied");
+  assert.equal(decoded.alpha, "straight");
   assert.equal(decoded.bitmap, bitmaps.at(-1));
   const before = bitmaps.length;
   const first = await decoded.rgba8();
@@ -668,6 +669,29 @@ await test("an undeclared path in the map is rejected before any read", async ()
   );
   assert.deepEqual(result.loaded, []);
   assert.equal(result.issues[0].code, "path_invalid");
+});
+
+await test("WebP headers accept tiny lossless files and reject malformed variants", async () => {
+  const tiny = Buffer.from("UklGRhQAAABXRUJQVlA4TAgAAAAvAAAAEIiICA==", "base64");
+  assert.equal(tiny.length, 28);
+  assert.deepEqual(headers.imageHeaderDimensions(tiny), { width: 1, height: 1 });
+  const version = new Uint8Array(tiny);
+  version[24] |= 0x80;
+  assert.throws(() => headers.imageHeaderDimensions(version), /Invalid image format or dimensions/);
+  const badSync = new Uint8Array([
+    0x52, 0x49, 0x46, 0x46, 0x16, 0, 0, 0, 0x57, 0x45, 0x42, 0x50, 0x56, 0x50, 0x38, 0x20,
+    10, 0, 0, 0, 0, 0, 0, 0, 0x9d, 0x01, 0x2a, 8, 0, 6, 0,
+  ]);
+  assert.throws(() => headers.imageHeaderDimensions(badSync), /Invalid image format or dimensions/);
+  const badVp8x = new Uint8Array(30);
+  badVp8x.set([0x52, 0x49, 0x46, 0x46, 0x16, 0, 0, 0, 0x57, 0x45, 0x42, 0x50, 0x56, 0x50, 0x38, 0x58]);
+  new DataView(badVp8x.buffer).setUint32(16, 9, true);
+  assert.throws(() => headers.imageHeaderDimensions(badVp8x), /Invalid image format or dimensions/);
+  const oversized = new Uint8Array(25);
+  oversized.set([0x52, 0x49, 0x46, 0x46, 0x11, 0, 0, 0, 0x57, 0x45, 0x42, 0x50, 0x56, 0x50, 0x38, 0x4c, 5, 0, 0, 0, 0x2f]);
+  new DataView(oversized.buffer).setUint32(21, 8192, true);
+  assert.throws(() => headers.imageHeaderDimensions(oversized), /Invalid image format or dimensions/);
+  assert.throws(() => headers.imageHeaderDimensions(tiny, "image/png"), /Invalid image format or dimensions/);
 });
 
 if (failures.length) {
