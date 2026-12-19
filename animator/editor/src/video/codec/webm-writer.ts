@@ -58,15 +58,17 @@ const ALPHA_ADD_ID = 1;
 /**
  * Colour signalling for the encoded video.
  *
- * The browser encoders convert the canvas with BT.601 coefficients into
- * limited-range YUV (measured at 64 to 720 px for VP8 and VP9: white lands on
- * luma 235, black on 16, and the chroma planes fit BT.601 with sub-unit error
- * while BT.709 misses by more than 8). They also report that colour space on
- * every encoded chunk metadata, so the writer prefers the reported matrix and
- * range and only falls back to the measured BT.601 limited pair. Without a
- * `Colour` element the range and matrix are undefined, so a player or a bare
- * `VideoDecoder` may assume BT.709 and shift the colours. Primaries and transfer
- * stay unspecified because they were not verified.
+ * The browser encoders convert the canvas to YUV and report the model they used
+ * on every encoded chunk metadata, so the writer follows the reported matrix and
+ * range instead of assuming one. The reported model is a browser property, not a
+ * constant of this codec: Chromium 131 converted with BT.601 into limited-range
+ * YUV (white on luma 235, black on 16), while Chromium 160 converts with BT.709
+ * into full-range YUV (residual 0.61 against BT.709 full range and above 15 for
+ * every other model, measured by `tests/video-alpha.mjs`). A build that reports
+ * no colour space at all still falls back to the older BT.601 limited pair, and
+ * without a `Colour` element the range and matrix are undefined, so a player or a
+ * bare `VideoDecoder` may assume BT.709 and shift the colours. Primaries and
+ * transfer stay unspecified because they were not verified.
  */
 export interface WebmColour {
   /** Matroska `MatrixCoefficients`, e.g. 5 for BT.470BG and 6 for SMPTE 170M. */

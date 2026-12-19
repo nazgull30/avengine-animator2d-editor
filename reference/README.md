@@ -163,15 +163,16 @@ outside the same bounds. A loose cross-product link additionally requires the
 PNG and WebM of one reel frame to show the same artwork within 18% of coverage
 and 40 colour levels; those bounds are looser than any per-product tolerance
 because a decoded WebM probe may present a neighbouring reel frame, the video
-path fits its own camera and passes through limited-range YUV. The stage
-capture is repeated after seeking away and back and must reproduce identically.
+path fits its own camera and passes through the browser's YUV conversion. The
+stage capture is repeated after seeking away and back and must reproduce
+identically.
 
-Measured on the committed snapshot: a full run reproduces all 42 frames with
-zero drift on every metric, its widest cross-product coverage pair is
-`fabric#25` at 3.5%, and its widest mean-colour pair is `gate#1` at 29 levels,
-both inside the documented bounds. A filtered run of `shear` reproduces its nine
-frames with zero drift on every metric and its WebM probe 13 presents the media
-time `0.500 s` the parity capture uses.
+Measured on the committed snapshot: a full run brings every frame inside the
+documented tolerances, its widest cross-product coverage pair is `fabric#25` at
+8.5%, and its widest mean-colour pair is `fabric#25` at 17 levels, both inside
+the documented bounds. A filtered run of `shear` reproduces its WebM probes 13
+and 23 with zero mean drift and probe 13 presents the media time `0.500 s` the
+parity capture uses.
 
 Regenerate the snapshot after an intended pose or renderer change:
 
@@ -187,6 +188,14 @@ Limitations of this pass:
 - `mesh` still has no texture bytes, so the video exporter refuses it and its
   mesh pixels are covered on the stage only. Textured mesh export is covered by
   `fabric` instead.
+- The WebM snapshot is tied to the browser encoder's colour model, which is a
+  browser property rather than a constant of this editor. Chromium 131 encoded
+  BT.601 limited-range YUV; Chromium 160 encodes BT.709 full-range YUV and
+  reports it, the writer declares that reported model, and `<video>` playback
+  reproduces the drawn colours within two levels (`tests/video-alpha.mjs`). A
+  refreshed `video:*` snapshot therefore follows an encoder change, not a pose
+  or renderer change: confirm the declared model with `video-alpha.mjs` and
+  refresh only the `REFERENCE_PIXELS_SAMPLES` that export WebM.
 - A transparent WebM used to seek badly: its alpha frames were `BlockGroup`
   elements without `ReferenceBlock`, so Chromium read every frame as a random
   access point and a seek presented one frozen picture. The writer now marks
