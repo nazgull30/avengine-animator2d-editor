@@ -56,11 +56,12 @@ host sets these; no tool argument chooses the executable or the root.
 | `preview.mjs` | Bounded document diff for `animator_apply { preview: true }` and the two-proposal sample comparison |
 | `native-preview.mjs` | Standalone-only `animator_native_preview`: strict arguments, allowed-root containment and the prebuilt Rust sidecar |
 | `storyboard.mjs` | `animator_storyboard`: pure frame-map planning, image budget and the revision-bound handle over either preview owner |
+| `comparison.mjs` | `animator_compare`: synchronized two-row planning, header/footer labelling and the bounded sheet over either preview owner |
 | `storyboard-detail.mjs` | `animator_storyboard` details: a crop, neighbouring poses or an onion skin copied out of one stored sheet capture without rendering again |
-| `image-labels.mjs` | PNG reader/writer, 5x7 label font and the caption band a storyboard composes below each artwork cell |
+| `image-labels.mjs` | PNG reader/writer, 5x7 label font and the caption bands a storyboard cell or a comparison sheet composes around artwork, plus the crop and onion detail renderers |
 | `bridge.mjs` | Loopback WebSocket client transport; `createBridge()` |
 | `bridge-protocol.mjs`, `bridge-validators.mjs` | Bridge wire types, framing, auth and argument/result validation |
-| `tools.json` | The single copy of the twenty-two `tools/list` definitions, mode-only tools last |
+| `tools.json` | The single copy of the twenty-three `tools/list` definitions, mode-only tools last |
 | `tests/` | Node test suites, including the optional external-oracle parity check |
 
 Both owner factories resolve to `{ call(name, args), close() }`, where
@@ -77,15 +78,18 @@ must be pure JavaScript with no native addon, and is shipped from
 
 ## Tools
 
-`tools/list` advertises all twenty-two definitions. Standalone mode filters the
-six bridge-only names and advertises the sixteen tools it can actually serve,
-including `animator_native_preview`; bridge mode filters that native name and
-advertises the other twenty-one, including `animator_preview`,
+`tools/list` advertises all twenty-three definitions. Standalone mode filters
+the six bridge-only names and advertises the seventeen tools it can actually
+serve, including `animator_native_preview`; bridge mode filters that native
+name and advertises the other twenty-two, including `animator_preview`,
 `animator_export_video`, `animator_view`, `animator_assets`, `animator_library`
 and `animator_screenshot`. The nine standalone tools keep their names, arguments,
 results and error codes; the additive names, `animator_checkpoint`,
-`animator_variants`, `animator_native_preview` and `animator_storyboard` are the
-only additions — no protocol revision changes. `animator_native_preview` is a standalone-only name
+`animator_reach`, `animator_variants`, `animator_native_preview`,
+`animator_storyboard` and `animator_compare` are the only additions, with no
+protocol revision change. `animator_native_preview` is a standalone-only name
+because a connected editor already serves `animator_preview` from its live
+stage. The one additive argument is
 because a connected editor already serves `animator_preview` from its live
 stage. The one additive argument is
 `animator_apply`'s optional `preview` switch, together with the `variants` and
@@ -651,6 +655,90 @@ sheet's own cells and checks that an edited document and an unknown handle are
 refused; it measured a one-cell render at 14,538 B and 350.6 ms against the
 17.7 ms crop. Wall clock varies, and the native lines above replay the same
 detail from one sidecar sheet without spawning it again.
+
+## Comparing two sides of one document
+
+`animator_compare` renders two sides into one comparison sheet: the rows are
+the sides and the columns are synchronized sample positions. A side names a
+`clip` and an optional `skin`, so the pair is either two motion variants
+(different clips or skins) or a before/after pair of clips. Like the
+storyboard planner it adds no renderer: both rows go to the preview tool the
+live mode already owns, with the same cell size, column count and sample
+plan, so neither preview schema changes and the document is never written.
+
+```sh
+# Two clips of the same length compared at shared seconds.
+animator_compare { "project": "owl", "sides": [ { "label": "before", "clip": "walk" },
+                                            { "label": "after", "clip": "walk_fixed" } ] }
+# Clips of unequal length compared at normalized phase.
+animator_compare { "project": "owl", "sides": [ { "clip": "idle" }, { "clip": "jump" } ],
+                  "basis": "phase", "sample_count": 5 }
+```
+
+`basis: "auto"` (the default) keeps shared seconds when both clip durations
+match and switches to normalized phase when they differ by more than one
+percent, which is what keeps unequal clips interpretable. In `phase` mode each
+column is a fraction of each side's own duration (0%, 50%, 100% for three
+columns of a one-shot pair, or 0%, 33%, 67% when both sides loop, which
+drops the duplicate first frame the storyboard planner also drops), and every
+column reports both sides' resolved `times_s`, so a viewer
+can map the percentage back to either clip. `times_s` supplies explicit shared
+seconds, `phase` supplies explicit fractions, and either replaces
+`sample_count` (1..6, default four). In `seconds` mode `end_s` is clamped to
+the shorter clip and reported as `truncated_to_s`; an explicit time past that
+clip is refused with `invalid_argument` and points at `basis: "phase"`. A
+`phase` plan samples each clip's full duration and ignores `start_s`/`end_s`.
+The scalar `project` argument is standalone-only, matching the native preview.
+
+The returned image has one header chip per column and one label chip below
+each side. Column headers carry the frame number and explicit seconds in
+`seconds` mode, or the percentage and `phase` in `phase` mode; row chips carry
+the side label and its clip duration. Artwork pixels are copied row for row,
+so neither side is rescaled or cropped. The bundled 5x7 font paints digits,
+uppercase and lowercase names and the punctuation a project name uses; a label
+carrying a character it cannot paint is refused with `invalid_argument`
+instead of leaving a blank chip. The compact text envelope adds
+`basis`, `framing`, `range`, `sample_count`, `columns` (`phase` or `frame`,
+`label`, `times_s` for both sides, painted `header`), `sides` (`label`,
+`clip`, `duration_s`, `looping`, `row`), `layout` with the measured header and
+footer bands, `labels` with the painted `header_texts`/`rows_text` and the
+geometry a receipt needs to read them back, `image` bytes and `discovery`.
+`image_budget { max_pixels, max_bytes }` shrinks the cells until the stacked
+sheet fits, and refuses a byte overrun with `image_budget_exceeded`, so one
+request returns one bounded image and no second render.
+
+Discovery is bounded and reported exactly: one `animator_analyze` summary per
+side for `duration_s`, `looping` and the revision, then one preview call per
+row. Both analyze reads must report the same revision as the renders, or the
+call answers `revision_changed` instead of mixing two document states. A
+preview that reports other times, another image size or different artwork rows
+is refused with `preview_mismatch`.
+
+In standalone mode the comparison forwards `framing: "document"` to both native
+preview rows, so one camera is fitted over the phase grid of every clip of the
+document and the two rows cannot drift apart in camera or scale: the same world
+landmark lands on the same pixel in either row. The receipt records
+`framing: "document"`, and each row is pixel-identical to a direct
+document-framed render at the same times. A connected-editor comparison keeps
+the bridge preview's own per-row fit, because `animator_preview` does not
+advertise framing, so the receipts record `framing: "clip"` there.
+
+### Measured overhead
+
+Apple Silicon macOS, Node 24, real renders through the native preview sidecar
+over wgpu/Metal, three columns of 256 px cells. Both receipts live under
+`runs/compare-native` and each names its own PNG:
+
+```text
+orbit Wave vs Reach, shared seconds:
+  768x632 (3 columns, 2 rows, 40 px header, 40 px row footer), framing
+  document, both clips 2.000 s, PNG 68,873 B, budget 2,000,000 px / 1,500,000 B
+fabric Breeze vs Gust, normalized phase:
+  768x632, framing document, 2.000 s vs 1.000 s, columns 0% / 33% / 67%
+  resolving to 0 / 0.667 / 1.333 s on Breeze and 0 / 0.333 / 0.667 s on Gust,
+  PNG 155,688 B
+discovery:    inspect 1 (only when a skin is omitted) + analyze 2 + preview 2
+```
 
 ## Previewing and baking motion variants
 
@@ -2897,22 +2985,26 @@ target, pass, readback and PNG encoding.
 
 The closed schema takes `project` (required, relative to
 `AVENGINE_ANIMATOR_NATIVE_PREVIEW_ROOT`), optional `clip` and `skin`, exactly
-one of `times_s` or `frames`, and optional `cell_width`, `cell_height` and
-`columns`. `times_s` holds 1..12 finite nonnegative seconds; `frames` holds
-1..12 integers 0..1000000 at 24 fps and the success text echoes the resolved
-`times_s`. Cells are 64..512 pixels per side (default 256), columns are 1..6
-(default `min(4, sample count)`), and the sheet never exceeds 12 * 512 * 512
-pixels. `overlays`, `bones` and `node` are refused with an explicit
+one of `times_s` or `frames`, optional `cell_width`, `cell_height` and
+`columns`, and optional `framing`. `times_s` holds 1..12 finite nonnegative
+seconds; `frames` holds 1..12 integers 0..1000000 at 24 fps and the success
+text echoes the resolved `times_s`. Cells are 64..512 pixels per side (default
+256), columns are 1..6 (default `min(4, sample count)`), and the sheet never
+exceeds 12 * 512 * 512 pixels. `framing` `clip` (the default) fits the camera
+to the samples the request names; `document` fits one camera over the phase
+grid of every clip, so two preview calls on one document share a camera and a
+scale. `overlays`, `bones` and `node` are refused with an explicit
 `invalid_argument` because the native renderer has no editor overlay pass.
 
 Success returns the bridge preview's two-item shape: compact text
-`{ "ok": true, "revision": N, "times_s": [...] }` and one standard MCP PNG
-image. The tool never calls `animator_apply`, `animator_undo` or `animator_redo`,
-so the revision, document and history are unchanged. A missing sidecar, root or
-adapter, or a render failure, is one canonical failure envelope with
-`native_preview_unavailable` or `native_preview_failed`; an absolute project or
-a symlink that resolves outside the allowed root is `unsafe_asset` and the
-sidecar never starts. There is no Chromium fallback in a private session.
+`{ "ok": true, "revision": N, "times_s": [...], "framing": "clip" }` and one
+standard MCP PNG image. The tool never calls `animator_apply`, `animator_undo`
+or `animator_redo`, so the revision, document and history are unchanged. A
+missing sidecar, root or adapter, or a render failure, is one canonical
+failure envelope with `native_preview_unavailable` or `native_preview_failed`;
+an absolute project or a symlink that resolves outside the allowed root is
+`unsafe_asset` and the sidecar never starts. There is no Chromium fallback in
+a private session.
 
 Build the sidecar once from the repository root (it is not built implicitly by
 the Node server, which never runs Cargo):
@@ -3125,6 +3217,8 @@ node --test animator/mcp/tests/standalone-native-preview.mjs # native preview ar
 node --test animator/mcp/tests/standalone-storyboard.mjs # storyboard frames, budgets, event/issue sampling and handle expiry
 node --test animator/mcp/tests/standalone-storyboard-detail.mjs # detail crop, poses and onion from a stored sheet, staleness and bounds
 node --test animator/mcp/tests/storyboard-native-preview.mjs # real sidecar sheet: cells, camera, frame map, handles and budgets (needs the built sidecar, skips without it)
+node --test animator/mcp/tests/standalone-compare.mjs # comparison arguments, seconds/phase planning, budgets, composition and discovery
+node --test animator/mcp/tests/standalone-compare-native.mjs # real sidecar comparison: labelled rows/columns and samples under runs/compare-native (needs the built sidecar, skips without it)
 node --test animator/mcp/tests/standalone-export-json.mjs # JSON export reopens with the same sampled poses
 node --test animator/mcp/tests/targets-select-mesh.test.mjs # mesh weight pages through select
 node --test animator/mcp/tests/bridge-simulated-peer.mjs  # bridge wire and peer

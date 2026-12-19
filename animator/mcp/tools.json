@@ -5360,6 +5360,15 @@
           "minimum": 1,
           "maximum": 6,
           "description": "Grid columns; defaults to min(4, sample count)."
+        },
+        "framing": {
+          "type": "string",
+          "enum": [
+            "clip",
+            "document"
+          ],
+          "default": "clip",
+          "description": "clip fits the samples this request names; document fits one camera over every clip, so separate rows of one sheet share a camera and scale."
         }
       }
     }
@@ -5536,6 +5545,131 @@
               "maximum": 4718592
             }
           }
+        }
+      }
+    }
+  },
+  {
+    "name": "animator_compare",
+    "description": "Render two sides of one document into one comparison sheet: rows are variants (or a before/after pair) and columns are synchronized sample positions with shared cells and painted column headers and row labels. Basis seconds keeps explicit seconds on both rows; basis phase maps each column to its own side's duration so clips of unequal length stay comparable. Reuses the live preview renderer and never writes the document.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "sides"
+      ],
+      "properties": {
+        "sides": {
+          "description": "Exactly two rows, first A then B by default.",
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 2,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "clip"
+            ],
+            "properties": {
+              "label": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 24
+              },
+              "clip": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 256
+              },
+              "skin": {
+                "type": "string",
+                "maxLength": 256
+              }
+            }
+          }
+        },
+        "project": {
+          "description": "Standalone only: project folder under the configured asset root.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "start_s": {
+          "type": "number",
+          "minimum": 0
+        },
+        "end_s": {
+          "type": "number",
+          "minimum": 0
+        },
+        "sample_count": {
+          "default": 4,
+          "maximum": 6,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "times_s": {
+          "description": "Explicit shared sample times instead of an interval plan; implies basis seconds.",
+          "items": {
+            "minimum": 0,
+            "type": "number"
+          },
+          "maxItems": 6,
+          "minItems": 1,
+          "type": "array"
+        },
+        "phase": {
+          "description": "Explicit normalized phases 0..1 instead of even spacing; implies basis phase.",
+          "items": {
+            "maximum": 1,
+            "minimum": 0,
+            "type": "number"
+          },
+          "maxItems": 6,
+          "minItems": 1,
+          "type": "array"
+        },
+        "basis": {
+          "default": "auto",
+          "description": "auto uses seconds for equal durations and phase for unequal ones.",
+          "enum": [
+            "auto",
+            "seconds",
+            "phase"
+          ],
+          "type": "string"
+        },
+        "layout": {
+          "additionalProperties": false,
+          "properties": {
+            "cell_width": {
+              "maximum": 512,
+              "minimum": 64,
+              "type": "integer"
+            },
+            "cell_height": {
+              "maximum": 512,
+              "minimum": 64,
+              "type": "integer"
+            }
+          },
+          "type": "object"
+        },
+        "image_budget": {
+          "additionalProperties": false,
+          "properties": {
+            "max_pixels": {
+              "minimum": 1024,
+              "maximum": 3145728,
+              "type": "integer"
+            },
+            "max_bytes": {
+              "minimum": 1024,
+              "maximum": 4718592,
+              "type": "integer"
+            }
+          },
+          "type": "object"
         }
       }
     }
