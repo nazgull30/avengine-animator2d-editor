@@ -3386,6 +3386,20 @@
           ],
           "type": "object"
         },
+        "motion_repair": {
+          "description": "Try clip corrections one at a time; keep measured improvements and reject regressions. Members follow animator_analyze.",
+          "properties": {
+            "sample_count": {
+              "maximum": 4096,
+              "minimum": 3,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "sample_count"
+          ],
+          "type": "object"
+        },
         "preview": {
           "description": "Return a bounded diff and write nothing.",
           "type": "boolean"
