@@ -14,7 +14,10 @@
 // replacement is outside undo history, and that a package export reopens with
 // the same IDs and both files bound. A format change makes a loose save warn
 // before it would keep a stale declared path; a rasterized SVG replacement
-// keeps that `.png` path truthful and its package PNG bytes are exact.
+// keeps that `.png` path truthful and its package PNG bytes are exact. The
+// stage's rendered pixels are sampled too: binding the PNG visibly replaces the
+// body, a refused file leaves that frame untouched and binding the WebP adds
+// the second part, so the check never rests on the bindings rows alone.
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
@@ -82,6 +85,72 @@ try {
     await settle();
     return status;
   };
+  const stage = page.locator(".stage canvas");
+  /** Encoded stage frame, so a replacement is judged on rendered pixels. */
+  const stageShot = async () => (await stage.screenshot()).toString("base64");
+  /** Count pixels that differ between two stage frames. */
+  const stageChanged = (before, after) =>
+    page.evaluate(
+      async ([first, second]) => {
+        const load = (source) =>
+          new Promise((resolve, reject) => {
+            const image = new Image();
+            image.onload = () => resolve(image);
+            image.onerror = reject;
+            image.src = `data:image/png;base64,${source}`;
+          });
+        const [left, right] = await Promise.all([load(first), load(second)]);
+        if (left.width !== right.width || left.height !== right.height)
+          return -1;
+        const sheet = document.createElement("canvas");
+        sheet.width = left.width;
+        sheet.height = left.height;
+        const paint = sheet.getContext("2d", { willReadFrequently: true });
+        paint.drawImage(left, 0, 0);
+        const firstPixels = paint.getImageData(0, 0, left.width, left.height).data;
+        paint.clearRect(0, 0, left.width, left.height);
+        paint.drawImage(right, 0, 0);
+        const secondPixels = paint.getImageData(0, 0, right.width, right.height).data;
+        let count = 0;
+        for (let i = 0; i < firstPixels.length; i += 4) {
+          const delta =
+            Math.abs(firstPixels[i] - secondPixels[i]) +
+            Math.abs(firstPixels[i + 1] - secondPixels[i + 1]) +
+            Math.abs(firstPixels[i + 2] - secondPixels[i + 2]) +
+            Math.abs(firstPixels[i + 3] - secondPixels[i + 3]);
+          if (delta > 8) count += 1;
+        }
+        return count;
+      },
+      [before, after],
+    );
+  /** Pixels close to one colour, to prove the new artwork was drawn. */
+  const stageTint = (shot, [r, g, b], tolerance = 48) =>
+    page.evaluate(
+      async ([source, channels, limit]) => {
+        const image = new Image();
+        image.src = `data:image/png;base64,${source}`;
+        await image.decode();
+        const sheet = document.createElement("canvas");
+        sheet.width = image.width;
+        sheet.height = image.height;
+        const paint = sheet.getContext("2d", { willReadFrequently: true });
+        paint.drawImage(image, 0, 0);
+        const { data } = paint.getImageData(0, 0, image.width, image.height);
+        let count = 0;
+        for (let i = 0; i < data.length; i += 4) {
+          if (
+            Math.abs(data[i] - channels[0]) <= limit &&
+            Math.abs(data[i + 1] - channels[1]) <= limit &&
+            Math.abs(data[i + 2] - channels[2]) <= limit &&
+            data[i + 3] > 200
+          )
+            count += 1;
+        }
+        return count;
+      },
+      [shot, [r, g, b], tolerance],
+    );
 
   const wasm = page.waitForResponse((response) =>
     response.url().endsWith(".wasm"),
@@ -168,6 +237,7 @@ try {
   assert.deepEqual(attachmentRefs(base), refs);
   assert.deepEqual(base, fixture, "opening a loose rig leaves the document intact");
   await page.screenshot({ path: join(dir, "missing.png") });
+  const missingStage = await stageShot();
 
   // Replace `body`: the ID, the attachment and its asset reference stay put,
   // and only the binding status for the still-unbound `head` remains.
@@ -183,6 +253,13 @@ try {
   assert.deepEqual(replaced, base, "only the image file changed, not the document");
   report.replaced = await panelText();
   await page.screenshot({ path: join(dir, "replaced.png") });
+  // The stage itself must show the replacement, not only the bindings rows.
+  const bodyStage = await stageShot();
+  const bodyPixels = await stageChanged(missingStage, bodyStage);
+  assert.ok(bodyPixels > 0, "binding body redraws the stage");
+  const bodyTint = await stageTint(bodyStage, [0x33, 0xcc, 0x66]);
+  assert.ok(bodyTint > 0, "the replacement's green body is visible on the stage");
+  report.stage = { changed: bodyPixels, green: bodyTint };
 
   // A replacement is local state: undo at revision zero changes nothing and
   // leaves the new bytes bound.
@@ -204,6 +281,12 @@ try {
   assert.match(await footerText(), /1 missing image/);
   assert.deepEqual(await saveJson("after-invalid"), base);
   await page.screenshot({ path: join(dir, "invalid.png") });
+  const invalidStage = await stageShot();
+  assert.equal(
+    await stageChanged(bodyStage, invalidStage),
+    0,
+    "the refused file leaves the stage as it was",
+  );
 
   // Bind the remaining WebP: a format change keeps the declared ID in the
   // document while the saved package allocates a path for the new bytes.
@@ -213,6 +296,11 @@ try {
   assert.equal((await footerText()).includes("missing image"), false);
   assert.match(await bindingStatus("body"), /Bound/);
   assert.match(await bindingStatus("head"), /Bound/);
+  const headStage = await stageShot();
+  assert.ok(
+    (await stageChanged(bodyStage, headStage)) > 0,
+    "binding head draws the second part on the stage",
+  );
 
   // A loose save cannot rename the declared path, so it warns before a
   // format-changed replacement would leave that path stale. Dismissing the

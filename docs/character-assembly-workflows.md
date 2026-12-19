@@ -134,10 +134,14 @@ coordinates, so two attachments may share one rectangle and stay two records.
 Standalone equivalent: `animator_atlas` `pages`, `regions`, `links` and
 `preview` read a record without opening a document, `suggest` proposes and
 corrects regions from pixels, and `apply` writes one record plus, when
-`placements` name attachments, the document batch at `base_revision`. `changes`
-takes `create`, `crop`, `rename`, `adjust` and `import`; `lock` and `unlock`
-guard ids in the same batch, and `preview: true` proves the batch without writing
-either side.
+`placements` name attachments, the document batch at `base_revision`. A
+record-only `apply` writes no revision but still checks a supplied
+`base_revision` against the open document, refusing a stale value with
+`stale_revision` and one that cannot be checked with `document_unavailable`;
+an edit that omits the revision is a file-only write guarded by the record
+digest it read. `changes` takes `create`, `crop`, `rename`, `adjust` and
+`import`; `lock` and `unlock` guard ids in the same batch, and `preview: true`
+proves the batch without writing either side.
 
 ## Handing a project between the editor and an agent
 
@@ -180,6 +184,8 @@ pixels in every capture; `--write` copies verified captures over
 
 Related guides: [`animator/editor/src/help/README.md`](../animator/editor/src/help/README.md)
 for the Help data format, [`animator/mcp/README.md`](../animator/mcp/README.md)
-for the standalone tools, and
+for the standalone tools,
+[`.agents/skills/animator-mcp/rigging-workflow.md`](../.agents/skills/animator-mcp/rigging-workflow.md)
+for the long path from artwork to a weighted rig, and
 [`docs/character-assembly-atlas-audit.md`](character-assembly-atlas-audit.md) for
 the measured baseline that the bounded atlas pages grew out of.
