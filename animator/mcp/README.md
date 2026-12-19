@@ -3070,7 +3070,9 @@ poses. `tests/parametric-motion.mjs` additionally drives the
 `reference/parametric-previews.mjs` renders one sheet per template and per
 selected pose through `animator_native_preview` under
 `runs/parametric-motion/previews`, recording the key times, byte count and
-SHA-256 of every capture.
+SHA-256 of every capture. Template sheets sample every authored key in order,
+including chop impact and follow-through, push extension and hold, and both
+touchdown and absorption for each jump.
 
 ### Limitations
 

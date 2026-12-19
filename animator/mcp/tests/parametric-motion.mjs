@@ -192,6 +192,29 @@ describe("parametric motion templates", () => {
     }
   });
 
+  test("hands clear the torso at impact and bracket the body on landing", async () => {
+    for (const template of ["action_chop", "action_push", "jump_in_place", "jump_forward"]) {
+      const clip = `silhouette_${template}`;
+      const applied = await server.call("animator_motion", {
+        operation: "apply", base_revision: await revision(), template, controls: { clip },
+      });
+      assert.equal(applied.ok, true, JSON.stringify(applied.error));
+      for (const [index, { preset }] of MOTION_TEMPLATES[template].phases.entries()) {
+        if (!["strike", "strike_deep", "push_extend", "push_hold", "touchdown", "absorb"].includes(preset)) continue;
+        const time = applied.key_times[index];
+        const [left, right, pelvis] = await Promise.all(
+          ["hand_l", "hand_r", "pelvis"].map(async (node) => (await sampleWorld(clip, time, node)).tx),
+        );
+        const label = `${template}/${preset}`;
+        assert.ok(right - left > 12, `${label}: separate the hands`);
+        assert.ok(right > pelvis + 12, `${label}: show the leading hand`);
+        if (template.startsWith("jump_")) assert.ok(left < pelvis - 12, `${label}: open the trailing arm`);
+        else assert.ok(left > pelvis + 12, `${label}: clear the hips`);
+      }
+      assert.equal((await server.call("animator_undo", { base_revision: applied.revision })).ok, true);
+    }
+  });
+
   test("the timing control scales every authored key proportionally", async () => {
     const document = await documentOf();
     const base = buildMotion(document, { template: "jump_in_place", controls: { clip: "timing_base" } });

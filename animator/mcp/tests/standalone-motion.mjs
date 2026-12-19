@@ -471,7 +471,7 @@ describe("measured reference poses", () => {
     assert.ok(Math.abs(strike.head_deg - anticipation.head_deg) > 30);
     assert.ok(strike.pelvis_y > anticipation.pelvis_y, "the strike settles above the anticipation crouch");
     assert.ok(Math.abs(strike.pelvis_y - anticipation.pelvis_y) > 2, "the two vertical shapes differ");
-    assert.ok(Math.abs(strike.hand_x - anticipation.hand_x) > 5, "the hands end the strike elsewhere");
+    assert.deepEqual([strike.hand_x, strike.hand_y], [42.724, 54.732], "the hand finishes ahead of the hips");
     assert.equal(strike.foot_y, 2, "both poses keep the support foot on the floor");
   });
 });

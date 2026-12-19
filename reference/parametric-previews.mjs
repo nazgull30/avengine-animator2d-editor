@@ -38,9 +38,6 @@ const POSE_SHEETS = [
   "nod_down",
 ];
 
-/** Six evenly spaced cells inside the clip. */
-const CELL_TIMES = (duration) => [0, 0.2, 0.4, 0.6, 0.8, 1].map((fraction) => Number((duration * fraction).toFixed(3)));
-
 const outArg = process.argv.indexOf("--out");
 const OUT_DIR = resolve(process.env.PWD ?? process.cwd(), outArg > 0 ? process.argv[outArg + 1] : "runs/parametric-motion/previews");
 
@@ -95,7 +92,8 @@ try {
     });
     if (!preview.ok) throw new Error(`${template} preview: ${JSON.stringify(preview.error)}`);
 
-    const times = CELL_TIMES(applied.duration_s);
+    // Uniform intervals can miss the entire strike or the first ground contact.
+    const times = applied.key_times;
     const { body, png } = await capture("animator_native_preview", {
       project: "reference/humanoid",
       clip: applied.clip,
@@ -103,7 +101,7 @@ try {
       times_s: times,
       cell_width: 256,
       cell_height: 256,
-      columns: 3,
+      columns: times.length === 7 ? 4 : 3,
     });
     const path = join(OUT_DIR, `${template}.png`);
     await writeFile(path, png);

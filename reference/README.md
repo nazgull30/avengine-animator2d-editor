@@ -98,7 +98,7 @@ every pose keeps the support foot at `y = 2`.
 | `neutral` | `-90.000` | `-90.000` | `(0, 105)` | `52` | `(8, 50)` |
 | `anticipation` | `-85.416` | `-78.541` | `(6.524, 97.054)` | `44.626` | `(-10.606, 50.832)` |
 | `nod_down` | `-67.655` | `-87.135` | `(7.763, 103.691)` | `52` | `(7.390, 49.615)` |
-| `strike_deep` | `-53.331` | `-68.228` | `(19.796, 95.435)` | `47.654` | `(-3.783, 47.190)` |
+| `strike_deep` | `-53.331` | `-68.228` | `(19.796, 95.435)` | `47.654` | `(42.724, 54.732)` |
 
 The rig declares schema v7 only to carry per-slot `tint`, so neighbouring parts
 stay apart in a still sheet, and the `head_face` rect sits on the head's `+X`
