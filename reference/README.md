@@ -12,6 +12,7 @@ Run the checks from the repository root:
 ```sh
 node --test reference/projects.test.mjs
 node --test reference/motion-agent.test.mjs
+node --test reference/motion-quality.test.mjs
 ```
 
 The test needs no browser, Cargo build or network access. It loads each project
@@ -307,6 +308,32 @@ a rig whose active constraints own a chain it produces keys that the sampler
 overwrites. The generator reports the conflict in `feedback`, but automation
 should still measure the sampled world motion before trusting a generated
 clip, and author the constraint targets when the chain is IK driven.
+
+## Motion quality fixtures
+
+[`motion-quality/`](motion-quality/README.md) holds two further synthetic
+documents that make motion quality checkable instead of arguable. `stylized`
+carries reference clips with a pause, an overlapping secondary channel, an
+asymmetric loop and a deliberate pose pop; `flawed` carries one clip per broken
+rule: an open loop seam, a planted contact that slides, and a limb that detaches,
+overspeeds and crosses the floor. `reference/motion-quality.test.mjs` diagnoses
+each clip through the committed WASM package with `diagnose_motion_json` and
+compares the findings with [`motion-quality/expected.json`](motion-quality/expected.json).
+
+The fixture separates a measured defect from an artistic judgment. A defect
+audit states the thresholds that define a broken rule and records the problem
+interval each finding has to fall into; the flawed clips report 8 findings in
+total and the stylized clips none. `stylized_snap` additionally declares a
+stricter polish profile whose nine findings are recorded as intentional
+stylization with a rationale, so a strict threshold firing on a snap never
+becomes a defect. The same file pins the motion itself: a pause stays quiet
+inside its interval while the node still moves outside it, the trailing arm
+settles 0.231 s after the torso, the asymmetric loop peaks inside its 0.25 s
+rise and still closes the seam, and the snap's travel stays inside 0.08 s.
+
+Nothing here is an example and nothing is shared with the editor: the two rigs
+are four nodes with no artwork or textures, and the check needs no browser,
+Cargo build, network or running server.
 
 ## Limitations
 

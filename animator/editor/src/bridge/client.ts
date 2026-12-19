@@ -11,6 +11,7 @@ import {
   type AnimatorSession,
   type BreathingRequest,
   type Command,
+  type ContactWindowsRequest,
   type GeneratedClipResult,
   type MeshTriangleDiagnosticsReport,
   type MeshTriangleDiagnosticsRequest,
@@ -1036,6 +1037,8 @@ function toolInspect(
       key !== "clip" &&
       key !== "time_s" &&
       key !== "rotation_rad" &&
+      key !== "sample_count" &&
+      key !== "max_slide_units" &&
       key !== "limit"
     ) {
       return parseArgsFailure(revision, `unknown field ${key}`);
@@ -1048,14 +1051,19 @@ function toolInspect(
     mode !== "order" &&
     mode !== "limits" &&
     mode !== "contact_points" &&
-    mode !== "rig"
+    mode !== "rig" &&
+    mode !== "contact_windows"
   ) {
     return parseArgsFailure(
       revision,
-      "mode must be summary, snapshot, order, limits, contact_points or rig",
+      "mode must be summary, snapshot, order, limits, contact_points, rig or contact_windows",
     );
   }
-  if (mode !== "rig" && args.limit !== undefined) {
+  if (
+    mode !== "rig" &&
+    mode !== "contact_windows" &&
+    args.limit !== undefined
+  ) {
     return parseArgsFailure(revision, "unknown field limit");
   }
   if (mode === "rig") {
@@ -1082,10 +1090,72 @@ function toolInspect(
       total_symmetric_pairs: summary.total_symmetric_pairs,
       chains: summary.chains,
       total_chains: summary.total_chains,
+      secondary_chains: summary.secondary_chains,
+      total_secondary_chains: summary.total_secondary_chains,
+      contact_chains: summary.contact_chains,
+      total_contact_chains: summary.total_contact_chains,
+      role_hints: summary.role_hints,
+      total_role_hints: summary.total_role_hints,
+      ambiguous_role_hints: summary.ambiguous_role_hints,
+      total_ambiguous_role_hints: summary.total_ambiguous_role_hints,
       unknown: summary.unknown,
       total_unknown: summary.total_unknown,
       truncated: summary.truncated,
     };
+  }
+  if (mode === "contact_windows") {
+    for (const key of Object.keys(args)) {
+      if (
+        key !== "mode" &&
+        key !== "clip" &&
+        key !== "sample_count" &&
+        key !== "max_slide_units" &&
+        key !== "limit"
+      ) {
+        return parseArgsFailure(revision, `unknown field ${key}`);
+      }
+    }
+    if (typeof args.clip !== "string" || args.clip === "") {
+      return parseArgsFailure(revision, "clip must be a non-empty string");
+    }
+    if (
+      args.sample_count !== undefined &&
+      (typeof args.sample_count !== "number" ||
+        !Number.isInteger(args.sample_count) ||
+        args.sample_count < 0)
+    ) {
+      return parseArgsFailure(
+        revision,
+        "sample_count must be a non-negative integer",
+      );
+    }
+    if (
+      args.max_slide_units !== undefined &&
+      (typeof args.max_slide_units !== "number" ||
+        !Number.isFinite(args.max_slide_units) ||
+        args.max_slide_units < 0)
+    ) {
+      return parseArgsFailure(
+        revision,
+        "max_slide_units must be a finite non-negative number",
+      );
+    }
+    if (
+      args.limit !== undefined &&
+      (typeof args.limit !== "number" ||
+        !Number.isInteger(args.limit) ||
+        args.limit < 0)
+    ) {
+      return parseArgsFailure(revision, "limit must be a non-negative integer");
+    }
+    const request: ContactWindowsRequest = { clip: args.clip };
+    if (args.sample_count !== undefined) request.sample_count = args.sample_count;
+    if (args.max_slide_units !== undefined) {
+      request.max_slide_units = args.max_slide_units;
+    }
+    if (args.limit !== undefined) request.limit = args.limit;
+    const windows = session.contactWindows(request);
+    return { ok: true, revision, ...windows };
   }
   if (mode === "order") {
     return {

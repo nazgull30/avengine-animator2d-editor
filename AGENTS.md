@@ -18,21 +18,22 @@ This repository contains a local browser editor for skeletal animation, a Rust w
 
 ## Workflow
 
-Use Context Mode for verbose output. Run CodeGraph queries and test commands through `ctx_execute` or `ctx_batch`, summarize results in the sandbox and retrieve targeted excerpts with `ctx_search`. Use `ctx_stats` when assessing savings. If unavailable, report the gap and filter output locally. Keep Orca messages concise and include verification evidence.
+Use Context Mode for verbose output: run CodeGraph queries and test commands through `ctx_execute` or `ctx_batch`, summarize in the sandbox and retrieve targeted excerpts with `ctx_search`. Keep test receipts concise and avoid repeated dumps; use `ctx_stats` to assess savings. If unavailable, report the gap and filter output locally. Keep Orca messages concise and include verification evidence.
 
 The coordinator pushes main to origin immediately after each verified merge and confirms the remote branch contains the merge before removing the task worktree and branch. Use a normal push and reconcile any upstream changes without force-pushing.
 
 Write self-contained commit subjects and bodies in English, including merge messages. Describe the change without local Todo Kanso identifiers. Use descriptive branch names so generated merge subjects also make sense to readers without the local board.
 
 Use one dedicated Orca Git worktree per task. Multiple agents may work in parallel in the same task's worktree, including reviewers and testers. Assign disjoint write scopes and coordinate builds and index updates. Keep unrelated tasks in separate worktrees and the primary checkout on main for coordination and integration. Release each worker after its report. Once all workers on a task have finished and verification passes, merge into local main and remove the clean worktree and merged branch.
+Run at most six workers at once in total, including review, and prefer fewer during heavy builds.
 
-Check Asia/Krasnoyarsk time before each Pi coding or review dispatch. Use `opencode-go/deepseek-v4.1-flash` from 00:00 until 08:00 local time. At 08:00 switch new dispatches to `openrouter-sail/deepseek/deepseek-v4.1-flash-1017` for the rest of the day. Midnight is the provisional start of the overnight window. Keep sessions short and let active workers finish.
+Pick dispatch models from Asia/Krasnoyarsk time. Use `openrouter-sail/deepseek/deepseek-v4.1-flash-1017` at any hour; switch new dispatches to `opencode-go/deepseek-v4.1-flash` only while that provider's balance is exhausted and the local time is 11:00–13:00 or 17:00–08:00. Keep sessions short and let active workers finish.
 
 Write all project documentation and Todo Kanso card content in English, including titles, acceptance criteria, notes and verification reports.
 
 For Orca orchestration, the coordinator manages Todo Kanso cards in `.kanso/todos` in the primary worktree. Delegate all source inspection, implementation, review and testing to workers. The coordinator reads concise reports only. Split phases into short tasks with explicit file ownership and acceptance checks. Include the CodeGraph instructions below in every technical dispatch.
 
-Workers use CodeGraph first for source discovery. Avoid grep, rg, ls and broad file dumps for navigation. If indexing misses a symbol, inspect only the relevant range. Report the lookup used, checks, outcome and blockers briefly. Coordinate one index writer per worktree. Check freshness before a wave, initialize missing worktree indexes once, and run `CODEGRAPH_NO_DAEMON=1 codegraph sync` after source changes, before dependent work and after integration. Verify freshness with `CODEGRAPH_NO_DAEMON=1 codegraph status`.
+CodeGraph comes first for every source lookup. Run `CODEGRAPH_NO_DAEMON=1 codegraph status` first, then `node <symbol>` or the relevant graph tool (`search`, `explore`, `callers`, `callees`, `impact`). Never use grep, rg, sed, ls or script equivalents to explore source, even inside `ctx_execute` or a script. Initialize a missing index once per worktree. When the graph has a real gap, allow a bounded targeted Pi read with `offset`/`limit`, and report the specific CodeGraph blocker with the lookup used, checks, outcome and gaps. Coordinate one index writer per worktree, check freshness before a wave, and run `CODEGRAPH_NO_DAEMON=1 codegraph sync` after source changes, before dependent work and after integration.
 
 1. Check `git status` and read the module guide for the area you plan to change. Keep unrelated work intact.
 2. Install Git LFS and run `git lfs pull` before using the examples or checking images. Follow [.gitattributes](.gitattributes) for binary assets. Check `git lfs status` when changing them.
@@ -43,9 +44,9 @@ Workers use CodeGraph first for source discovery. Avoid grep, rg, ls and broad f
 
 CodeGraph is an optional, developer-only symbol index of tracked source. Nothing in the build, the launcher or a portable package needs it, and it is unrelated to the editor's own MCP tools. It reads source text, never a running session or a user project.
 
-- When the `codegraph` CLI is installed, answer architecture questions from it instead of recursive `grep`. `codegraph node <symbol>` first returns the path, body and both call trails, `callers`, `callees` and `implementations` cover what that trail left out, and `impact` shows what a change disturbs. Documentation, manifests, data files and logs are read directly.
+- When the `codegraph` CLI is installed, answer source questions from it instead of recursive `grep`: `codegraph status` then `node <symbol>`, and `search`, `explore`, `callers`, `callees` or `impact` for what the trail leaves out. `impact` shows what a change disturbs. Documentation, manifests, data files and logs are read directly.
 - Read [the skill](.agents/skills/codegraph/SKILL.md) for the lookup order, the real gaps (unindexed fields and non-source files, a stale index) and the bounded fallback when a symbol does not resolve.
-- `.codegraph/` is gitignored local state. Initialize it once at the repository root only when a task authorizes it, run `codegraph sync` after editing source, and prefer one-shot `CODEGRAPH_NO_DAEMON=1` commands over leaving a daemon or watcher running. Never point it at build output, generated bundles or user project data.
+- `.codegraph/` is gitignored local state. Initialize a missing index once per worktree, run `codegraph sync` after editing source, and prefer one-shot `CODEGRAPH_NO_DAEMON=1` commands over leaving a daemon or watcher running. Never point it at build output, generated bundles or user project data.
 
 ## Checks
 

@@ -125,6 +125,20 @@ export const REACH_TOOL_NAMES = Object.freeze(['animator_reach']);
  */
 export const VARIANT_TOOL_NAMES = Object.freeze(['animator_variants']);
 
+/**
+ * Additive storyboard planner present in both modes, advertised after the
+ * standalone-only native preview.
+ *
+ * The planner itself is one pure Node module: it reads only the clip timeline
+ * from tools that already exist (`animator_analyze` summary for duration,
+ * looping and motion peaks; `animator_select` for one clip's events), resolves
+ * the requested times and layout, and forwards them to whichever preview tool
+ * this mode already owns — `animator_preview` in the editor and
+ * `animator_native_preview` over the private store — so no preview schema and
+ * no document read grows for it.
+ */
+export const STORYBOARD_TOOL_NAMES = Object.freeze(['animator_storyboard']);
+
 /** The tool names inherited from the previous server, in advertised order. */
 export const LEGACY_TOOL_NAMES = Object.freeze([
   ...STANDALONE_TOOL_NAMES,
@@ -167,18 +181,19 @@ export function redactSecrets(text, secrets = []) {
 /**
  * Tool definitions advertised for one mode.
  *
- * `tools.json` lists all twenty-one tools in seven blocks: the nine legacy
+ * `tools.json` lists all twenty-two tools in eight blocks: the nine legacy
  * standalone names, the two additive target tools, the checkpoint tool, the
  * additive reach tool, the additive motion-variant preview tool, the
- * standalone-only native preview, then the bridge-only entries last.
- * Standalone mode filters the bridge-only names; bridge mode filters the
- * standalone-only name, so the two target tools, `animator_checkpoint`,
- * `animator_reach` and `animator_variants` are live in both modes,
- * `animator_native_preview` is live only in standalone and `animator_view`,
- * `animator_assets`, `animator_library` and `animator_screenshot` stay
- * bridge-only. The checkpoint, reach, variant and native preview schemas are
- * one definition per owner, so their costs are budgeted on their own rather
- * than folded into either mode's ceiling.
+ * standalone-only native preview, the storyboard planner, then the bridge-only
+ * entries last. Standalone mode filters the bridge-only names; bridge mode
+ * filters the standalone-only name, so the two target tools,
+ * `animator_checkpoint`, `animator_reach`, `animator_variants` and
+ * `animator_storyboard` are live in both modes, `animator_native_preview` is
+ * live only in standalone and `animator_view`, `animator_assets`,
+ * `animator_library` and `animator_screenshot` stay bridge-only. The
+ * checkpoint, reach, variant, native preview and storyboard schemas are one
+ * definition per owner, so their costs are budgeted on their own rather than
+ * folded into either mode's ceiling.
  *
  * @param {ReadonlyArray<{name: string}>} tools Complete advertised tool list.
  * @param {boolean} bridge Whether this process is backed by the browser bridge.

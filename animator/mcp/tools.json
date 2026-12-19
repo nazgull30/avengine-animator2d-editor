@@ -17,7 +17,7 @@
   },
   {
     "name": "animator_inspect",
-    "description": "Inspect: summary, snapshot, order, limits, symmetric pairs, contact points, a bounded clip-note page or bounded rig summary.",
+    "description": "Inspect: summary, snapshot, order, limits, symmetric pairs, contact points, bounded temporal contact windows, a bounded clip-note page or bounded rig summary.",
     "inputSchema": {
       "additionalProperties": false,
       "$defs": {
@@ -233,6 +233,7 @@
             "contact_points",
             "symmetry",
             "rig",
+            "contact_windows",
             "clip_notes"
           ],
           "type": "string"
@@ -251,6 +252,12 @@
           ]
         },
         "time_s": {
+          "type": "number"
+        },
+        "sample_count": {
+          "type": "integer"
+        },
+        "max_slide_units": {
           "type": "number"
         },
         "rotation_rad": {
@@ -5318,6 +5325,123 @@
           "minimum": 1,
           "maximum": 6,
           "description": "Grid columns; defaults to min(4, sample count)."
+        }
+      }
+    }
+  },
+  {
+    "name": "animator_storyboard",
+    "description": "Plan one clip's storyboard: a range sampled at equal intervals, explicit times, clip events or motion issue peaks, returned as one bounded contact sheet whose cells carry painted frame-number and timestamp labels, with a compact revision-bound frame map. Reuses the live preview renderer and never writes the document.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "anyOf": [
+        {
+          "required": [
+            "clip"
+          ]
+        },
+        {
+          "required": [
+            "handle"
+          ]
+        }
+      ],
+      "properties": {
+        "clip": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "skin": {
+          "type": "string",
+          "maxLength": 256
+        },
+        "project": {
+          "description": "Standalone only: project folder under the configured asset root.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "start_s": {
+          "type": "number",
+          "minimum": 0
+        },
+        "end_s": {
+          "type": "number",
+          "minimum": 0
+        },
+        "sample_count": {
+          "default": 4,
+          "maximum": 12,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "mode": {
+          "default": "times",
+          "enum": [
+            "times",
+            "events",
+            "issues"
+          ],
+          "type": "string"
+        },
+        "times_s": {
+          "description": "Explicit sample times instead of an interval plan.",
+          "items": {
+            "minimum": 0,
+            "type": "number"
+          },
+          "maxItems": 12,
+          "minItems": 1,
+          "type": "array"
+        },
+        "include_events": {
+          "description": "Merge the clip's event times into an interval plan.",
+          "type": "boolean"
+        },
+        "layout": {
+          "additionalProperties": false,
+          "properties": {
+            "columns": {
+              "maximum": 6,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "cell_width": {
+              "maximum": 512,
+              "minimum": 64,
+              "type": "integer"
+            },
+            "cell_height": {
+              "maximum": 512,
+              "minimum": 64,
+              "type": "integer"
+            }
+          },
+          "type": "object"
+        },
+        "image_budget": {
+          "additionalProperties": false,
+          "properties": {
+            "max_pixels": {
+              "minimum": 1024,
+              "maximum": 3145728,
+              "type": "integer"
+            },
+            "max_bytes": {
+              "minimum": 1024,
+              "maximum": 4718592,
+              "type": "integer"
+            }
+          },
+          "type": "object"
+        },
+        "handle": {
+          "description": "Revision-bound frame map handle to replay without rendering.",
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 128
         }
       }
     }

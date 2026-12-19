@@ -55,9 +55,11 @@ host sets these; no tool argument chooses the executable or the root.
 | `reach.mjs` | Closed argument, document and sample helpers for the additive `animator_reach` tool |
 | `preview.mjs` | Bounded document diff for `animator_apply { preview: true }` and the two-proposal sample comparison |
 | `native-preview.mjs` | Standalone-only `animator_native_preview`: strict arguments, allowed-root containment and the prebuilt Rust sidecar |
+| `storyboard.mjs` | `animator_storyboard`: pure frame-map planning, image budget and the revision-bound handle over either preview owner |
+| `image-labels.mjs` | PNG reader/writer, 5x7 label font and the caption band a storyboard composes below each artwork cell |
 | `bridge.mjs` | Loopback WebSocket client transport; `createBridge()` |
 | `bridge-protocol.mjs`, `bridge-validators.mjs` | Bridge wire types, framing, auth and argument/result validation |
-| `tools.json` | The single copy of the twenty-one `tools/list` definitions, mode-only tools last |
+| `tools.json` | The single copy of the twenty-two `tools/list` definitions, mode-only tools last |
 | `tests/` | Node test suites, including the optional external-oracle parity check |
 
 Both owner factories resolve to `{ call(name, args), close() }`, where
@@ -74,15 +76,15 @@ must be pure JavaScript with no native addon, and is shipped from
 
 ## Tools
 
-`tools/list` advertises all twenty-one definitions. Standalone mode filters the
-six bridge-only names and advertises the fifteen tools it can actually serve,
+`tools/list` advertises all twenty-two definitions. Standalone mode filters the
+six bridge-only names and advertises the sixteen tools it can actually serve,
 including `animator_native_preview`; bridge mode filters that native name and
-advertises the other twenty, including `animator_preview`,
+advertises the other twenty-one, including `animator_preview`,
 `animator_export_video`, `animator_view`, `animator_assets`, `animator_library`
 and `animator_screenshot`. The nine standalone tools keep their names, arguments,
 results and error codes; the additive names, `animator_checkpoint`,
-`animator_variants` and `animator_native_preview` are the only additions — no
-protocol revision changes. `animator_native_preview` is a standalone-only name
+`animator_variants`, `animator_native_preview` and `animator_storyboard` are the
+only additions — no protocol revision changes. `animator_native_preview` is a standalone-only name
 because a connected editor already serves `animator_preview` from its live
 stage. The one additive argument is
 `animator_apply`'s optional `preview` switch, together with the `variants` and
@@ -455,6 +457,109 @@ Stable error codes match the document store: `stale_revision`,
   Optional/defaulted fields match the runtime serde types: `name` is optional
   with default `""` in both requests, and `bindings.torso` is an optional
   nullable node id. Every other listed request field is required.
+
+## Storyboarding a clip
+
+`animator_storyboard` plans one clip's contact sheet and returns it with the
+frame map that names every cell. It adds no renderer: the resolved times and
+layout go to the preview tool the live mode already owns, `animator_preview` in
+a connected editor and `animator_native_preview` over the private store, so
+neither preview schema changes and both renders stay local.
+
+```sh
+# Four equal intervals over a 5.23 s looping clip.
+animator_storyboard { "project": "owl", "clip": "blink" }
+# One bounded window at two explicit times, 128 px cells in one column.
+animator_storyboard { "project": "owl", "clip": "blink", "start_s": 0.5, "end_s": 1.5,
+                      "times_s": [0.5, 1.5], "layout": { "columns": 1, "cell_width": 128 } }
+# Sample the clip's own events, or the peaks the motion analysis reports.
+animator_storyboard { "project": "owl", "clip": "blink", "mode": "events" }
+animator_storyboard { "project": "owl", "clip": "blink", "sample_count": 3, "mode": "issues" }
+```
+
+Sampling modes are `times` (the default equal-interval plan), `events` (the
+clip's authored event times, merged into an interval plan by `include_events`)
+and `issues` (the velocity, acceleration, jerk and path-turn peak times of the
+motion summary, with a documented interval fallback when the clip reports no
+peak). `times_s` replaces the plan with explicit times, wraps a time past a
+looping clip's duration and is refused past a one-shot duration. A looping clip
+sampled over its whole duration uses `duration / count`, because its last frame
+is its first, so no cell repeats the loop start; a non-looping range keeps its
+end frame and a one-sample request is one cell. Any interval that is not the
+plan's nominal step is marked `irregular` on the cell and listed with its gap,
+which is what makes event and issue sampling legible instead of looking like a
+uniform grid.
+
+The result is one bounded image plus a compact text envelope: `revision`,
+`duration_s`, `looping`, `range`, `sampling`, `nominal_s`, `regular`,
+`irregular`, `layout`, `labels`, `image` (`bytes`, `max_bytes`, `local_only`,
+`labels_painted`), the metadata tools it read in `discovery`, and one `frames`
+entry per cell with `index`, `cell`, `frame` at 24 fps, `time_s`, a readable
+`label` (`#18 0.750s`), the two `label_lines` painted into that cell and its
+`label_chip` rect, plus its `kind` or `wrapped`/`irregular` flags.
+
+The returned sheet is labelled in the pixels, not only in the frame map. After
+the preview owner renders the cell grid, the planner composes a taller sheet
+whose every cell reserves a caption band below the artwork, then paints the
+frame number and sampled timestamp from a 5x7 bitmap font into that band on an
+opaque near-black background. Artwork pixels are copied row for row into the
+top of each composed cell, so a pose that draws the feet on the last row stays
+visible and no label pixel can cover it. The re-encode is lossless and both
+render paths return the same kind of image. White ink on the dark band measures
+a 20:1 contrast ratio, the scale is one pixel per glyph pixel up to 128 px cells
+and two above, and the timestamp drops from three to two or one decimal only
+when a narrow cell cannot fit it. A cell whose interval differs from the nominal
+step carries an explicit `!` in the frame line, drawn in a warm amber ink, so
+irregular sampling is visible in the image rather than inferred from cell order;
+the frame map keeps the same `irregular` flags. `labels.geometry` reports the
+band and glyph metrics, `layout.caption_height` and `labels.placement` name the
+reserved band, and the planner refuses a preview PNG it cannot read
+(`preview_unsupported`) instead of returning an unlabelled sheet.
+The planner refuses a render that reports other times or another image size
+than the plan (`preview_mismatch`) instead of returning a frame map that does
+not describe the image. `image_budget { max_pixels, max_bytes }` shrinks the
+cells and then the columns until the sheet fits, refuses a budget that cannot
+hold the smallest accepted sheet (`image_budget_exceeded`), and refuses a
+render that encodes above `max_bytes` with the measured size. `max_pixels` is
+capped at the 12 x 512 x 512 sheet bound and `max_bytes` at the 4,718,592-byte
+base64 transport ceiling the bridge and the CLI both enforce, so a budget can
+never ask for a reply the transport would drop.
+
+The envelope also carries a `handle` of the form `sb-<revision>-<token>`.
+Passing `{ "handle": ... }` replays the stored frame map without a second render;
+the handle names the revision it was built from and expires after 120 s, so a
+replay against an edited document answers `handle_stale` and an expired or
+evicted one answers `handle_expired`. One process keeps at most sixteen maps.
+
+Discovery is bounded: the planner reads `animator_analyze` summary once for
+duration, looping and peaks, `animator_inspect` summary once when the caller
+omits `skin`, and `animator_select` once per event plan. No snapshot is read, no
+document is written and no history entry is created.
+
+### Measured overhead
+
+Apple Silicon macOS, Node 24, the committed Orbit project and `wave` (2 s,
+looping) rendered by both real owners: the editor's WebGPU clean capture over
+the bridge and the native preview sidecar over wgpu/Metal. Neither run uses a
+stub renderer. A four-cell 256 px sheet, so the image bytes are real artwork
+rather than a solid fill:
+
+```text
+bridge:  1024x296 4 cells, artwork 1024x256, 40 px captions, PNG 68,592 B, text 1,794 B, base64 91,456 B
+native:  1024x296 4 cells, artwork 1024x256, 40 px captions, PNG 74,074 B, text 1,794 B, base64 98,768 B
+bridge discovery:  inspect 396 B, analyze 973 B, 4-7 ms per warm read
+native discovery:  inspect 458 B, analyze 971 B, 1-32 ms per warm read
+snapshot:         13,695 B (bridge) / 21,893 B (native) for the same document
+handle replay:    one inspect summary read, no render, no analyze
+labels:           caption band 40 px below 256 px artwork, scale 2, 20:1 contrast, no extra image
+```
+
+So one sheet costs one to two bounded metadata reads between 0.8 KB and 1.4 KB
+and one render whose PNG is returned once as base64, against the 13.7 KB to
+21.9 KB snapshot the same clip metadata would otherwise cost. The text envelope
+stays under 1 KB on both owners. The byte counts are stable; the wall-clock
+figures vary with host load and a first analyze on a cold page also pays the
+WebAssembly start.
 
 ## Previewing and baking motion variants
 
@@ -1388,6 +1493,29 @@ scale, mirrored scale, inheritance flags and clip tracks all apply. `clip` and
 `time_s` must be supplied together; omitting both resolves the authored base
 pose, and the document, revision and history stay unchanged.
 
+`animator_inspect { mode: "contact_windows", clip, sample_count?,
+max_slide_units?, limit? }` reports bounded temporal contact windows in clip
+seconds for one requested clip. It reuses only existing metadata and analysis:
+an `explicit` window is one authored `foot_lock` interval that lies inside the
+clip and carries `constraint`, `node`, `enabled` and the authored `points` on
+that node; an `inferred` window is a maximal run of at least two uniform
+samples in which one authored contact or support point stays within
+`max_slide_units` (default `0.0`, exact stationarity) of its run anchor. Points
+are resolved through the same authored `sample_skeleton` and
+`contact_points_in` path as `contact_points`, so no hidden skin or constraint
+is applied. `sample_count` is `3..=4096` and defaults to `64`; `limit` bounds
+`windows` and `unsupported` separately to `1..=256` and defaults to `64`.
+
+A node carrying an authored `foot_lock` keeps only explicit windows, so its
+points never double-report; those point ids appear in the window's `points`.
+An entry that cannot produce a window is listed in `unsupported` as
+`{ constraint?, point?, node, reason }` with `reason` `out_of_clip_range` or
+`no_evidence`, never as a guessed interval. The reply is `{ ok, revision, clip,
+duration_s, sample_count, max_slide_units, windows, total_windows, unsupported,
+total_unsupported, truncated }`; totals stay complete when a list is cut. The
+read is deterministic, preserves every annotation and contact point, and leaves
+the document, revision and history unchanged.
+
 ## Slot blend modes
 
 A slot may combine its source pixels with the framebuffer using `normal`
@@ -1585,13 +1713,17 @@ ordinary `apply_command_json` path.
 `animator_inspect { mode: "rig" }` reads one unfamiliar rig without returning
 the document body. The adapter reuses the existing schema and document
 semantics: object annotation roles, explicit `symmetric_pairs`, maximal
-root-to-leaf kinematic chains from parent references, and the typed `ObjectRef`
-vocabulary for unknown nodes. No new tool, document field or role vocabulary is
-added, and the read never changes the document, revision or history.
+root-to-leaf kinematic chains from parent references, authored contact and
+support points, and the typed `ObjectRef` vocabulary for unknown nodes. Role
+hints reuse the editor's own joint vocabulary from
+`animator/editor/src/jointMap.ts` without writing it into the document, so no
+new tool or document field is added, and the read never changes the document,
+revision or history.
 
 The request is closed to `{ mode: "rig", limit? }`; `limit` bounds each returned
-list to `1..=256` entries and defaults to `64`. The reply carries four lists,
-each sorted deterministically and each accompanied by its complete total:
+list to `1..=256` entries and defaults to `64`. The reply carries every list
+below, each sorted deterministically and each accompanied by its complete
+total:
 
 - `roles` is every role assignment from `annotations`, sorted by role label then
   `ObjectRef`; a target carrying several roles appears once under each role, and
@@ -1601,11 +1733,35 @@ each sorted deterministically and each accompanied by its complete total:
 - `chains` is the maximal root-to-leaf node-id chains in depth-first sibling
   order from the skeleton's `nodes` array, independent of node names or ids.
   `total_chains` counts every chain.
+- `secondary_chains` is the subset of `chains` whose nodes carry no authored
+  contact or support point, so follow-through appendages separate from the
+  load-bearing limbs; a rig without contact points therefore reports every
+  chain as secondary. `total_secondary_chains` counts them all.
+- `contact_chains` has one entry per `contact_points` entry in document order:
+  `{ point, node, kind, chain, depth }`, where `chain` is the unique structural
+  root-to-node chain that carries the point and `depth` its length minus one.
+  `total_contact_chains` counts every point. These are rig-structure chains, not
+  clip time windows: the read never samples and never reads a clip. Temporal
+  windows for one clip are a separate read, described under
+  [Contact and support points over MCP](#contact-and-support-points-over-mcp).
+- `role_hints` suggests `{ node, role, side, rank, basis, confidence }` for
+  every skeleton node without an annotation role, in skeleton array order. The
+  id is tried before the name (`basis: "id"` or `"name"`), and adjacent tokens
+  before single tokens, matching the editor's joint mapping. `confidence` is
+  fixed by that basis and pass: `1.0` id two-token, `0.9` id single token,
+  `0.8` name two-token, `0.7` name single token. A hint never replaces an
+  authored annotation. `total_role_hints` counts every hint.
+- `ambiguous_role_hints` reports `{ node, candidates, basis }` for a node whose
+  id or name fits two different roles at the strongest pass. The node is *not*
+  also listed in `role_hints`, so no candidate is chosen silently.
+  `total_ambiguous_role_hints` counts them.
 - `unknown` is the `ObjectRef`s of skeleton nodes with no annotation role, in
-  skeleton array order; a tag-only annotation does not classify a node.
-  `total_unknown` counts every such node.
+  skeleton array order; a tag-only annotation does not classify a node. A node
+  listed here that appears in neither hint list is unsupported, meaning its id
+  and name say nothing the shared vocabulary knows. `total_unknown` counts
+  every such node.
 
-`truncated` is true when any of the four lists was cut by `limit`. For example,
+`truncated` is true when any of these lists was cut by `limit`. For example,
 a rig with a two-role chest, a socket on `upper_arm.L`, one clip role and two
 pairs returns:
 
@@ -1628,6 +1784,19 @@ pairs returns:
  "chains": [["root", "pelvis", "chest", "head"],
             ["root", "pelvis", "chest", "upper_arm.L", "forearm.L"]],
  "total_chains": 5,
+ "secondary_chains": [["root", "pelvis", "chest", "head"],
+                      ["root", "pelvis", "chest", "upper_arm.L", "forearm.L"]],
+ "total_secondary_chains": 5,
+ "contact_chains": [],
+ "total_contact_chains": 0,
+ "role_hints": [
+   {"node": {"kind": "node", "node": "root"}, "role": "root", "side": null,
+    "rank": 0, "basis": "id", "confidence": 0.9},
+   {"node": {"kind": "node", "node": "pelvis"}, "role": "torso", "side": null,
+    "rank": 0, "basis": "id", "confidence": 0.9}],
+ "total_role_hints": 10,
+ "ambiguous_role_hints": [],
+ "total_ambiguous_role_hints": 0,
  "unknown": [{"kind": "node", "node": "root"},
              {"kind": "node", "node": "pelvis"}],
  "total_unknown": 10,
@@ -1636,7 +1805,8 @@ pairs returns:
 
 An empty or partial rig simply returns empty `roles`, `symmetric_pairs` or
 `unknown` lists as applicable; an unnamed branching skeleton still enumerates
-chains from its parent links. Unknown request fields, cross-mode fields,
+chains from its parent links and its hints from the ids alone. Unknown request
+fields, cross-mode fields,
 non-integer or out-of-range `limit` values and extra members fail as
 `parse_error` or `invalid_argument` without writing. In WASM the same
 inspection is `rig_summary_json(request)` with the same closed request and
@@ -2856,9 +3026,12 @@ node --test animator/mcp/tests/standalone-rig-from-annotations.mjs # anchor/link
 node --test animator/mcp/tests/standalone-parameter-driver.mjs # parameter driver constraint over real WASM
 node --test animator/mcp/tests/standalone-constraint-order.mjs # constraint order, influence, drivers over real WASM
 node --test animator/mcp/tests/standalone-symmetry.mjs # pairing commands and bounded symmetry inspection over real WASM
-node --test animator/mcp/tests/standalone-rig-summary.mjs # bounded rig summary roles, pairs, chains and unknown nodes over real WASM
+node --test animator/mcp/tests/standalone-rig-summary.mjs # bounded rig summary roles, pairs, contact chains and unknown nodes over real WASM
+node --test animator/mcp/tests/standalone-contact-windows.mjs # explicit, inferred and unsupported contact windows over real WASM
 node --test animator/mcp/tests/standalone-preview-rollback.mjs # documented inspect, preview, commit and rollback round trip
 node --test animator/mcp/tests/standalone-native-preview.mjs # native preview arguments, containment, failures, immutable store and stdio dispatch
+node --test animator/mcp/tests/standalone-storyboard.mjs # storyboard frames, budgets, event/issue sampling and handle expiry
+node --test animator/mcp/tests/storyboard-native-preview.mjs # real sidecar sheet: cells, camera, frame map, handles and budgets (needs the built sidecar, skips without it)
 node --test animator/mcp/tests/standalone-export-json.mjs # JSON export reopens with the same sampled poses
 node --test animator/mcp/tests/targets-select-mesh.test.mjs # mesh weight pages through select
 node --test animator/mcp/tests/bridge-simulated-peer.mjs  # bridge wire and peer
@@ -3003,6 +3176,10 @@ carry the merged lists with 1016 B and 2008 B of headroom. When
 binary, it keeps the advertised definitions byte-for-byte identical to the
 previous server. The end-to-end editor
 clients live in [`../editor/tests`](../editor/README.md#local-mcp-connection).
+
+A measured audit of one private stdio session on a biped, a nonhuman and a
+mechanical rig — step timings, response bytes, token estimates and the gaps it
+found — is in [the motion authoring baseline](../../docs/motion-mcp-baseline.md).
 
 ## Rebuilding the Rust reference
 

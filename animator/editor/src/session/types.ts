@@ -929,12 +929,42 @@ export type RigRoleAssignment = {
   target: ObjectRef;
 };
 
+/** One derived role hint for a node that carries no annotation role. */
+export type RigRoleHint = {
+  node: ObjectRef;
+  role: string;
+  side: "left" | "right" | null;
+  rank: number;
+  basis: "id" | "name";
+  confidence: number;
+};
+
+/** One node whose id or name fits two different roles at equal strength. */
+export type RigAmbiguousRoleHint = {
+  node: ObjectRef;
+  candidates: string[];
+  basis: "id" | "name";
+};
+
+/** One authored contact or support point and the chain interval it sits on. */
+export type RigContactChain = {
+  point: ObjectRef;
+  node: ObjectRef;
+  kind: ContactPoint["kind"];
+  chain: string[];
+  depth: number;
+};
+
 /**
  * Compact deterministic rig summary derived from the validated document:
  * sorted role assignments, document-order explicit symmetric pairs, depth-first
- * root-to-leaf kinematic chains and skeleton nodes with no annotation role.
- * Each list is bounded by the request limit and reports its complete total;
- * `truncated` is true when any list was cut.
+ * root-to-leaf kinematic chains, the chains that are secondary motion because
+ * they carry no authored contact point, each contact or support point with its
+ * root-to-node interval, derived role hints for nodes without an annotation
+ * role, ambiguous hints that were never resolved silently, and skeleton nodes
+ * with no annotation role. Each list is bounded by the request limit and
+ * reports its complete total; `truncated` is true when any list was cut.
+ * Authored annotations always win over a hint.
  */
 export type RigSummary = {
   roles: RigRoleAssignment[];
@@ -943,12 +973,73 @@ export type RigSummary = {
   total_symmetric_pairs: number;
   chains: string[][];
   total_chains: number;
+  secondary_chains: string[][];
+  total_secondary_chains: number;
+  contact_chains: RigContactChain[];
+  total_contact_chains: number;
+  role_hints: RigRoleHint[];
+  total_role_hints: number;
+  ambiguous_role_hints: RigAmbiguousRoleHint[];
+  total_ambiguous_role_hints: number;
   unknown: ObjectRef[];
   total_unknown: number;
   truncated: boolean;
 };
 
 export type RigSummaryRequest = {
+  limit?: number;
+};
+
+/**
+ * One temporal contact window in clip seconds. An `explicit` entry is an
+ * authored `foot_lock` interval inside the requested clip and carries its
+ * constraint, enabled flag and the contact point ids authored on that node. An
+ * `inferred` entry is a sampled stationary run of one authored contact or
+ * support point and carries that point, its kind and the run's sample count.
+ */
+export type ContactWindowReading = {
+  source: "explicit" | "inferred";
+  constraint?: string;
+  point?: string;
+  node: string;
+  kind?: ContactPoint["kind"];
+  points?: string[];
+  enabled?: boolean;
+  start_s: number;
+  end_s: number;
+  samples?: number;
+};
+
+/** One authored window or point that produced no temporal evidence. */
+export type ContactWindowGap = {
+  constraint?: string;
+  point?: string;
+  node: string;
+  reason: "out_of_clip_range" | "no_evidence";
+};
+
+/**
+ * Bounded temporal contact windows for one requested clip: explicit authored
+ * intervals and inferred stationary contact-point runs, plus unsupported
+ * entries that never became a guessed window. Each list is bounded by the
+ * request limit and reports its complete total.
+ */
+export type ContactWindowsResult = {
+  clip: string;
+  duration_s: number;
+  sample_count: number;
+  max_slide_units: number;
+  windows: ContactWindowReading[];
+  total_windows: number;
+  unsupported: ContactWindowGap[];
+  total_unsupported: number;
+  truncated: boolean;
+};
+
+export type ContactWindowsRequest = {
+  clip: string;
+  sample_count?: number;
+  max_slide_units?: number;
   limit?: number;
 };
 
