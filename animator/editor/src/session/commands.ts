@@ -320,8 +320,8 @@ export type SetImageAttachmentPlacementCommand = {
   slot: SlotId;
   attachment: AttachmentId;
   region?: AtlasRegion | null;
-  source: { width: number; height: number };
-  pivot: { x: number; y: number };
+  source: [number, number];
+  pivot: [number, number];
   turns: number;
   scale?: number;
 };

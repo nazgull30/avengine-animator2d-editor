@@ -69,6 +69,14 @@ export type PlacedAttachment = SourcePlacement & {
 
 export type Planned<T> = { readonly command: T } | { readonly problem: string };
 
+/** Interface languages the panel can print one problem in. */
+export type ProblemLanguage = "en" | "ru";
+
+/** One sentence in the interface language; English stays the default. */
+function say(language: ProblemLanguage, en: string, ru: string): string {
+  return language === "ru" ? ru : en;
+}
+
 const U16_MAX = 65535;
 
 /** Normalize a turn count into `0..360`, keeping non-quarters visible. */
@@ -123,7 +131,10 @@ export function sourceExtent(
  * inside the source-pixel range, a visible cell that fits the turned source
  * extent and a resulting displayed size that stays finite and positive.
  */
-export function placementProblem(placement: SourcePlacement): string | null {
+export function placementProblem(
+  placement: SourcePlacement,
+  language: ProblemLanguage = "en",
+): string | null {
   const { source, pivot, scale, region } = placement;
   if (
     !Number.isInteger(source.width) ||
@@ -133,14 +144,30 @@ export function placementProblem(placement: SourcePlacement): string | null {
     source.width > U16_MAX ||
     source.height > U16_MAX
   )
-    return "Source width and height must be positive whole pixels up to 65535.";
+    return say(
+      language,
+      "Source width and height must be positive whole pixels up to 65535.",
+      "Ширина и высота источника должны быть целыми положительными пикселями до 65535.",
+    );
   if (!Number.isFinite(scale) || scale <= 0)
-    return "Scale must be a finite number of rig units per pixel greater than zero.";
+    return say(
+      language,
+      "Scale must be a finite number of rig units per pixel greater than zero.",
+      "Масштаб должен быть конечным числом единиц проекта на пиксель больше нуля.",
+    );
   if (!Number.isFinite(pivot.x) || !Number.isFinite(pivot.y))
-    return "Pivot must be a finite point in source pixels.";
+    return say(
+      language,
+      "Pivot must be a finite point in source pixels.",
+      "Пивот должен быть конечной точкой в пикселях источника.",
+    );
   const turns = wrapTurns(placement.turns);
   if (!Number.isFinite(turns) || turns % 90 !== 0)
-    return "Turn must be a whole clockwise quarter: 0, 90, 180 or 270 degrees.";
+    return say(
+      language,
+      "Turn must be a whole clockwise quarter: 0, 90, 180 or 270 degrees.",
+      "Поворот должен быть целой четвертью по часовой стрелке: 0, 90, 180 или 270 градусов.",
+    );
   if (region) {
     const [x, y, width, height] = region;
     if (
@@ -149,14 +176,30 @@ export function placementProblem(placement: SourcePlacement): string | null {
       !Number.isInteger(width) ||
       !Number.isInteger(height)
     )
-      return "Region must be whole source pixels.";
+      return say(
+        language,
+        "Region must be whole source pixels.",
+        "Область должна быть задана целыми пикселями источника.",
+      );
     if (width <= 0 || height <= 0)
-      return "Region width and height must be greater than zero.";
+      return say(
+        language,
+        "Region width and height must be greater than zero.",
+        "Ширина и высота области должны быть больше нуля.",
+      );
     if (x < 0 || y < 0 || x + width > U16_MAX || y + height > U16_MAX)
-      return "Region leaves the source-pixel coordinate range.";
+      return say(
+        language,
+        "Region leaves the source-pixel coordinate range.",
+        "Область выходит за диапазон координат источника.",
+      );
     const extent = sourceExtent(source, turns);
     if (width > extent.width || height > extent.height)
-      return `A ${width}x${height} cell does not fit the ${extent.width}x${extent.height} ${turns ? "turned " : ""}source extent.`;
+      return say(
+        language,
+        `A ${width}x${height} cell does not fit the ${extent.width}x${extent.height} ${turns ? "turned " : ""}source extent.`,
+        `Ячейка ${width}x${height} не помещается в ${turns ? "повёрнутый " : ""}источник ${extent.width}x${extent.height}.`,
+      );
   }
   const geometry = placementGeometry(placement);
   if (
@@ -165,9 +208,17 @@ export function placementProblem(placement: SourcePlacement): string | null {
     geometry.size.x <= 0 ||
     geometry.size.y <= 0
   )
-    return "Placement would give a non-positive displayed size.";
+    return say(
+      language,
+      "Placement would give a non-positive displayed size.",
+      "Размещение дало бы неположительный отображаемый размер.",
+    );
   if (!Number.isFinite(geometry.offset.x) || !Number.isFinite(geometry.offset.y))
-    return "Placement would give a non-finite pivot offset.";
+    return say(
+      language,
+      "Placement would give a non-finite pivot offset.",
+      "Размещение дало бы бесконечное смещение пивота.",
+    );
   return null;
 }
 
@@ -197,8 +248,9 @@ export function placementGeometry(placement: SourcePlacement): PlacementGeometry
 /** Replace one existing attachment's placement with these numbers. */
 export function placementCommand(
   target: PlacementTarget,
+  language: ProblemLanguage = "en",
 ): Planned<SetImageAttachmentPlacementCommand> {
-  const problem = placementProblem(target);
+  const problem = placementProblem(target, language);
   if (problem) return { problem };
   return {
     command: {
@@ -206,8 +258,8 @@ export function placementCommand(
       slot: target.slot,
       attachment: target.attachment,
       region: target.region ? [...target.region] : null,
-      source: { width: target.source.width, height: target.source.height },
-      pivot: { x: target.pivot.x, y: target.pivot.y },
+      source: [target.source.width, target.source.height],
+      pivot: [target.pivot.x, target.pivot.y],
       turns: wrapTurns(target.turns),
       scale: target.scale,
     },
@@ -217,8 +269,9 @@ export function placementCommand(
 /** Create one image attachment already placed by these source numbers. */
 export function createPlacedCommand(
   attachment: PlacedAttachment,
+  language: ProblemLanguage = "en",
 ): Planned<CreateImageAttachmentCommand> {
-  const problem = placementProblem(attachment);
+  const problem = placementProblem(attachment, language);
   if (problem) return { problem };
   const geometry = placementGeometry(attachment);
   return {
@@ -292,17 +345,27 @@ export function reorderSlots(
 export function drawOrderProblem(
   doc: AnimDocument,
   order: readonly string[],
+  language: ProblemLanguage = "en",
 ): string | null {
   const known = new Set(doc.slots.map((slot) => slot.id));
   const seen = new Set<string>();
   for (const id of order) {
-    if (!known.has(id)) return `Unknown slot ${id}.`;
+    if (!known.has(id)) return say(language, `Unknown slot ${id}.`, `Неизвестный слот ${id}.`);
     if (seen.has(id))
-      return `Slot ${id} is named twice; name every slot exactly once.`;
+      return say(
+        language,
+        `Slot ${id} is named twice; name every slot exactly once.`,
+        `Слот ${id} указан дважды; назовите каждый слот ровно один раз.`,
+      );
     seen.add(id);
   }
   const missing = doc.slots.find((slot) => !seen.has(slot.id));
-  if (missing) return `Slot ${missing.id} is missing; name every slot in the document.`;
+  if (missing)
+    return say(
+      language,
+      `Slot ${missing.id} is missing; name every slot in the document.`,
+      `Слот ${missing.id} отсутствует; назовите каждый слот документа.`,
+    );
   return null;
 }
 
@@ -310,8 +373,9 @@ export function drawOrderProblem(
 export function drawOrderCommand(
   doc: AnimDocument,
   order: readonly string[],
+  language: ProblemLanguage = "en",
 ): Planned<SetSlotDrawOrderCommand> {
-  const problem = drawOrderProblem(doc, order);
+  const problem = drawOrderProblem(doc, order, language);
   if (problem) return { problem };
   return { command: { type: "set_slot_draw_order", order: [...order] } };
 }
@@ -334,19 +398,37 @@ export function reassignProblem(
   slot: string,
   attachment: string,
   targetSlot: string,
+  language: ProblemLanguage = "en",
 ): string | null {
   if (!doc.slots.some((entry) => entry.id === slot))
-    return `Unknown slot ${slot}.`;
+    return say(language, `Unknown slot ${slot}.`, `Неизвестный слот ${slot}.`);
   if (!doc.slots.some((entry) => entry.id === targetSlot))
-    return `Unknown slot ${targetSlot}.`;
+    return say(language, `Unknown slot ${targetSlot}.`, `Неизвестный слот ${targetSlot}.`);
   if (slot === targetSlot)
-    return `Attachment ${attachment} already lives in slot ${targetSlot}.`;
+    return say(
+      language,
+      `Attachment ${attachment} already lives in slot ${targetSlot}.`,
+      `Вложение ${attachment} уже находится в слоте ${targetSlot}.`,
+    );
   const owned = findOwnedAttachment(doc, attachment);
-  if (!owned) return `Unknown attachment ${attachment}.`;
+  if (!owned)
+    return say(
+      language,
+      `Unknown attachment ${attachment}.`,
+      `Неизвестное вложение ${attachment}.`,
+    );
   if (owned.owner !== slot)
-    return `Attachment ${attachment} belongs to slot ${owned.owner}, not ${slot}.`;
+    return say(
+      language,
+      `Attachment ${attachment} belongs to slot ${owned.owner}, not ${slot}.`,
+      `Вложение ${attachment} принадлежит слоту ${owned.owner}, а не ${slot}.`,
+    );
   if (owned.entry.kind.kind === "linked_mesh")
-    return `Attachment ${attachment} is a linked mesh; its source mesh has to stay in the same slot.`;
+    return say(
+      language,
+      `Attachment ${attachment} is a linked mesh; its source mesh has to stay in the same slot.`,
+      `Вложение ${attachment} — связанный меш; его исходный меш должен оставаться в том же слоте.`,
+    );
   const link = doc.skins
     .flatMap((skin) => skin.slots)
     .flatMap((group) => group.attachments)
@@ -355,16 +437,28 @@ export function reassignProblem(
         entry.kind.kind === "linked_mesh" && entry.kind.source === attachment,
     );
   if (link)
-    return `Attachment ${attachment} is the source of linked mesh ${link.id}; detach the link before moving it.`;
+    return say(
+      language,
+      `Attachment ${attachment} is the source of linked mesh ${link.id}; detach the link before moving it.`,
+      `Вложение ${attachment} — источник связанного меша ${link.id}; отсоедините связь перед переносом.`,
+    );
   const source = doc.slots.find((entry) => entry.id === slot);
   if (source?.default_attachment === attachment)
-    return `Slot ${slot} defaults to attachment ${attachment}; pick another default before moving it.`;
+    return say(
+      language,
+      `Slot ${slot} defaults to attachment ${attachment}; pick another default before moving it.`,
+      `Слот ${slot} по умолчанию содержит вложение ${attachment}; выберите другое вложение по умолчанию перед переносом.`,
+    );
   const skin = doc.skins.find((entry) =>
     entry.slots.some((group) => group.slot === slot),
   );
   const target = skin?.slots.find((group) => group.slot === targetSlot);
   if (target?.attachments.some((entry) => entry.id === attachment))
-    return `Attachment ${attachment} already exists in slot ${targetSlot}.`;
+    return say(
+      language,
+      `Attachment ${attachment} already exists in slot ${targetSlot}.`,
+      `Вложение ${attachment} уже существует в слоте ${targetSlot}.`,
+    );
   return null;
 }
 
@@ -374,8 +468,9 @@ export function reassignCommand(
   slot: string,
   attachment: string,
   targetSlot: string,
+  language: ProblemLanguage = "en",
 ): Planned<SetAttachmentSlotCommand> {
-  const problem = reassignProblem(doc, slot, attachment, targetSlot);
+  const problem = reassignProblem(doc, slot, attachment, targetSlot, language);
   if (problem) return { problem };
   return {
     command: {
@@ -395,11 +490,19 @@ export type PivotEdit = {
 };
 
 /** The first reason the store would refuse a pivot-only edit, or null. */
-export function pivotProblem(edit: PivotEdit): string | null {
+export function pivotProblem(edit: PivotEdit, language: ProblemLanguage = "en"): string | null {
   if (!Number.isFinite(edit.offset.x) || !Number.isFinite(edit.offset.y))
-    return "Pivot offset must be a finite point in rig units.";
+    return say(
+      language,
+      "Pivot offset must be a finite point in rig units.",
+      "Смещение пивота должно быть конечной точкой в единицах проекта.",
+    );
   if (!Number.isFinite(edit.rotation_rad))
-    return "Pivot rotation must be a finite number of radians.";
+    return say(
+      language,
+      "Pivot rotation must be a finite number of radians.",
+      "Поворот пивота должен быть конечным числом радиан.",
+    );
   return null;
 }
 
@@ -413,8 +516,9 @@ export function pivotProblem(edit: PivotEdit): string | null {
  */
 export function pivotCommand(
   edit: PivotEdit,
+  language: ProblemLanguage = "en",
 ): Planned<SetImageAttachmentRegionCommand> {
-  const problem = pivotProblem(edit);
+  const problem = pivotProblem(edit, language);
   if (problem) return { problem };
   return {
     command: {

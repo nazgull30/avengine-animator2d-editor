@@ -260,6 +260,19 @@ test("layered assembly controls write one revision at a time", async () => {
     assert.match(await dialog.textContent(), /Разместить графику/);
     assert.match(await dialog.textContent(), /Порядок отрисовки/);
     assert.match(await dialog.textContent(), /Пивот/);
+
+    // The slot default still refuses the move, and the sentence is Russian
+    // now: no English refusal is left in the localized panel.
+    await page.getByLabel("Слот", { exact: true }).selectOption("hand_slot");
+    await page.getByLabel("Слот", { exact: true }).selectOption("body_slot");
+    await page.getByLabel("Вложение", { exact: true }).selectOption("body_image");
+    const russianWarning = page.locator('.assemblyPanel [role="alert"]').first();
+    await russianWarning.waitFor();
+    assert.match(
+      await russianWarning.textContent(),
+      /Слот body_slot по умолчанию содержит вложение body_image/,
+    );
+    assert.doesNotMatch(await dialog.textContent(), /defaults to attachment/);
     await page.screenshot({ path: join(captures, "assembly-ru.png") });
     await page.getByRole("button", { name: "Закрыть сборку слоёв" }).click();
     assert.equal(await dialog.count(), 0);

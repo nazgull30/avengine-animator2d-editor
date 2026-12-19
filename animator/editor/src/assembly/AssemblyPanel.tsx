@@ -40,6 +40,7 @@ import {
   turnsOf,
   type PlacedAttachment,
   type PlacementRegion,
+  type ProblemLanguage,
   type SourcePlacement,
 } from "./placement";
 import "./assembly.css";
@@ -138,6 +139,10 @@ const COPY = {
   locked: {
     en: "A lock, stale revision or clip guard can still refuse this write; nothing is changed then.",
     ru: "Блокировка, устаревшая ревизия или защита клипа всё ещё могут отклонить запись; тогда ничего не меняется.",
+  },
+  pickArtwork: {
+    en: "Pick an existing attachment to move.",
+    ru: "Выберите существующее вложение для переноса.",
   },
 } as const;
 
@@ -269,9 +274,16 @@ function resolve(
   form: Form,
   doc: AnimDocument,
   imageIds: readonly string[],
+  language: ProblemLanguage,
 ): Resolution {
   if (!doc.slots.some((slot) => slot.id === form.slot))
-    return { kind: "problem", problem: `Unknown slot ${form.slot}.` };
+    return {
+      kind: "problem",
+      problem:
+        language === "ru"
+          ? `Неизвестный слот ${form.slot}.`
+          : `Unknown slot ${form.slot}.`,
+    };
   const number = (text: string) => Number(text);
   const region: PlacementRegion | null = form.cell
     ? [number(form.cellX), number(form.cellY), number(form.cellWidth), number(form.cellHeight)]
@@ -283,14 +295,17 @@ function resolve(
     scale: number(form.scale),
     region,
   };
-  const problem = placementProblem(placement);
+  const problem = placementProblem(placement, language);
   if (problem) return { kind: "problem", problem };
   if (form.target) {
-    const planned = placementCommand({
-      ...placement,
-      slot: form.slot,
-      attachment: form.target,
-    });
+    const planned = placementCommand(
+      {
+        ...placement,
+        slot: form.slot,
+        attachment: form.target,
+      },
+      language,
+    );
     if ("problem" in planned) return { kind: "problem", problem: planned.problem };
     const attachment = doc.skins
       .flatMap((skin) => skin.slots)
@@ -305,7 +320,13 @@ function resolve(
     };
   }
   if (!imageIds.includes(form.asset))
-    return { kind: "problem", problem: `Unknown or unbound PNG asset ${form.asset}.` };
+    return {
+      kind: "problem",
+      problem:
+        language === "ru"
+          ? `Неизвестный или непривязанный ассет PNG ${form.asset}.`
+          : `Unknown or unbound PNG asset ${form.asset}.`,
+    };
   const id = nextAttachmentId(doc, form.slot, form.asset);
   const placed: PlacedAttachment = {
     ...placement,
@@ -314,7 +335,7 @@ function resolve(
     name: form.name.trim() || id,
     asset: form.asset,
   };
-  const planned = createPlacedCommand(placed);
+  const planned = createPlacedCommand(placed, language);
   if ("problem" in planned) return { kind: "problem", problem: planned.problem };
   return {
     kind: "placement",
@@ -410,8 +431,8 @@ export function AssemblyPanel({
 
   const copy = (key: CopyKey) => COPY[key][language];
   const resolution = useMemo(
-    () => resolve(form, doc, imageIds),
-    [form, doc, imageIds],
+    () => resolve(form, doc, imageIds, language),
+    [form, doc, imageIds, language],
   );
   const command = resolution.kind === "placement" ? resolution.command : undefined;
   useStageDraft(open, command, snapshot, clip, skin, time_s, revision, onPreview);
@@ -421,8 +442,8 @@ export function AssemblyPanel({
     ?.slots.find((entry) => entry.slot === slotId);
   const artworks = group?.attachments ?? [];
   const moveProblem = targetId
-    ? reassignProblem(doc, slotId, targetId, form.moveTo)
-    : "Pick an existing attachment to move.";
+    ? reassignProblem(doc, slotId, targetId, form.moveTo, language)
+    : copy("pickArtwork");
   const heldSlot = targetId ? slotHolding(doc, skin, targetId) : null;
 
   function update<K extends keyof Form>(key: K, value: Form[K]) {
@@ -484,7 +505,7 @@ export function AssemblyPanel({
 
   function move() {
     if (moveProblem) return;
-    const planned = reassignCommand(doc, slotId, targetId, form.moveTo);
+    const planned = reassignCommand(doc, slotId, targetId, form.moveTo, language);
     if ("problem" in planned) {
       setMessage({ tone: "error", text: planned.problem });
       return;
@@ -502,12 +523,15 @@ export function AssemblyPanel({
   /** Pivot-only edit: region, size and every clip key stay untouched. */
   function updatePivot() {
     if (!targetId) return;
-    const planned = pivotCommand({
-      slot: slotId,
-      attachment: targetId,
-      offset: { x: Number(form.offsetX), y: Number(form.offsetY) },
-      rotation_rad: (Number(form.rotation) * Math.PI) / 180,
-    });
+    const planned = pivotCommand(
+      {
+        slot: slotId,
+        attachment: targetId,
+        offset: { x: Number(form.offsetX), y: Number(form.offsetY) },
+        rotation_rad: (Number(form.rotation) * Math.PI) / 180,
+      },
+      language,
+    );
     if ("problem" in planned) {
       setMessage({ tone: "error", text: planned.problem });
       return;
@@ -523,7 +547,7 @@ export function AssemblyPanel({
   function moveSlot(id: string, delta: number) {
     const next = reorderSlots(doc, id, delta);
     if (!next) return;
-    const planned = drawOrderCommand(doc, next);
+    const planned = drawOrderCommand(doc, next, language);
     if ("problem" in planned) {
       setMessage({ tone: "error", text: planned.problem });
       return;

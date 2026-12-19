@@ -127,8 +127,8 @@ test("a separate PNG samples its whole source from a source-pixel pivot", () => 
       slot: "body",
       attachment: "body.art",
       region: null,
-      source: { width: 80, height: 40 },
-      pivot: { x: 40, y: 20 },
+      source: [80, 40],
+      pivot: [40, 20],
       turns: 0,
       scale: 0.025,
     },
@@ -179,6 +179,15 @@ test("the store refusals are reported before a write", () => {
   assert.equal(
     placementProblem({ ...ok, source: { width: 4, height: 6 }, turns: 90, region: [0, 0, 5, 4] }),
     null,
+  );
+  // The same refusal is printed in the panel's own language.
+  assert.match(
+    placementProblem({ ...ok, region: [0, 0, 9, 4] }, "ru"),
+    /не помещается в источник 8x8/,
+  );
+  assert.doesNotMatch(
+    placementProblem({ ...ok, region: [0, 0, 9, 4] }, "ru"),
+    /does not fit/,
   );
 });
 
@@ -239,6 +248,10 @@ test("draw order is dense, total and clamped at the ends", () => {
   assert.match(drawOrderProblem(doc, ["arm_l", "body", "leg_l"]), /hand is missing/);
   assert.match(drawOrderProblem(doc, ["arm_l", "arm_l", "body", "hand"]), /named twice/);
   assert.match(drawOrderProblem(doc, ["arm_l", "body", "leg_l", "ghost"]), /Unknown slot ghost/);
+  assert.match(
+    drawOrderProblem(doc, ["arm_l", "body", "leg_l", "ghost"], "ru"),
+    /Неизвестный слот ghost/,
+  );
   assert.deepEqual(drawOrderCommand(doc, ["body", "arm_l", "hand", "leg_l"]), {
     command: {
       type: "set_slot_draw_order",
@@ -276,6 +289,14 @@ test("slot reassignment mirrors the store refusals", () => {
   const guarded = structuredClone(doc);
   guarded.slots[2].default_attachment = "body.art";
   assert.match(reassignProblem(guarded, "body", "body.art", "arm_l"), /defaults to attachment body.art/);
+  assert.match(
+    reassignProblem(guarded, "body", "body.art", "arm_l", "ru"),
+    /Слот body по умолчанию содержит вложение body\.art/,
+  );
+  assert.doesNotMatch(
+    reassignProblem(guarded, "body", "body.art", "arm_l", "ru"),
+    /defaults to attachment/,
+  );
   const conflict = structuredClone(doc);
   conflict.skins[0].slots[1].attachments.push({
     id: "body.art",
