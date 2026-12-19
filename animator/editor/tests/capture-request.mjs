@@ -34,8 +34,8 @@ const written = await compileModules(editor, scratch, [
   "src/capture/handler.ts",
   "src/capture/preview.ts",
   "src/video/sheet/plan.ts",
+  "src/video/capture/preview.ts",
   "src/video/render/plan.ts",
-  "src/capture/bridge.ts",
   "src/capture/overlay.ts",
   "src/renderer/overlays/live.ts",
   "src/renderer/overlays/path.ts",
@@ -59,7 +59,6 @@ const request = await load("src/capture/request.ts");
 const alpha = await load("src/capture/alpha.ts");
 const sheet = await load("src/capture/sheet.ts");
 const preview = await load("src/capture/preview.ts");
-const bridge = await load("src/capture/bridge.ts");
 const stage = await load("src/capture/stageView.ts");
 
 const camera = { scale: 0.5, origin_px: [160, 80] };
@@ -265,79 +264,5 @@ test("preview geometry is known before a frame is rendered", () => {
   assert.deepEqual(
     preview.previewLayout({ ...base, width: 64, height: 48, times_s: [0, 0.5, 1] }, 3),
     { columns: 3, rows: 1, width: 192, height: 48, cell_width: 64, cell_height: 48 },
-  );
-});
-
-test("a bridge preview maps to one explicit capture request", () => {
-  const request_ = {
-    clip: "breeze",
-    skin: "fabric",
-    times_s: [0, 0.5],
-    cell_width: 320,
-    cell_height: 160,
-    columns: 2,
-    bones: false,
-  };
-  const capture = bridge.bridgePreviewCapture(request_, camera);
-  assert.deepEqual(capture, {
-    width: 320,
-    height: 160,
-    clip: "breeze",
-    skin: "fabric",
-    pose: null,
-    times_s: [0, 0.5],
-    columns: 2,
-    camera,
-    alpha: 1,
-  });
-  assert.deepEqual(bridge.centeredCamera(320, 160), { scale: 1, origin_px: [160, 80] });
-});
-
-test("the clean capture refuses overlays instead of changing the picture", () => {
-  const request_ = {
-    clip: "breeze",
-    skin: "fabric",
-    times_s: [0],
-    cell_width: 320,
-    cell_height: 160,
-    columns: 1,
-    bones: true,
-  };
-  assert.throws(
-    () => bridge.bridgePreviewCapture(request_, camera),
-    (error) => error.code === "unsupported" && /bone overlay/.test(error.message),
-  );
-  const overlays = { ...request_, bones: false, overlays: ["motion_path"] };
-  assert.throws(
-    () => bridge.bridgePreviewCapture(overlays, camera),
-    (error) => error.code === "unsupported" && /diagnostic overlays/.test(error.message),
-  );
-  const tooWide = { ...request_, bones: false, cell_width: 2048 };
-  assert.throws(
-    () => bridge.bridgePreviewCapture(tooWide, camera),
-    (error) => error.code === "invalid_request" && /1\.\.1024/.test(error.message),
-  );
-});
-
-test("a captured screenshot keeps the envelope the bridge validates", () => {
-  const png = "iVBORw0KGgo=";
-  const result = bridge.bridgeScreenshotResult(png, 7, 320, 160);
-  assert.equal(result.isError, false);
-  assert.equal(result.content.length, 2);
-  assert.deepEqual(JSON.parse(result.content[0].text), {
-    ok: true,
-    revision: 7,
-    mode: "stage",
-    width: 320,
-    height: 160,
-  });
-  assert.deepEqual(result.content[1], { type: "image", mimeType: "image/png", data: png });
-  assert.throws(
-    () => bridge.bridgeScreenshotResult(png, 7, 1025, 160),
-    (error) => error.code === "invalid_request",
-  );
-  assert.throws(
-    () => bridge.bridgeScreenshotResult("", 7, 320, 160),
-    (error) => error.code === "invalid_request",
   );
 });

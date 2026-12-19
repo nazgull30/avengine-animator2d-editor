@@ -27,7 +27,6 @@ import {
   USAGE,
   assertNodeVersion,
   browserCommand,
-  cliInvocation,
   isLoopbackUrl,
   main,
   parseArgs,
@@ -105,10 +104,8 @@ function captureStream() {
   };
 }
 
-test("defaults are Node-only: a bundled bridge server and a prebuilt WASM package", () => {
+test("defaults are Node-only: the optional MCP package and a prebuilt WASM package", () => {
   assert.equal(PATHS.mcpDir, "/repo/animator/mcp");
-  assert.equal(PATHS.mcpServer, "/repo/animator/mcp/server.mjs");
-  assert.equal(PATHS.mcpBin, null, "no compiled bridge binary is assumed");
   assert.equal(PATHS.wasmPkgDir, "/repo/animator/crates/wasm/pkg");
   assert.equal(PATHS.editorDir, "/repo/animator/editor");
   assert.equal(PATHS.editorDist, "/repo/animator/editor/dist");
@@ -120,15 +117,10 @@ test("environment overrides win over the documented defaults", () => {
   const paths = resolvePaths({
     root: "/repo",
     env: {
-      AVENGINE_ANIMATOR_MCP_BIN: "/bin/mcp",
       AVENGINE_ANIMATOR_DIST_DIR: "/dist",
     },
   });
-  assert.equal(paths.mcpBin, "/bin/mcp");
   assert.equal(paths.editorDist, "/dist");
-  // The bundled Node entry point is still resolved; the override only replaces
-  // the process the launcher spawns.
-  assert.equal(paths.mcpServer, "/repo/animator/mcp/server.mjs");
 });
 
 test("missing artifacts plan the Node install and bundle steps in order", async () => {
@@ -670,7 +662,6 @@ test("parseArgs defaults to an ephemeral port and a browser", () => {
   assert.deepEqual(options, {
     port: 0,
     distDir: null,
-    mcpBin: null,
     noOpen: false,
     noBuild: false,
     help: false,
@@ -679,14 +670,13 @@ test("parseArgs defaults to an ephemeral port and a browser", () => {
 
 test("parseArgs reads the documented flags", () => {
   const options = parseArgs(
-    ["--port", "4310", "--no-open", "--no-build", "--dist", "/tmp/dist", "--mcp-bin", "/tmp/mcp"],
+    ["--port", "4310", "--no-open", "--no-build", "--dist", "/tmp/dist"],
     {},
   );
   assert.equal(options.port, 4310);
   assert.equal(options.noOpen, true);
   assert.equal(options.noBuild, true);
   assert.equal(options.distDir, "/tmp/dist");
-  assert.equal(options.mcpBin, "/tmp/mcp");
 });
 
 test("parseArgs honours the no-open environment switch and --help", () => {
@@ -778,20 +768,6 @@ test("npm steps run through cmd.exe on Windows with literal arguments only", () 
   );
 });
 
-test("the CLI hint quotes for the shell it is printed in", () => {
-  assert.equal(
-    cliInvocation({ root: "/repo", platform: "darwin" }),
-    "node /repo/animator/launcher/call.mjs animator_inspect '{}'",
-  );
-  assert.equal(
-    cliInvocation({ root: "/Users/a b/repo", platform: "darwin" }),
-    "node \"/Users/a b/repo/animator/launcher/call.mjs\" animator_inspect '{}'",
-  );
-  assert.equal(
-    cliInvocation({ root: "C:\\anim", platform: "win32" }),
-    'node "C:\\anim\\animator\\launcher\\call.mjs" animator_inspect "{}"',
-  );
-});
 
 function mainDeps(overrides = {}) {
   const stdout = captureStream();
@@ -839,10 +815,7 @@ test("main builds, serves, prints the URL and opens the browser", async () => {
   assert.deepEqual(calls.starts, [
     {
       distDir: PATHS.editorDist,
-      mcpServer: PATHS.mcpServer,
-      mcpBin: null,
       port: 0,
-      identityRoot: "/repo",
     },
   ]);
   assert.match(stdout.text(), /http:\/\/127\.0\.0\.1:0\//);
@@ -850,58 +823,6 @@ test("main builds, serves, prints the URL and opens the browser", async () => {
   assert.equal(calls.closed, 1);
 });
 
-test("the banner names an absolute CLI path and the private socket", async () => {
-  const socket = "/tmp/avanim-launcher-501-0123456789ab/l.sock";
-  const { deps, stdout } = mainDeps({
-    startAnimatorFn: async (options) => ({
-      url: `http://127.0.0.1:${options.port}/`,
-      ipcSocket: socket,
-      close: async () => {},
-    }),
-  });
-  const code = await main(["--no-open"], deps);
-  assert.equal(code, 0);
-  const text = stdout.text();
-  assert.match(text, /\[animator\] agent {4}node \/repo\/animator\/launcher\/call\.mjs /);
-  assert.ok(text.includes(`[animator] socket   ${socket}\n`));
-  // The launcher is portable: the hint must not depend on an npm script.
-  assert.ok(!text.includes("npm run animator:call"));
-});
-
-test("the banner prints a CLI line the shell it runs in can execute", async () => {
-  const { deps, stdout } = mainDeps({
-    platform: "win32",
-    root: "C:\\Users\\a b\\anim",
-    startAnimatorFn: async (options) => ({
-      url: `http://127.0.0.1:${options.port}/`,
-      ipcSocket: "\\\\.\\pipe\\avanim-launcher-0123456789ab-0123456789ab",
-      close: async () => {},
-    }),
-  });
-  const code = await main(["--no-open"], deps);
-  assert.equal(code, 0);
-  const text = stdout.text();
-  assert.ok(
-    text.includes(
-      '[animator] agent    node "C:\\Users\\a b\\anim\\animator\\launcher\\call.mjs" animator_inspect "{}"\n',
-    ),
-    text,
-  );
-  assert.ok(text.includes("[animator] socket   \\\\.\\pipe\\avanim-launcher-"));
-});
-
-test("the banner omits the socket line when IPC is off", async () => {
-  const { deps, stdout } = mainDeps({
-    startAnimatorFn: async (options) => ({
-      url: `http://127.0.0.1:${options.port}/`,
-      ipcSocket: null,
-      close: async () => {},
-    }),
-  });
-  const code = await main(["--no-open"], deps);
-  assert.equal(code, 0);
-  assert.ok(!stdout.text().includes("[animator] socket"));
-});
 
 test("--no-open never launches a browser", async () => {
   const { deps, calls } = mainDeps();
@@ -930,23 +851,11 @@ test("an unpacked portable ZIP starts with --no-build and the same paths", async
   assert.deepEqual(calls.starts, [
     {
       distDir: PATHS.editorDist,
-      mcpServer: PATHS.mcpServer,
-      mcpBin: null,
       port: 0,
-      identityRoot: "/repo",
     },
   ]);
 });
 
-test("--mcp-bin keeps an external custom bridge binary working", async () => {
-  const { deps, calls } = mainDeps({
-    fsio: fakeFsio({ "editor/dist/index.html": 900, "/custom/bridge": 900 }),
-  });
-  const code = await main(["--no-build", "--no-open", "--mcp-bin", "/custom/bridge"], deps);
-  assert.equal(code, 0);
-  assert.equal(calls.starts[0].mcpBin, "/custom/bridge");
-  assert.equal(calls.starts[0].mcpServer, PATHS.mcpServer);
-});
 
 test("a missing editor build is a clear error, not a partial launch", async () => {
   const { deps, stderr, calls } = mainDeps({ fsio: fakeFsio({ "mcp/server.mjs": 900 }) });
@@ -956,24 +865,6 @@ test("a missing editor build is a clear error, not a partial launch", async () =
   assert.deepEqual(calls.starts, []);
 });
 
-test("a missing bundled bridge server names the Node entry point", async () => {
-  const { deps, stderr, calls } = mainDeps({ fsio: fakeFsio({ "editor/dist/index.html": 900 }) });
-  const code = await main(["--no-build"], deps);
-  assert.equal(code, 1);
-  assert.match(stderr.text(), /no MCP bridge server at .*animator\/mcp\/server\.mjs/);
-  assert.match(stderr.text(), /npm run mcp|--mcp-bin/);
-  assert.deepEqual(calls.starts, []);
-});
-
-test("a missing external custom bridge binary is reported against --mcp-bin", async () => {
-  const { deps, stderr, calls } = mainDeps({
-    fsio: fakeFsio({ "editor/dist/index.html": 900, "mcp/server.mjs": 900 }),
-  });
-  const code = await main(["--no-build", "--mcp-bin", "/custom/absent"], deps);
-  assert.equal(code, 1);
-  assert.match(stderr.text(), /no MCP bridge binary at \/custom\/absent/);
-  assert.deepEqual(calls.starts, []);
-});
 
 test("a failed build stops before the server starts", async () => {
   const { deps, stderr, calls } = mainDeps({

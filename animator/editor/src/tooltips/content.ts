@@ -283,18 +283,6 @@ const hints: Record<string, Hint> = {
     "Bind local PNG or WebP images; several bind in selection order.",
     "Привязать локальные изображения PNG или WebP; несколько файлов привязываются в порядке выбора.",
   ],
-  MCP: [
-    "Manage the local MCP connection.",
-    "Настроить локальное подключение MCP.",
-  ],
-  Connect: [
-    "Connect to the local MCP endpoint.",
-    "Подключиться к локальному серверу MCP.",
-  ],
-  Disconnect: [
-    "End the local MCP connection.",
-    "Разорвать локальное подключение MCP.",
-  ],
   Cancel: [
     "Discard this draft and go back.",
     "Отменить ввод и вернуться назад.",
