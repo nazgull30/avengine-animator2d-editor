@@ -125,6 +125,20 @@ const COPY = {
     en: "Unlock the locked attachments before importing.",
     ru: "Перед импортом снимите блокировку с вложений.",
   },
+  importDone: {
+    en: "Imported {count} regions in one revision.",
+    ru: "Импортировано {count} областей одной ревизией.",
+  },
+  importDoneHint: {
+    en: "Open the record file again to preview another import; the placed regions are now in the document and undo removes them.",
+    ru: "Откройте файл записи заново, чтобы увидеть следующий импорт; размещённые области уже в документе, отмена их уберёт.",
+  },
+  loaded: { en: "Loaded record", ru: "Загруженная запись" },
+  loadedFile: { en: "File", ru: "Файл" },
+  loadedFormat: { en: "Record", ru: "Запись" },
+  loadedSheet: { en: "Sheet", ru: "Лист" },
+  loadedTarget: { en: "Target", ru: "Цель" },
+  loadedRegions: { en: "Regions", ru: "Области" },
   recordOutside: {
     en: "The packed record stays a file you opened: the document stores the placed regions, not the sheet record, so undo removes the placements and the preview file stays here to re-apply.",
     ru: "Упакованная запись остаётся открытым файлом: документ хранит размещённые области, а не запись листа, поэтому отмена убирает размещения, а файл остаётся здесь для повторного применения.",
@@ -268,7 +282,7 @@ export type AtlasAuthoringPanelProps = {
   onCancelDraft(): void;
   onNewSlot(slot: string): void;
   onNewSize(size: Vec2): void;
-  onCommand(command: Command): void;
+  onCommand(command: Command): boolean;
   onUndo(): void;
   onRedo(): void;
 };
@@ -291,6 +305,12 @@ export function AtlasAuthoringPanel(props: AtlasAuthoringPanelProps) {
   const [crop, setCrop] = useState<Rect | null>(null);
   const [cropProblem, setCropProblem] = useState<string | null>(null);
   const [file, setFile] = useState<{ name: string; text: string } | null>(null);
+  /**
+   * What the last successful import wrote. A consumed record is cleared, so
+   * the same preview can never be applied twice and cannot mint duplicate
+   * suffixed attachment ids after the document already changed.
+   */
+  const [consumed, setConsumed] = useState<{ regions: number } | null>(null);
   const [target, setTarget] = useState<{
     sheet: string;
     sheetPath: string | null;
@@ -690,6 +710,7 @@ export function AtlasAuthoringPanel(props: AtlasAuthoringPanelProps) {
             event.target.value = "";
             if (!chosen) return;
             void chosen.text().then((content) => {
+              setConsumed(null);
               setFile({ name: chosen.name, text: content });
               setTarget({
                 sheet: asset,
@@ -702,9 +723,24 @@ export function AtlasAuthoringPanel(props: AtlasAuthoringPanelProps) {
         />
         {file && target && (
           <>
-            <p className="atlasAuthoringMeta">
-              {file.name} → {target.sheet} · {target.skin} · {target.slot}
-            </p>
+            <dl className="atlasAuthoringLoaded" aria-label={text.loaded}>
+              <dt>{text.loadedFile}</dt>
+              <dd title={file.name}>{file.name}</dd>
+              <dt>{text.loadedFormat}</dt>
+              <dd title={parsed?.metadata?.format}>
+                {parsed?.metadata
+                  ? `${parsed.metadata.format} · v${parsed.metadata.version}`
+                  : "—"}
+              </dd>
+              <dt>{text.loadedSheet}</dt>
+              <dd title={target.sheet}>{target.sheet}</dd>
+              <dt>{text.loadedTarget}</dt>
+              <dd title={`${target.skin} · ${target.slot}`}>
+                {target.skin} · {target.slot}
+              </dd>
+              <dt>{text.loadedRegions}</dt>
+              <dd>{plan ? plan.rows.length : "—"}</dd>
+            </dl>
             <div className="atlasAuthoringFields">
               <label>
                 <span>{text.importSheet}</span>
@@ -844,7 +880,15 @@ export function AtlasAuthoringPanel(props: AtlasAuthoringPanelProps) {
                     disabled={!writable || busy || !plan.ready || !parsed?.metadata}
                     onClick={() => {
                       if (!parsed?.metadata) return;
-                      onCommand(importCommand(parsed.metadata, target, plan));
+                      const written = onCommand(
+                        importCommand(parsed.metadata, target, plan),
+                      );
+                      if (!written) return;
+                      // One import is one record: consume the preview so the
+                      // same rows cannot be applied a second time.
+                      setConsumed({ regions: plan.placements.length });
+                      setFile(null);
+                      setTarget(null);
                     }}
                   >
                     {fill(text.importApply, { count: plan.placements.length })}
@@ -855,6 +899,7 @@ export function AtlasAuthoringPanel(props: AtlasAuthoringPanelProps) {
                     onClick={() => {
                       setFile(null);
                       setTarget(null);
+                      setConsumed(null);
                     }}
                   >
                     <Trash2 size={12} aria-hidden="true" /> {text.clear}
@@ -868,6 +913,14 @@ export function AtlasAuthoringPanel(props: AtlasAuthoringPanelProps) {
           </>
         )}
       </div>
+      {consumed && (
+        <div className="atlasAuthoringBlock" role="status">
+          <p className="atlasAuthoringDone">
+            {fill(text.importDone, { count: consumed.regions })}
+          </p>
+          <p className="atlasAuthoringNote">{text.importDoneHint}</p>
+        </div>
+      )}
     </section>
   );
 }

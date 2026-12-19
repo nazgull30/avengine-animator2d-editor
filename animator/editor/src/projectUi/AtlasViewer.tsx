@@ -305,7 +305,8 @@ export function AtlasViewer({
   const [draft, setDraft] = useState<DraftRegion | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [message, setMessage] = useState<string | null>(null);
+  /** `"applied"` is a code so the status follows the interface language. */
+  const [message, setMessage] = useState<"applied" | null>(null);
   const [newSlot, setNewSlot] = useState("");
   const [newSize, setNewSize] = useState({ x: 1, y: 1 });
   /** One gesture at a time: drawing a rectangle or dragging the selection. */
@@ -574,7 +575,7 @@ export function AtlasViewer({
         setError(result.message);
         return false;
       }
-      setMessage(text.applied);
+      setMessage("applied");
       return true;
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : String(failure));
@@ -1209,7 +1210,7 @@ export function AtlasViewer({
                           type="button"
                           role="option"
                           aria-selected={key === selected}
-                          title={`${region.attachment} · ${region.slotName} · ${region.skinName}`}
+                          title={`${region.attachment} · ${region.slotName} · ${region.skinName} · ${region.name}`}
                           onClick={() => choose(region)}
                         >
                           <span className="atlasViewerName">
@@ -1230,13 +1231,15 @@ export function AtlasViewer({
               {selectedRegion ? (
                 <dl className="atlasViewerDetails" aria-label={text.details}>
                   <dt>{text.attachment}</dt>
-                  <dd>{selectedRegion.attachment}</dd>
+                  <dd title={selectedRegion.attachment}>
+                    {selectedRegion.attachment}
+                  </dd>
                   <dt>{text.slot}</dt>
-                  <dd>
+                  <dd title={`${selectedRegion.slotName} (${selectedRegion.slot})`}>
                     {selectedRegion.slotName} ({selectedRegion.slot})
                   </dd>
                   <dt>{text.skin}</dt>
-                  <dd>
+                  <dd title={`${selectedRegion.skinName} (${selectedRegion.skin})`}>
                     {selectedRegion.skinName} ({selectedRegion.skin})
                   </dd>
                   <dt>{text.kind}</dt>
@@ -1246,7 +1249,7 @@ export function AtlasViewer({
                   {current.path && (
                     <>
                       <dt>{text.path}</dt>
-                      <dd>{current.path}</dd>
+                      <dd title={current.path}>{current.path}</dd>
                     </>
                   )}
                   <dt>{text.source}</dt>
@@ -1306,7 +1309,7 @@ export function AtlasViewer({
                   writable={writable}
                   canUndo={edit.canUndo}
                   canRedo={edit.canRedo}
-                  message={message}
+                  message={message === "applied" ? text.applied : null}
                   error={error}
                   newSlot={newSlot || slots[0]?.id || ""}
                   newSize={newSize}

@@ -85,24 +85,18 @@ window.fixture = {
       size: { x: 12, y: 8 },
     });
     history = { undo: 0, redo: 0 };
+    lockRequests.length = 0;
   },
   /** Every command the surface emitted, in order. */
   commands: [],
   /**
-   * The same apply/undo pair ProjectFiles lends the viewer.
-   *
-   * `set_locked_attachments` is recorded instead of applied: the tracked
-   * browser package does not carry attachment locks yet, and this fixture is
-   * about what the editor sends and how it reports a refusal. Dropping the
-   * interception makes the same assertions run against the store unchanged
-   * once the package is rebuilt.
+   * The same apply/undo pair ProjectFiles lends the viewer, against the real
+   * WebAssembly store: a lock command is applied exactly like a region edit.
    */
   apply(command) {
     this.commands.push(command);
-    if (command.type === "set_locked_attachments") {
+    if (command.type === "set_locked_attachments")
       window.fixture.lockRequests.push([...command.attachments]);
-      return { ok: true };
-    }
     try {
       session.apply(session.revision, command);
     } catch (failure) {
@@ -123,20 +117,14 @@ window.fixture = {
    * root is re-rendered with a fresh snapshot, so the viewer keeps its own
    * selection, zoom and edit mode across a write.
    */
-  mount({ locked = [] } = {}) {
+  mount() {
     const snapshot = session.snapshot();
-    // The document locks are read from the same place the editor reads them;
-    // a mount may name them without writing, because the authoring controls
-    // are what this fixture exercises.
-    const document = locked.length
-      ? { ...snapshot.document, locked_attachments: locked }
-      : snapshot.document;
     viewerRoot ??= createRoot(host("viewer-host"));
     viewerRoot.render(
       <AtlasViewer
         images={images}
         textures={snapshot.document.textures ?? {}}
-        document={document}
+        document={snapshot.document}
         filename="fixtures/textured/rig.json"
         close={() => {
           window.fixture.closed = true;
@@ -190,6 +178,28 @@ window.fixture = {
   /** Exact document bytes, so "nothing was written" is provable. */
   documentJson() {
     return session.exportJson().document;
+  },
+  /** The document's own attachment lock list, read from the live store. */
+  lockedAttachments() {
+    const document = session.snapshot().document;
+    return Array.isArray(document.locked_attachments)
+      ? [...document.locked_attachments]
+      : [];
+  },
+  /**
+   * Reload the exported document in a fresh session, which is what saving and
+   * reopening a project does. The viewer then reads the reopened store, so a
+   * lock or a region that did not survive the round trip shows up here.
+   */
+  reopenFromBytes() {
+    const text = session.exportJson().document;
+    session.dispose();
+    return createAnimatorSession().then((fresh) => {
+      session = fresh;
+      session.loadJson(text);
+      window.fixture.mount();
+      return { revision: session.revision, bytes: session.exportJson().document };
+    });
   },
   /** Every attachment of the default skin, flattened with its geometry. */
   attachments() {
