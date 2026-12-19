@@ -134,8 +134,9 @@ no multi-user session, and the launcher serves the production build rather than
 a dev server with hot reload. Use `npm run dev` in `animator/editor` for HMR.
 `npm run test:launcher` runs the launcher's mocked build-plan and static-server
 suites; neither builds anything, opens a browser or starts a real session. The
-MCP server suites live in `animator/mcp/tests` and are listed in the
-[MCP guide](mcp/README.md#tests).
+MCP server suites live in `animator/mcp/tests`; the runnable commands are in
+the root [AGENTS.md](../AGENTS.md) and the module notes in the
+[MCP guide](mcp/README.md).
 
 ## First run
 
@@ -186,8 +187,8 @@ MCP server suites live in `animator/mcp/tests` and are listed in the
   and its `wgpu` adapter, built as a separate package so a browser without
   WebGPU loads no GPU code.
 - [`mcp/`](mcp/README.md) — Node stdio MCP server (`server.mjs`) over a
-  standalone WebAssembly store, plus its test suites and the twenty-two
-  `tools/list` definitions.
+  standalone WebAssembly store, plus its test suites and the twenty-five
+  `tools/list` definitions inventoried in the [MCP guide](mcp/README.md#tools).
 - [`crates/cli/`](crates/cli/README.md) — `avengine-animator-cli`. Standalone
   batch binary for validation, inspection, sampling, RON/JSON conversion and
   atomic command batches.
@@ -229,17 +230,18 @@ MCP server suites live in `animator/mcp/tests` and are listed in the
   compatibly, and an older document that carries a mask is rejected with
   `VersionRestricted { minimum_version: 4, .. }`.
 - v5 is strictly additive over v1 to v4 and adds the optional `clip.time_map`
-  described under [Clip time maps](#clip-time-maps). It is skipped when
-  absent, so every earlier document serializes byte-compatibly.
+  field, skipped when absent, so every earlier document serializes
+  byte-compatibly.
 - v6 is strictly additive over v1 to v5 and adds the `weighted_path`
-  constraint kind described under [Constraints](#constraints). Every earlier
+  constraint kind described under
+  [Constraints, IK and the modifier stack](#constraints-ik-and-the-modifier-stack). Every earlier
   document keeps parsing, validating and serializing unchanged, and a
   document declaring `schema_version: 1` to `5` that carries a
   `weighted_path` is rejected with `VersionRestricted { minimum_version: 6,
   .. }`.
 - v7 is strictly additive over v1 to v6 and adds `Slot::tint` and
   `Clip::color_tracks`, described under
-  [Slot tint and color tracks](#slot-tint-and-color-tracks). Both are skipped
+  [Slot tint and color tracks](#slot-tint-and-color-tracks-v7). Both are skipped
   at their default, and an older document that carries either is rejected with
   `VersionRestricted { minimum_version: 7, .. }`.
 - v8 is strictly additive over v1 to v7 and adds `Clip::path_tracks`,
@@ -1429,7 +1431,7 @@ Per-clip influence (v2):
 
 A `Clip` has `id`, `name`, `duration_s > 0`, `looping`, optional `mask`,
 `transform_tracks`, `attachment_tracks`, `draw_order_tracks`,
-`color_tracks` (v7, see [Slot tint and color tracks](#slot-tint-and-color-tracks)),
+`color_tracks` (v7, see [Slot tint and color tracks](#slot-tint-and-color-tracks-v7)),
 `path_tracks` (v8, see
 [Keyed path position and spacing](#keyed-path-position-and-spacing-v8) and
 [Keyed path knot and handle deformation](#keyed-path-knot-and-handle-deformation))
