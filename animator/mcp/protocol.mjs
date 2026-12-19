@@ -132,6 +132,17 @@ export const STANDALONE_ONLY_TOOL_NAMES = Object.freeze([
  */
 export const PROJECT_TOOL_NAMES = Object.freeze(['animator_project']);
 
+/**
+ * Additive standalone PSD import tool.
+ *
+ * `animator_psd` decodes a project-relative layered PSD without a browser and
+ * either previews the document it would build or applies it as one
+ * `replace_document` at an explicit `base_revision`, writing the layer PNGs
+ * atomically. It sits above the project tool so every path and byte write goes
+ * through the same guarded root.
+ */
+export const PSD_TOOL_NAMES = Object.freeze(['animator_psd']);
+
 /** The tool names inherited from the previous server, in advertised order. */
 export const LEGACY_TOOL_NAMES = Object.freeze([...STANDALONE_TOOL_NAMES]);
 

@@ -41,7 +41,15 @@
 // had a violation keeps loading; a patch cannot add one.
 
 /** Target kinds this module can address by stable id. */
-export const TARGET_KINDS = Object.freeze(["node", "clip", "slot", "layer", "event", "clip_mask"]);
+export const TARGET_KINDS = Object.freeze([
+  "node",
+  "clip",
+  "slot",
+  "layer",
+  "event",
+  "clip_mask",
+  "attachment",
+]);
 
 /**
  * Kind of object a role or tag can be attached to.
@@ -88,6 +96,8 @@ export const TARGET_KIND_ALIASES = Object.freeze({
   layers: "layer",
   event: "event",
   events: "event",
+  attachment: "attachment",
+  attachments: "attachment",
   annotation: "annotation",
   annotations: "annotation",
 });
@@ -96,8 +106,15 @@ export const TARGET_KIND_ALIASES = Object.freeze({
 export const DEFAULT_TARGET_LIMIT = 64;
 export const MAX_TARGET_LIMIT = 512;
 
-/** Query fields that turn `selectTargets` into one bounded mesh weight page. */
-export const MESH_QUERY_FIELDS = Object.freeze(["slot", "attachment", "vertices", "cursor"]);
+/**
+ * Query fields that turn `selectTargets` into one bounded mesh weight page.
+ *
+ * `attachment` alone is a weight read; `slot` alone narrows the attachment target
+ * page instead, so a query without `attachment` never asks for weights.
+ */
+/** Filter fields that narrow the attachment target page by asset or slot. */
+export const ATTACHMENT_QUERY_FIELDS = Object.freeze(["asset", "slot"]);
+export const MESH_QUERY_FIELDS = Object.freeze(["attachment", "vertices", "cursor"]);
 
 /** Filter fields that narrow the annotation page by one role or tag. */
 export const ANNOTATION_QUERY_FIELDS = Object.freeze(["role", "tag"]);
@@ -605,6 +622,23 @@ function dropDanglingAnnotations(document) {
 /** All entries of `kind`, skipping non-object entries (reported by the scan). */
 function entriesOf(document, kind) {
   if (kind === "event") return [];
+  if (kind === "attachment") {
+    // Attachments are nested in a skin's slot groups, not a top-level list,
+    // so every row carries the slot and skin that own it.
+    const entries = [];
+    for (const skin of readCollection(document, ["skins"])) {
+      if (!isPlainObject(skin)) continue;
+      const skinId = typeof skin.id === "string" ? skin.id : "";
+      for (const group of isArray(skin.slots) ? skin.slots : []) {
+        if (!isPlainObject(group) || typeof group.slot !== "string") continue;
+        for (const attachment of isArray(group.attachments) ? group.attachments : []) {
+          if (!isPlainObject(attachment) || typeof attachment.id !== "string") continue;
+          entries.push({ ...attachment, slot: group.slot, skin: skinId });
+        }
+      }
+    }
+    return entries;
+  }
   const list = readCollection(document, COLLECTIONS[kind]);
   return list.filter((entry) => isPlainObject(entry));
 }
@@ -1021,7 +1055,15 @@ function normalizeQuery(query) {
   const object = requireObject(query ?? {}, "query");
   rejectUnknownKeys(
     object,
-    ["kinds", "ids", "clip", "limit", ...ANNOTATION_QUERY_FIELDS, ...MESH_QUERY_FIELDS],
+    [
+      "kinds",
+      "ids",
+      "clip",
+      "limit",
+      ...ANNOTATION_QUERY_FIELDS,
+      ...MESH_QUERY_FIELDS,
+      ...ATTACHMENT_QUERY_FIELDS,
+    ],
     "query",
   );
   const normalized = {
@@ -1030,6 +1072,8 @@ function normalizeQuery(query) {
     clip: null,
     role: null,
     tag: null,
+    asset: null,
+    attachment_slot: null,
     limit: DEFAULT_TARGET_LIMIT,
     cursor: null,
     mesh: null,
@@ -1068,11 +1112,17 @@ function normalizeQuery(query) {
       normalized[field] = requireAnnotationLabel(object[field], `query.${field}`);
     }
   }
-  const meshFields = MESH_QUERY_FIELDS.filter(
+  if (Object.hasOwn(object, "asset")) normalized.asset = requireId(object.asset, "query.asset");
+  // `slot` narrows the attachment page unless `attachment` asks for weights,
+  // so one field name never means two filters at once.
+  if (Object.hasOwn(object, "slot") && !Object.hasOwn(object, "attachment")) {
+    normalized.attachment_slot = requireId(object.slot, "query.slot");
+  }
+  const meshFields = ["attachment", "vertices", "cursor"].filter(
     (key) => Object.hasOwn(object, key) && !(key === "cursor" && typeof object.cursor === "string"),
   );
   if (typeof object.cursor === "string") {
-    for (const key of ["slot", "attachment", "vertices"]) {
+    for (const key of ["attachment", "vertices"]) {
       if (Object.hasOwn(object, key)) {
         fail(
           "invalid_argument",
@@ -1125,6 +1175,17 @@ function normalizeQuery(query) {
     fail("invalid_argument", "query.clip is required to select clip events", {
       path: "query.clip",
     });
+  }
+  const attachmentFilters = ["asset", "attachment_slot"].filter(
+    (key) => normalized[key] !== null,
+  );
+  if (attachmentFilters.length > 0 && !kinds.includes("attachment")) {
+    const field = attachmentFilters[0] === "asset" ? "asset" : "slot";
+    fail(
+      "invalid_argument",
+      `query.${field} is only meaningful when kind attachment is requested`,
+      { path: `query.${field}` },
+    );
   }
   normalized.kinds = kinds;
   return normalized;
@@ -1290,6 +1351,37 @@ function targetEntry(kind, entry, extra) {
         dark_tint: entry.dark_tint ?? null,
         attachments: extra?.attachments ?? [],
       };
+    case "attachment": {
+      const record = isPlainObject(entry.kind) ? entry.kind : null;
+      const pivot = isPlainObject(entry.pivot) ? entry.pivot : null;
+      const size = record !== null && isPlainObject(record.size) ? record.size : null;
+      return {
+        kind,
+        id: entry.id,
+        name: typeof entry.name === "string" ? entry.name : "",
+        slot: extra?.slot ?? null,
+        skin: extra?.skin ?? null,
+        // `type` is the attachment kind (image, mesh, rect...), so a caller can
+        // tell a region-bearing image from one whose artwork comes from UVs.
+        type: record === null ? null : (record.kind ?? null),
+        asset: record === null ? null : (record.asset ?? null),
+        region: record !== null && isArray(record.region) ? [...record.region] : null,
+        size: size === null ? null : { x: size.x, y: size.y },
+        pivot:
+          pivot === null
+            ? null
+            : {
+                offset: {
+                  x: isPlainObject(pivot.offset) ? pivot.offset.x : 0,
+                  y: isPlainObject(pivot.offset) ? pivot.offset.y : 0,
+                },
+                rotation_rad: typeof pivot.rotation_rad === "number" ? pivot.rotation_rad : 0,
+              },
+        // The quad the attachment draws, in rig units around its pivot, so a
+        // reader sees placement without re-deriving the rotation.
+        quad: attachmentQuad(size, pivot),
+      };
+    }
     case "layer":
       return {
         kind,
@@ -1337,6 +1429,27 @@ function targetEntry(kind, entry, extra) {
   }
 }
 
+/** Four world-space corners of the quad an attachment draws, or null. */
+function attachmentQuad(size, pivot) {
+  if (size === null || pivot === null) return null;
+  const halfX = size.x / 2;
+  const halfY = size.y / 2;
+  const rotation = typeof pivot.rotation_rad === "number" ? pivot.rotation_rad : 0;
+  const cos = Math.cos(rotation);
+  const sin = Math.sin(rotation);
+  const offsetX = isPlainObject(pivot.offset) ? pivot.offset.x : 0;
+  const offsetY = isPlainObject(pivot.offset) ? pivot.offset.y : 0;
+  return [
+    [-halfX, -halfY],
+    [halfX, -halfY],
+    [halfX, halfY],
+    [-halfX, halfY],
+  ].map(([x, y]) => ({
+    x: offsetX + x * cos - y * sin,
+    y: offsetY + x * sin + y * cos,
+  }));
+}
+
 function collectKind(document, kind, query, attachments) {
   if (kind === "annotation") {
     return annotationEntries(document, query.role, query.tag).map((entry) =>
@@ -1353,6 +1466,12 @@ function collectKind(document, kind, query, attachments) {
         targetEntry("event", event, { clip: query.clip, index }),
       )
       .sort((left, right) => left.index - right.index);
+  }
+  if (kind === "attachment") {
+    return entriesOf(document, "attachment")
+      .filter((entry) => query.asset === null || entry.kind?.asset === query.asset)
+      .filter((entry) => query.attachment_slot === null || entry.slot === query.attachment_slot)
+      .map((entry) => targetEntry("attachment", entry, { slot: entry.slot, skin: entry.skin }));
   }
   const entries = entriesOf(document, kind);
   if (kind === "slot") {
@@ -1532,6 +1651,10 @@ const CREATE_FIELDS = Object.freeze({
   layer: ["id", "name", "visible", "locked", "mask"],
   event: ["id", "time_s", "payload"],
   clip_mask: ["id", "name", "bone", "polygon", "first", "last", "invert"],
+  // An image attachment is created from the same fields the record and the
+  // placement command carry, so separate PNGs and packed regions share one
+  // create path.
+  attachment: ["slot", "id", "name", "asset", "region", "pivot", "size"],
 });
 
 const UPDATE_FIELDS = Object.freeze({
@@ -1550,6 +1673,9 @@ const UPDATE_FIELDS = Object.freeze({
   layer: ["name", "visible", "locked", "mask"],
   event: ["time_s", "payload"],
   clip_mask: ["name", "bone", "polygon", "first", "last", "invert"],
+  // A pivot, region or size edit keeps the artwork where it is; `slot` moves
+  // the record unchanged to another slot of its owning skin.
+  attachment: ["name", "region", "pivot", "size", "slot"],
 });
 
 /// Slot source-compositing modes in schema order. `normal` is the documented
@@ -1561,6 +1687,8 @@ const OP_FIELDS = Object.freeze({
   update: ["op", "kind", "clip", "id", "fields"],
   delete: ["op", "kind", "clip", "id"],
   duplicate: ["op", "kind", "id", "newId", "name"],
+  // One ordered list of every slot id; the first becomes the lowest draw order.
+  set_slot_order: ["op", "order"],
 });
 
 /**
@@ -1585,7 +1713,8 @@ function normalizeOperation(value, index) {
   const op = requireString(object.op, `operations[${index}].op`);
   const isAnnotation = Object.hasOwn(ANNOTATION_OP_FIELDS, op);
   const isBuild = op === "build_skeleton";
-  if (!isAnnotation && !isBuild && !Object.hasOwn(OP_FIELDS, op)) {
+  const isSlotOrder = op === "set_slot_order";
+  if (!isAnnotation && !isBuild && !isSlotOrder && !Object.hasOwn(OP_FIELDS, op)) {
     fail(
       "unsupported_operation",
       `operations[${index}].op "${op}" is not one of ${[...ownKeys(OP_FIELDS), ...ownKeys(ANNOTATION_OP_FIELDS), "build_skeleton"].join(", ")}`,
@@ -1603,6 +1732,12 @@ function normalizeOperation(value, index) {
       if (!Object.hasOwn(object, key)) {
         fail("invalid_argument", `${path}.${key} is required`, { path: `${path}.${key}` });
       }
+    }
+    return { op, kind: null, clip: null, object, path };
+  }
+  if (isSlotOrder) {
+    if (!Object.hasOwn(object, "order")) {
+      fail("invalid_argument", `${path}.order is required`, { path: `${path}.order` });
     }
     return { op, kind: null, clip: null, object, path };
   }
@@ -2741,6 +2876,284 @@ function deleteEvent(document, clipId, eventId, path) {
   return { clip, event };
 }
 
+/** Slot group that owns `slotId` in any skin, or null. */
+function slotGroupOf(document, slotId) {
+  for (const skin of readCollection(document, ["skins"])) {
+    if (!isPlainObject(skin) || !isArray(skin.slots)) continue;
+    for (const group of skin.slots) {
+      if (isPlainObject(group) && group.slot === slotId) return group;
+    }
+  }
+  return null;
+}
+
+/** Locate one attachment record by document-wide id, with its owning group. */
+function findAttachmentRecord(document, id, path) {
+  const matches = [];
+  for (const skin of readCollection(document, ["skins"])) {
+    if (!isPlainObject(skin) || !isArray(skin.slots)) continue;
+    for (const group of skin.slots) {
+      if (!isPlainObject(group) || !isArray(group.attachments)) continue;
+      for (const attachment of group.attachments) {
+        if (isPlainObject(attachment) && attachment.id === id) {
+          matches.push({ attachment, group });
+        }
+      }
+    }
+  }
+  if (matches.length === 0) fail("not_found", `attachment "${id}" does not exist`, { kind: "attachment", id, path });
+  if (matches.length > 1) {
+    fail("ambiguous_id", `attachment id "${id}" appears ${matches.length} times`, {
+      kind: "attachment",
+      id,
+      path,
+      matches: matches.length,
+    });
+  }
+  return matches[0];
+}
+
+/** The `[x, y, width, height]` source-pixel region a region edit carries. */
+function normalizeAttachmentRegion(value, path) {
+  if (value === null) return null;
+  const list = requireArray(value, path);
+  if (list.length !== 4) fail("invalid_value", `${path} must hold four numbers`, { path });
+  return list.map((entry, index) => {
+    const number = requireFiniteNumber(entry, `${path}[${index}]`);
+    if (!Number.isInteger(number) || number < 0 || number > 65535) {
+      fail("invalid_value", `${path}[${index}] must be a whole number in 0..=65535`, {
+        path: `${path}[${index}]`,
+      });
+    }
+    return number;
+  });
+}
+
+/** One positive displayed size in rig units. */
+function normalizeAttachmentSize(value, path) {
+  const object = requireObject(value, path);
+  rejectUnknownKeys(object, ["x", "y"], path);
+  const x = requireFiniteNumber(object.x, `${path}.x`);
+  const y = requireFiniteNumber(object.y, `${path}.y`);
+  if (!(x > 0) || !(y > 0)) {
+    fail("invalid_value", `${path} must be positive`, { path });
+  }
+  return { x, y };
+}
+
+/** The pivot offset and rotation an attachment carries. */
+function normalizeAttachmentPivot(value, path) {
+  const object = requireObject(value, path);
+  rejectUnknownKeys(object, ["offset", "rotation_rad"], path);
+  const offset = requireObject(object.offset, `${path}.offset`);
+  rejectUnknownKeys(offset, ["x", "y"], `${path}.offset`);
+  const rotation =
+    object.rotation_rad === undefined
+      ? 0
+      : requireFiniteNumber(object.rotation_rad, `${path}.rotation_rad`);
+  return {
+    offset: {
+      x: requireFiniteNumber(offset.x, `${path}.offset.x`),
+      y: requireFiniteNumber(offset.y, `${path}.offset.y`),
+    },
+    rotation_rad: rotation,
+  };
+}
+
+/** Create one whole-image or packed-region image attachment. */
+function createAttachment(document, value, path) {
+  const fields = requireObject(value, `${path}.value`);
+  rejectUnknownKeys(fields, CREATE_FIELDS.attachment, `${path}.value`);
+  const slotId = requireId(fields.slot, `${path}.value.slot`);
+  const id = requireId(fields.id, `${path}.value.id`);
+  const asset = requireId(fields.asset, `${path}.value.asset`);
+  assertSlotExists(document, slotId, `${path}.value.slot`);
+  assertUnusedId(document, "attachment", id, `${path}.value.id`, "duplicate_id");
+  const group = slotGroupOf(document, slotId);
+  if (group === null) {
+    fail("not_found", `slot "${slotId}" has no skin group`, {
+      kind: "slot",
+      id: slotId,
+      path: `${path}.value.slot`,
+    });
+  }
+  const region = Object.hasOwn(fields, "region")
+    ? normalizeAttachmentRegion(fields.region, `${path}.value.region`)
+    : null;
+  const size = normalizeAttachmentSize(fields.size, `${path}.value.size`);
+  const pivot = Object.hasOwn(fields, "pivot")
+    ? normalizeAttachmentPivot(fields.pivot, `${path}.value.pivot`)
+    : { offset: { x: 0, y: 0 }, rotation_rad: 0 };
+  const attachment = {
+    id,
+    name: typeof fields.name === "string" ? fields.name : "",
+    pivot,
+    kind: { kind: "image", asset, region, size },
+  };
+  if (!isArray(group.attachments)) group.attachments = [];
+  group.attachments.push(attachment);
+  return { id, slot: slotId };
+}
+
+/** Edit an image attachment's region, pivot, size or owning slot. */
+function updateAttachment(document, id, fields, path) {
+  const value = requireObject(fields, `${path}.fields`);
+  rejectUnknownKeys(value, UPDATE_FIELDS.attachment, `${path}.fields`);
+  const { attachment, group } = findAttachmentRecord(document, id, `${path}.id`);
+  if (!Object.hasOwn(value, "region") && !Object.hasOwn(value, "pivot") && !Object.hasOwn(value, "size") && !Object.hasOwn(value, "slot") && !Object.hasOwn(value, "name")) {
+    fail("invalid_argument", `${path}.fields must name at least one attachment field`, {
+      path: `${path}.fields`,
+    });
+  }
+  if (Object.hasOwn(value, "name")) {
+    attachment.name = requireString(value.name, `${path}.fields.name`);
+  }
+  if (Object.hasOwn(value, "slot")) {
+    moveAttachment(document, attachment, group, requireId(value.slot, `${path}.fields.slot`), path);
+  }
+  const changesGeometry =
+    Object.hasOwn(value, "region") ||
+    Object.hasOwn(value, "pivot") ||
+    Object.hasOwn(value, "size");
+  if (!changesGeometry) return { id, slot: currentSlotOf(document, attachment) };
+  if (!isPlainObject(attachment.kind) || attachment.kind.kind !== "image") {
+    fail("invalid_argument", `attachment "${id}" is not an image attachment`, {
+      kind: "attachment",
+      id,
+      path,
+    });
+  }
+  const kind = attachment.kind;
+  const hadRegion = isArray(kind.region);
+  if (Object.hasOwn(value, "region")) {
+    const region = normalizeAttachmentRegion(value.region, `${path}.fields.region`);
+    if (region === null && hadRegion && !Object.hasOwn(value, "size")) {
+      fail(
+        "invalid_argument",
+        `clearing the region of ${id} needs an explicit displayed size`,
+        { kind: "attachment", id, path: `${path}.fields.region` },
+      );
+    }
+    kind.region = region;
+  }
+  if (Object.hasOwn(value, "size")) {
+    kind.size = normalizeAttachmentSize(value.size, `${path}.fields.size`);
+  }
+  if (Object.hasOwn(value, "pivot")) {
+    attachment.pivot = normalizeAttachmentPivot(value.pivot, `${path}.fields.pivot`);
+  }
+  return { id, slot: currentSlotOf(document, attachment) };
+}
+
+/** Slot currently holding one attachment record. */
+function currentSlotOf(document, attachment) {
+  for (const skin of readCollection(document, ["skins"])) {
+    if (!isPlainObject(skin) || !isArray(skin.slots)) continue;
+    for (const group of skin.slots) {
+      if (isPlainObject(group) && isArray(group.attachments) && group.attachments.includes(attachment)) {
+        return group.slot;
+      }
+    }
+  }
+  return null;
+}
+
+/** Move one attachment record to another slot, keeping the record untouched. */
+function moveAttachment(document, attachment, group, targetSlotId, path) {
+  const sourceSlot = group.slot;
+  if (targetSlotId === sourceSlot) {
+    fail("invalid_argument", `${path}.fields.slot must differ from the owning slot`, {
+      path: `${path}.fields.slot`,
+    });
+  }
+  assertSlotExists(document, targetSlotId, `${path}.fields.slot`);
+  const target = slotGroupOf(document, targetSlotId);
+  if (target === null) {
+    fail("not_found", `slot "${targetSlotId}" has no skin group`, {
+      kind: "slot",
+      id: targetSlotId,
+      path: `${path}.fields.slot`,
+    });
+  }
+  const kindName = isPlainObject(attachment.kind) ? attachment.kind.kind : null;
+  if (kindName === "linked_mesh") {
+    fail("invalid_argument", `attachment "${attachment.id}" is a linked mesh and keeps its slot`, {
+      kind: "attachment",
+      id: attachment.id,
+      path,
+    });
+  }
+  for (const skin of readCollection(document, ["skins"])) {
+    if (!isPlainObject(skin) || !isArray(skin.slots)) continue;
+    for (const candidate of skin.slots) {
+      if (!isPlainObject(candidate) || !isArray(candidate.attachments)) continue;
+      for (const other of candidate.attachments) {
+        if (isPlainObject(other) && other.kind?.kind === "linked_mesh" && other.kind.source === attachment.id) {
+          fail("invalid_argument", `attachment "${attachment.id}" is the source of a linked mesh and keeps its slot`, {
+            kind: "attachment",
+            id: attachment.id,
+            path,
+          });
+        }
+      }
+    }
+  }
+  if (isArray(target.attachments) && target.attachments.some((entry) => isPlainObject(entry) && entry.id === attachment.id)) {
+    fail("duplicate_id", `slot "${targetSlotId}" already holds attachment "${attachment.id}"`, {
+      kind: "attachment",
+      id: attachment.id,
+      path: `${path}.fields.slot`,
+    });
+  }
+  if (group.default_attachment === attachment.id) {
+    fail("invalid_argument", `attachment "${attachment.id}" is the slot default and keeps its slot`, {
+      kind: "attachment",
+      id: attachment.id,
+      path,
+    });
+  }
+  const slot = readCollection(document, COLLECTIONS.slot).find((entry) => entry.id === sourceSlot);
+  if (isPlainObject(slot) && slot.default_attachment === attachment.id) {
+    fail("invalid_argument", `attachment "${attachment.id}" is the slot default and keeps its slot`, {
+      kind: "attachment",
+      id: attachment.id,
+      path,
+    });
+  }
+  group.attachments.splice(group.attachments.indexOf(attachment), 1);
+  if (!isArray(target.attachments)) target.attachments = [];
+  target.attachments.push(attachment);
+}
+
+/** Assign dense draw order from one ordered list of every slot. */
+function applySlotOrder(document, value, path) {
+  const list = requireArray(value, `${path}.order`);
+  const slots = entriesOf(document, "slot");
+  const known = new Set(slots.map((slot) => slot.id));
+  const order = list.map((entry, index) => requireId(entry, `${path}.order[${index}]`));
+  if (new Set(order).size !== order.length) {
+    fail("invalid_argument", `${path}.order repeats a slot id`, { path: `${path}.order` });
+  }
+  if (order.length !== known.size) {
+    fail(
+      "invalid_argument",
+      `${path}.order must name every slot exactly once (${known.size} slots, ${order.length} named)`,
+      { path: `${path}.order`, expected: known.size, actual: order.length },
+    );
+  }
+  for (const id of order) {
+    if (!known.has(id)) {
+      fail("unknown_id", `${path}.order names unknown slot "${id}"`, {
+        kind: "slot",
+        id,
+        path: `${path}.order`,
+      });
+    }
+  }
+  for (const slot of slots) slot.draw_order = order.indexOf(slot.id);
+  return order;
+}
+
 function applyOperation(document, index, operation) {
   const normalized = normalizeOperation(operation, index);
   const { op, kind, clip, object, path } = normalized;
@@ -2790,6 +3203,11 @@ function applyOperation(document, index, operation) {
     const stored = setObjectAnnotation(document, target, roles, tags);
     return { index, op, kind: target.kind, id: target.id, target, stored };
   }
+  if (op === "set_slot_order") {
+    const changed = applySlotOrder(document, object.order, path);
+    return { index, op, kind: "slot", id: null, order: changed };
+  }
+
 
   if (op === "duplicate") {
     if (idField === null) {
@@ -2829,6 +3247,10 @@ function applyOperation(document, index, operation) {
       case "event": {
         const { event } = createEvent(document, clip, object.value, path);
         return { index, op, kind, id: event.id, clip };
+      }
+      case "attachment": {
+        const attachment = createAttachment(document, object.value, path);
+        return { index, op, kind, id: attachment.id, slot: attachment.slot };
       }
       default:
         return fail("unsupported_operation", `${path}: create does not support kind "${kind}"`, {
@@ -2879,6 +3301,10 @@ function applyOperation(document, index, operation) {
       case "event": {
         const updated = updateEvent(document, clip, requireId(id, `${path}.id`), fields, path);
         return { index, op, kind, id: updated.event.id, clip };
+      }
+      case "attachment": {
+        const updated = updateAttachment(document, requireId(id, `${path}.id`), fields, path);
+        return { index, op, kind, id: updated.id, slot: updated.slot };
       }
       default:
         return fail("unsupported_operation", `${path}: update does not support kind "${kind}"`, {
@@ -3895,6 +4321,64 @@ const TARGETS_DEFS = Object.freeze({
       mask: { $ref: "#/$defs/idOrNull" },
     },
   },
+  // An attachment region is the source-pixel cell the artwork samples; null
+  // samples the whole image. Width and height are the schema's u16 bounds.
+  region: {
+    anyOf: [
+      {
+        type: "array",
+        minItems: 4,
+        maxItems: 4,
+        items: { type: "integer", minimum: 0, maximum: 65535 },
+      },
+      { type: "null" },
+    ],
+  },
+  size: {
+    type: "object",
+    additionalProperties: false,
+    required: ["x", "y"],
+    properties: {
+      x: { type: "number", exclusiveMinimum: 0 },
+      y: { type: "number", exclusiveMinimum: 0 },
+    },
+  },
+  pivot: {
+    type: "object",
+    additionalProperties: false,
+    required: ["offset", "rotation_rad"],
+    properties: {
+      offset: { $ref: "#/$defs/vec2" },
+      rotation_rad: { type: "number" },
+    },
+  },
+  attachmentCreate: {
+    type: "object",
+    additionalProperties: false,
+    required: ["slot", "id", "asset", "size"],
+    properties: {
+      slot: { $ref: "#/$defs/id" },
+      id: { $ref: "#/$defs/id" },
+      name: { type: "string" },
+      asset: { $ref: "#/$defs/id" },
+      region: { $ref: "#/$defs/region" },
+      pivot: { $ref: "#/$defs/pivot" },
+      size: { $ref: "#/$defs/size" },
+    },
+  },
+  attachmentFields: {
+    type: "object",
+    additionalProperties: false,
+    minProperties: 1,
+    properties: {
+      name: { type: "string" },
+      region: { $ref: "#/$defs/region" },
+      pivot: { $ref: "#/$defs/pivot" },
+      size: { $ref: "#/$defs/size" },
+      // A slot field moves the record unchanged to another slot of its skin.
+      slot: { $ref: "#/$defs/id" },
+    },
+  },
   slotCreate: {
     type: "object",
     additionalProperties: false,
@@ -4051,6 +4535,14 @@ const CREATE_CASES = [
     },
   },
   {
+    title: "create attachment",
+    properties: {
+      op: { const: "create" },
+      kind: { const: "attachment" },
+      value: { $ref: "#/$defs/attachmentCreate" },
+    },
+  },
+  {
     title: "create clip event",
     required: ["clip"],
     properties: {
@@ -4058,6 +4550,23 @@ const CREATE_CASES = [
       kind: { const: "event" },
       clip: { $ref: "#/$defs/id" },
       value: { $ref: "#/$defs/eventCreate" },
+    },
+  },
+];
+
+const SLOT_ORDER_CASES = [
+  {
+    title: "set slot order",
+    required: ["order"],
+    properties: {
+      op: { const: "set_slot_order" },
+      order: {
+        type: "array",
+        minItems: 1,
+        maxItems: 512,
+        uniqueItems: true,
+        items: { $ref: "#/$defs/id" },
+      },
     },
   },
 ];
@@ -4106,6 +4615,15 @@ const UPDATE_CASES = [
       kind: { const: "clip_mask" },
       id: { $ref: "#/$defs/id" },
       fields: { $ref: "#/$defs/clipMaskFields" },
+    },
+  },
+  {
+    title: "update attachment",
+    properties: {
+      op: { const: "update" },
+      kind: { const: "attachment" },
+      id: { $ref: "#/$defs/id" },
+      fields: { $ref: "#/$defs/attachmentFields" },
     },
   },
   {
@@ -4203,6 +4721,8 @@ export const SELECT_TARGETS_INPUT_SCHEMA = Object.freeze({
     role: { $ref: "#/$defs/annotationLabel" },
     tag: { $ref: "#/$defs/annotationLabel" },
     slot: { $ref: "#/$defs/id" },
+    // `slot` narrows the attachment page; `asset` narrows it to one texture.
+    asset: { $ref: "#/$defs/id" },
     attachment: { $ref: "#/$defs/id" },
     vertices: {
       type: "array",
@@ -4239,6 +4759,7 @@ export const PATCH_TARGETS_INPUT_SCHEMA = Object.freeze({
           ...DELETE_CASES.map(toOperation),
           ...BUILD_SKELETON_CASES.map(toOperation),
           ...ANNOTATION_CASES.map(toOperation),
+          ...SLOT_ORDER_CASES.map(toOperation),
           toOperation({
             title: "duplicate clip",
             properties: {

@@ -19,9 +19,13 @@
 //!   pose on the stage;
 //! * a crop, an attachment lock and an asset lock each stay atomic, and one undo
 //!   reverses one revision;
-//! * slot reassignment and targeted attachment reads are named gaps: the checks
-//!   assert today's refusal and leave the missing commands to
-//!   `fixtures/assembly/README.md`.
+//! * compact attachment discovery, placement and pivot edits, slot reassignment,
+//!   slot order and save/reopen keep identity, geometry and stacking;
+//! * a placement-only atlas apply writes no dummy change and keeps record bytes,
+//!   and a preview writes neither side.
+//!
+//! The shared commands the first version asserted as gaps are listed in
+//! `fixtures/assembly/README.md`.
 //!
 //! Fixtures are generated under `runs/assembly-fixtures/` (or
 //! `ASSEMBLY_FIXTURE_ROOT`) and a scratch project is copied per case, so nothing
@@ -181,26 +185,22 @@ async function record(name) {
 /**
  * Apply one packed record through `animator_atlas apply`.
  *
- * The tool requires at least one record change beside the placements, so every
- * call restates each region's own untrimmed cell origin. That is an identity
- * adjustment: the record keeps its content and only the document placements are
- * new.
+ * The record is applied exactly as read: an empty `changes` list is allowed
+ * beside placements, so no region is restated as a no-op adjustment. The
+ * returned record bytes are the input bytes, and `preview` proves the same
+ * batch against the live revision without writing either side.
  */
-async function importRecord(tools, { path, sheet, sheetPath, prefix, slots = {} }) {
+async function importRecord(tools, { path, sheet, sheetPath, prefix, slots = {}, preview = false }) {
   const metadata = await record(path);
   const reply = await tools.call("animator_atlas", {
     operation: "apply",
     path,
     base_revision: tools.revision,
+    ...(preview ? { preview: true } : {}),
     sheet,
     sheet_path: sheetPath,
     skin: "default",
-    changes: metadata.regions.map((region) => ({
-      kind: "adjust",
-      asset: region.asset,
-      x: region.x,
-      y: region.y,
-    })),
+    changes: [],
     placements: metadata.regions.map((region) => ({
       attachment: `${prefix}.${region.asset}`,
       slot: slots[region.asset] ?? region.asset,
@@ -208,7 +208,8 @@ async function importRecord(tools, { path, sheet, sheetPath, prefix, slots = {} 
     })),
   });
   assert.equal(reply.ok, true, JSON.stringify(reply));
-  tools.revision = reply.document.revision;
+  assert.equal(reply.applied, !preview, JSON.stringify(reply));
+  if (!preview) tools.revision = reply.document.revision;
   return { reply, metadata };
 }
 
@@ -220,6 +221,20 @@ function assertPlacement(attachment, expected, label) {
   assert.ok(close(attachment.pivot.offset.x, expected.offset_px[0]), `${label} offset.x`);
   assert.ok(close(attachment.pivot.offset.y, expected.offset_px[1]), `${label} offset.y`);
   assert.ok(close(attachment.pivot.rotation_rad, expected.rotation_rad), `${label} rotation`);
+}
+
+/** Every attachment id a document holds, by slot name. */
+function attachmentIdsOf(document) {
+  const ids = new Map();
+  for (const skin of document.skins) {
+    for (const slot of skin.slots) {
+      ids.set(
+        slot.slot,
+        slot.attachments.map((attachment) => attachment.id),
+      );
+    }
+  }
+  return ids;
 }
 
 /** Rotate one point by whole clockwise quarter turns. */
@@ -376,19 +391,30 @@ describe("layered character assembly acceptance", () => {
     const tools = await openAssembly();
     try {
       const layers = fixtures.layers.stacking;
-      await apply(
-        tools,
-        layers.map((layer) => ({
-          type: "create_image_attachment",
-          slot: layer.id,
-          id: `psd.${layer.id}`,
-          name: layer.name,
-          asset: `psd.${layer.id}`,
-          region: null,
-          pivot: { offset: { x: layer.pivot_offset[0], y: layer.pivot_offset[1] }, rotation_rad: 0 },
-          size: { x: layer.size[0], y: layer.size[1] },
+      // One patch creates the whole separate-PNG shape: a whole-image
+      // attachment needs no sheet and no atlas record.
+      const created = await tools.call("animator_patch", {
+        base_revision: tools.revision,
+        operations: layers.map((layer) => ({
+          op: "create",
+          kind: "attachment",
+          value: {
+            slot: layer.id,
+            id: `psd.${layer.id}`,
+            name: layer.name,
+            asset: `psd.${layer.id}`,
+            region: null,
+            pivot: {
+              offset: { x: layer.pivot_offset[0], y: layer.pivot_offset[1] },
+              rotation_rad: 0,
+            },
+            size: { x: layer.size[0], y: layer.size[1] },
+          },
         })),
-      );
+      });
+      assert.equal(created.ok, true, JSON.stringify(created));
+      tools.revision = created.revision;
+
       const listed = await tools.call("animator_assets", { action: "list" });
       assert.equal(listed.ok, true, JSON.stringify(listed));
       const declared = new Set(listed.assets.map((asset) => asset.asset));
@@ -680,7 +706,83 @@ describe("layered character assembly acceptance", () => {
     }
   });
 
-  test("slot reassignment and targeted attachment reads are the named gaps", async () => {
+  test("compact attachment discovery pages by asset, slot and id", async () => {
+    const tools = await openAssembly();
+    try {
+      await importRecord(tools, {
+        path: "atlas/character.json",
+        sheet: "character",
+        sheetPath: "atlas/character.png",
+        prefix: "char",
+      });
+      const document = await tools.snapshot();
+      const expected = [...attachmentsOf(document).entries()].map(([id]) => id).sort();
+
+      // One bounded page replaces a whole-document snapshot: every row names
+      // its slot, skin, asset, region, pivot and the quad it draws.
+      const full = await tools.call("animator_select", { kinds: ["attachment"] });
+      assert.equal(full.ok, true, JSON.stringify(full));
+      assert.deepEqual(full.targets.map((target) => target.id).sort(), expected);
+      const head = full.targets.find((target) => target.id === "char.head");
+      assert.equal(head.slot, "head");
+      assert.equal(head.skin, "default");
+      assert.equal(head.type, "image");
+      assert.equal(head.asset, "character");
+      assert.deepEqual(head.region, fixtures.placements.trimmed.head.region);
+      assert.deepEqual(head.size, {
+        x: fixtures.placements.trimmed.head.size_px[0],
+        y: fixtures.placements.trimmed.head.size_px[1],
+      });
+      assert.equal(head.quad.length, 4);
+
+      // `asset` narrows to one sheet and `slot` to one slot, independently.
+      const byAsset = await tools.call("animator_select", {
+        kinds: ["attachment"],
+        asset: "character",
+      });
+      assert.equal(byAsset.ok, true, JSON.stringify(byAsset));
+      assert.ok(byAsset.targets.every((target) => target.asset === "character"));
+      assert.equal(byAsset.targets.length, fixtures.parts.length);
+
+      const bySlot = await tools.call("animator_select", {
+        kinds: ["attachment"],
+        slot: "arm.R",
+      });
+      assert.equal(bySlot.ok, true, JSON.stringify(bySlot));
+      assert.deepEqual(bySlot.targets.map((target) => target.id), ["char.arm.R"]);
+
+      const byId = await tools.call("animator_select", {
+        kinds: ["attachment"],
+        ids: ["char.leg.L"],
+      });
+      assert.equal(byId.ok, true, JSON.stringify(byId));
+      assert.equal(byId.targets.length, 1);
+      assert.ok(close(byId.targets[0].pivot.rotation_rad, (3 * Math.PI) / 2));
+
+      // A page is bounded and reports a cursor for the rest.
+      const firstPage = await tools.call("animator_select", {
+        kinds: ["attachment"],
+        limit: 2,
+      });
+      assert.equal(firstPage.ok, true, JSON.stringify(firstPage));
+      assert.equal(firstPage.targets.length, 2);
+      assert.equal(firstPage.truncated, true);
+      assert.equal(typeof firstPage.next_cursor, "string");
+      const secondPage = await tools.call("animator_select", {
+        kinds: ["attachment"],
+        limit: 4,
+        cursor: firstPage.next_cursor,
+      });
+      assert.equal(secondPage.ok, true, JSON.stringify(secondPage));
+      const paged = [...firstPage.targets, ...secondPage.targets].map((target) => target.id);
+      assert.equal(new Set(paged).size, paged.length, "pages never overlap");
+      assert.equal(await liveRevision(tools), tools.revision, "reads write nothing");
+    } finally {
+      await tools.close();
+    }
+  });
+
+  test("slot reassignment keeps the record, identity and undo", async () => {
     const tools = await openAssembly();
     try {
       await importRecord(tools, {
@@ -690,40 +792,243 @@ describe("layered character assembly acceptance", () => {
         prefix: "char",
       });
       const before = attachmentsOf(await tools.snapshot()).get("char.head");
-
-      // Today an existing attachment id cannot move between slots: a re-import
-      // into another slot is refused, which is what keeps identity honest until
-      // a dedicated reassignment command exists.
-      const moved = await refusal(tools, "animator_atlas", {
-        operation: "apply",
-        path: "atlas/character.json",
-        base_revision: tools.revision,
-        sheet: "character",
-        skin: "default",
-        changes: [{ kind: "adjust", asset: "head", x: 1, y: 1 }],
-        placements: [{ attachment: "char.head", slot: "back", asset: "head" }],
-      });
-      assert.equal(moved.ok, false, "an attachment cannot be reassigned through a placement");
-      assert.match(JSON.stringify(moved), /already exists in slot head/);
-      assert.equal(await liveRevision(tools), tools.revision, "nothing was written");
-      assert.equal(attachmentsOf(await tools.snapshot()).get("char.head").slot, before.slot);
-
-      // `animator_patch` edits nodes, slots, layers and clips; an attachment edit
-      // is not part of that surface.
-      const patched = await refusal(tools, "animator_patch", {
+      const patched = await tools.call("animator_patch", {
         base_revision: tools.revision,
         operations: [
           { op: "update", kind: "attachment", id: "char.head", fields: { slot: "back" } },
         ],
       });
-      assert.equal(patched.ok, false, "attachments are not patchable objects");
-      assert.equal(await liveRevision(tools), tools.revision);
+      assert.equal(patched.ok, true, JSON.stringify(patched));
+      tools.revision = patched.revision;
 
-      // There is no bounded page that returns a region: the only way to read one
-      // is the whole-document snapshot.
-      const selected = await refusal(tools, "animator_select", { kinds: ["attachment"] });
-      assert.notEqual(selected.ok, true, "attachment is not a select kind");
-      assert.equal(await liveRevision(tools), tools.revision);
+      const after = attachmentsOf(await tools.snapshot()).get("char.head");
+      assert.equal(after.slot, "back");
+      assert.equal(after.attachment.id, before.attachment.id);
+      assert.deepEqual(after.attachment.kind, before.attachment.kind, "geometry survives");
+      assert.deepEqual(after.attachment.pivot, before.attachment.pivot);
+
+      // The clip that names the attachment still names it after the move.
+      const selected = await tools.call("animator_select", {
+        kinds: ["attachment"],
+        ids: ["char.head"],
+      });
+      assert.equal(selected.targets[0].slot, "back");
+
+      await undo(tools);
+      assert.equal(attachmentsOf(await tools.snapshot()).get("char.head").slot, "head");
+    } finally {
+      await tools.close();
+    }
+  });
+
+  test("slot order is one patch, one revision and one undo", async () => {
+    const tools = await openAssembly();
+    try {
+      const before = await tools.snapshot();
+      const beforeAttachments = [...attachmentsOf(before).entries()].map(([id, entry]) => [id, entry.attachment]);
+      const reversed = [...before.slots]
+        .sort((left, right) => right.draw_order - left.draw_order)
+        .map((slot) => slot.id);
+      const patched = await tools.call("animator_patch", {
+        base_revision: tools.revision,
+        operations: [{ op: "set_slot_order", order: reversed }],
+      });
+      assert.equal(patched.ok, true, JSON.stringify(patched));
+      tools.revision = patched.revision;
+
+      const after = await tools.snapshot();
+      const ordered = [...after.slots].sort((left, right) => left.draw_order - right.draw_order);
+      assert.deepEqual(ordered.map((slot) => slot.id), reversed);
+      assert.deepEqual(
+        ordered.map((slot) => slot.draw_order),
+        reversed.map((_id, index) => index),
+        "draw order is dense",
+      );
+      assert.deepEqual(
+        [...attachmentsOf(after).entries()].map(([id, entry]) => [id, entry.attachment]),
+        beforeAttachments,
+        "a slot order edit moves no attachment byte",
+      );
+
+      await undo(tools);
+      const restored = await tools.snapshot();
+      assert.deepEqual(
+        [...restored.slots]
+          .sort((left, right) => left.draw_order - right.draw_order)
+          .map((slot) => slot.id),
+        [...before.slots]
+          .sort((left, right) => left.draw_order - right.draw_order)
+          .map((slot) => slot.id),
+      );
+    } finally {
+      await tools.close();
+    }
+  });
+
+  test("a placement-only apply writes no dummy change and keeps record bytes", async () => {
+    const tools = await openAssembly();
+    try {
+      const recordPath = join(tools.root, "atlas/character.json");
+      const beforeBytes = await readFile(recordPath, "utf8");
+      const preview = await importRecord(tools, {
+        path: "atlas/character.json",
+        sheet: "character",
+        sheetPath: "atlas/character.png",
+        prefix: "char",
+        preview: true,
+      });
+      assert.equal(preview.reply.preview, true);
+      assert.equal(preview.reply.applied, false);
+      assert.deepEqual(preview.reply.changes, []);
+      assert.equal(await liveRevision(tools), tools.revision, "preview writes nothing");
+      assert.equal(await readFile(recordPath, "utf8"), beforeBytes, "preview keeps the record");
+
+      const applied = await importRecord(tools, {
+        path: "atlas/character.json",
+        sheet: "character",
+        sheetPath: "atlas/character.png",
+        prefix: "char",
+      });
+      assert.equal(applied.reply.applied, true);
+      assert.deepEqual(applied.reply.changes, []);
+      assert.equal(await readFile(recordPath, "utf8"), beforeBytes, "the record is unchanged");
+      const attachments = attachmentsOf(await tools.snapshot());
+      for (const [asset, expected] of Object.entries(fixtures.placements.trimmed)) {
+        assertPlacement(attachments.get(`char.${asset}`).attachment, expected, asset);
+      }
+    } finally {
+      await tools.close();
+    }
+  });
+
+  test("a pivot change keeps the visible artwork in place", async () => {
+    const tools = await openAssembly();
+    try {
+      await importRecord(tools, {
+        path: "atlas/character.json",
+        sheet: "character",
+        sheetPath: "atlas/character.png",
+        prefix: "char",
+      });
+      const document = await tools.snapshot();
+      const head = attachmentsOf(document).get("char.head").attachment;
+      const beforeRect = worldRect(head);
+      const part = fixtures.parts.find((entry) => entry.asset === "head");
+      const source = part.size;
+      const region = head.kind.region;
+      const turns = Math.round(head.pivot.rotation_rad / (Math.PI / 2));
+      // Move the pivot within the untrimmed source: the placement command
+      // derives the offset and size from the new pivot, so the drawn quad is
+      // unchanged while the pivot offset is different.
+      const newPivot = [source[0] / 4, (source[1] * 3) / 4];
+      const preview = await tools.call("animator_apply", {
+        base_revision: tools.revision,
+        preview: true,
+        command: {
+          type: "set_image_attachment_placement",
+          slot: "head",
+          attachment: "char.head",
+          region,
+          source,
+          pivot: newPivot,
+          turns,
+          scale: 1,
+        },
+      });
+      assert.equal(preview.ok, true, JSON.stringify(preview));
+      assert.equal(await liveRevision(tools), tools.revision, "preview writes nothing");
+      assert.deepEqual(
+        attachmentsOf(await tools.snapshot()).get("char.head").attachment,
+        head,
+        "a preview keeps the attachment",
+      );
+
+      await apply(tools, [
+        {
+          type: "set_image_attachment_placement",
+          slot: "head",
+          attachment: "char.head",
+          region,
+          source,
+          pivot: newPivot,
+          turns,
+          scale: 1,
+        },
+      ]);
+      const placed = attachmentsOf(await tools.snapshot()).get("char.head").attachment;
+      // The command derives the offset from the untrimmed source and the new
+      // pivot, so the caller passes source-space numbers only.
+      assert.ok(close(placed.pivot.offset.x, source[0] / 2 - newPivot[0]));
+      assert.ok(close(placed.pivot.offset.y, newPivot[1] - source[1] / 2));
+      assert.deepEqual(placed.kind.region, region);
+      assert.ok(close(placed.kind.size.x, region[2]));
+      assert.ok(close(placed.kind.size.y, region[3]));
+      assert.ok(close(placed.pivot.rotation_rad, (turns * Math.PI) / 2));
+      assert.notDeepEqual(placed.pivot.offset, head.pivot.offset);
+      assert.deepEqual(placed.kind.region, head.kind.region);
+      assert.deepEqual(placed.kind.size, head.kind.size);
+
+      await undo(tools);
+      assert.deepEqual(attachmentsOf(await tools.snapshot()).get("char.head").attachment, head);
+    } finally {
+      await tools.close();
+    }
+  });
+
+  test("save and reopen keep the assembled character", async () => {
+    const tools = await openAssembly();
+    try {
+      await importRecord(tools, {
+        path: "atlas/character.json",
+        sheet: "character",
+        sheetPath: "atlas/character.png",
+        prefix: "char",
+      });
+      await apply(tools, [
+        { type: "set_attachment_slot", slot: "head", attachment: "char.head", target_slot: "back" },
+      ]);
+      const ordered = [...(await tools.snapshot()).slots]
+        .sort((left, right) => right.draw_order - left.draw_order)
+        .map((slot) => slot.id);
+      await apply(tools, [{ type: "set_slot_draw_order", order: ordered }]);
+      const assembled = await tools.snapshot();
+      const placements = [...attachmentsOf(assembled).entries()].map(([id, entry]) => [
+        id,
+        entry.slot,
+        entry.attachment,
+      ]);
+
+      const saved = await tools.call("animator_project", {
+        operation: "save",
+        base_revision: tools.revision,
+        overwrite: true,
+      });
+      assert.equal(saved.ok, true, JSON.stringify(saved));
+      tools.revision = saved.revision ?? tools.revision;
+
+      const reopenedReply = await tools.call("animator_project", {
+        operation: "open",
+        path: "animator.json",
+      });
+      assert.equal(reopenedReply.ok, true, JSON.stringify(reopenedReply));
+      tools.revision = reopenedReply.revision;
+      const reopened = await tools.snapshot();
+      assert.deepEqual(
+        [...attachmentsOf(reopened).entries()].map(([id, entry]) => [id, entry.slot, entry.attachment]),
+        placements,
+        "every attachment, slot binding and placement survives save and reopen",
+      );
+      assert.deepEqual(
+        [...reopened.slots]
+          .sort((left, right) => left.draw_order - right.draw_order)
+          .map((slot) => slot.id),
+        ordered,
+        "the draw order survives save and reopen",
+      );
+
+      const selected = await tools.call("animator_select", { kinds: ["attachment"] });
+      assert.equal(selected.ok, true, JSON.stringify(selected));
+      assert.equal(selected.targets.length, placements.length);
     } finally {
       await tools.close();
     }

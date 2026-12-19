@@ -76,6 +76,11 @@ export const LAUNCHER_FILES = [
  * standalone parametric motion and pose-preset payloads, and `storyboard.mjs`
  * with `storyboard-detail.mjs` plans and details one bounded contact sheet over
  * `frame-selection.mjs`, `image-labels.mjs` and the `comparison.mjs` report.
+ * `psd.mjs` decodes a layered PSD without a browser and replaces the document
+ * as one revision. `atlas.mjs` reads, links, previews and authors atlas
+ * records, and `atlas-segmentation.mjs` is the shared deterministic alpha
+ * segmentation it proposes regions with; the evaluation-only
+ * `atlas-region-eval.mjs` stays out because no shipped module imports it.
  * Every `.mjs` a shipped module imports statically must be listed below: the
  * packer reads this list and refuses a folder that is missing one.
  */
@@ -93,7 +98,9 @@ export const MCP_FILES = [
   "motion-library.mjs",
   "project.mjs",
   "assets.mjs",
+  "psd.mjs",
   "atlas.mjs",
+  "atlas-segmentation.mjs",
   "image-alpha.mjs",
   "parametric-motion.mjs",
   "storyboard.mjs",

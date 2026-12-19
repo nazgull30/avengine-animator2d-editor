@@ -23,6 +23,20 @@ export type ImageView = {
   readonly bitmap: ImageBitmap;
   readonly region: ImageViewRegion;
 };
+
+/** The two byte changes a document lock can refuse. */
+export type ByteAction = "replace" | "remove";
+
+/**
+ * Reason a byte change is refused, or `null` when it may proceed.
+ *
+ * The editor installs one built from the document snapshot, so a locked
+ * texture keeps its bytes without this module knowing what a lock is. The
+ * answer is computed before a decode starts and before any binding moves, so a
+ * refusal changes neither bytes nor history.
+ */
+export type ByteGuard = (id: AssetId, action: ByteAction) => string | null;
+
 type Entry = {
   file: File;
   image: DecodedImage;
@@ -111,6 +125,9 @@ export class ImageAssets {
     };
   }
 
+  /** The document's refusal for replacing this binding's bytes, if any. */
+  private byteGuard: ByteGuard | null = null;
+
   private notify() {
     for (const listener of this.listeners) listener();
   }
@@ -123,12 +140,46 @@ export class ImageAssets {
   blob(id: AssetId): Blob | undefined {
     return this.entries.get(id)?.file;
   }
+  /**
+   * Install the refusal a locked texture answers with, or `null` to lift it.
+   * The editor rebuilds it from every snapshot, so locking and unlocking take
+   * effect on the next byte change without reopening the project.
+   */
+  setByteGuard(guard: ByteGuard | null) {
+    this.byteGuard = guard;
+  }
+
+  /** Reason a byte change is refused right now, or `null` when it may proceed. */
+  byteRefusal(id: AssetId, action: ByteAction): string | null {
+    try {
+      return this.byteGuard?.(id, action) ?? null;
+    } catch {
+      // A guard that cannot answer must never become a reason to lose bytes.
+      return null;
+    }
+  }
+
+  /**
+   * Answer for a locked texture before its bytes are read or replaced.
+   *
+   * A lock covers the file this binding already holds: replacing those bytes
+   * would change the locked texture itself, so the request stops before the
+   * decode, publishes nothing and leaves the previous image in place. A first
+   * binding is not refused, because opening a project binds the bytes its own
+   * document declares.
+   */
+  private refuseReplace(id: AssetId) {
+    if (!this.entries.has(id)) return;
+    const refusal = this.byteRefusal(id, "replace");
+    if (refusal) throw Error(refusal);
+  }
 
   /** Last request wins; a superseded decode returns false and publishes nothing. */
   async load(id: AssetId, file: File): Promise<boolean> {
     if (this.disposed) throw Error("ImageAssets disposed");
     if (!/^[A-Za-z_][A-Za-z0-9_.:-]{0,127}$/.test(id))
       throw Error("invalid AssetId");
+    this.refuseReplace(id);
     const request = Symbol();
     this.started++;
     this.pending.set(id, request);
@@ -167,9 +218,17 @@ export class ImageAssets {
     return true;
   }
 
-  /** Drop one image and its bytes; a pending load for it can no longer publish. */
+  /**
+   * Drop one image and its bytes; a pending load for it can no longer publish.
+   *
+   * A locked texture keeps its file, so the drop is refused with the lock's
+   * reason before anything is released; a pending load for an unlocked asset
+   * can no longer publish.
+   */
   clear(id: AssetId): boolean {
     if (this.disposed) return false;
+    const refusal = this.entries.has(id) ? this.byteRefusal(id, "remove") : null;
+    if (refusal) throw Error(refusal);
     const hadPending = this.pending.delete(id);
     const entry = this.entries.get(id);
     const hadFailure = this.failures.delete(id);

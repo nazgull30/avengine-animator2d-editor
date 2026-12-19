@@ -22,7 +22,17 @@ import {
   useRef,
   useState,
 } from "react";
-import { Maximize2, Minimize2, Minus, Plus, ScanSearch, Search, X } from "lucide-react";
+import {
+  Lock,
+  LockOpen,
+  Maximize2,
+  Minimize2,
+  Minus,
+  Plus,
+  ScanSearch,
+  Search,
+  X,
+} from "lucide-react";
 import type { ImageAssets } from "../imageAssets";
 import type { DecodedRgba } from "../decodedImage";
 import { browserLanguage, subscribeLanguage } from "../renderer/choice";
@@ -43,6 +53,18 @@ import {
   type AtlasSlot,
 } from "./atlasPages";
 import { AtlasAuthoringPanel, type DraftRegion } from "./AtlasAuthoringPanel";
+import { AtlasSuggestionPanel } from "./AtlasSuggestionPanel";
+import {
+  sameRect,
+  suggestRegions,
+  suggestionAttachmentIds,
+  suggestionDeclarationIds,
+  unionRect,
+  type SuggestionCorrection,
+  type SuggestionRect,
+  type SuggestionRegion,
+} from "./atlasSuggestions";
+import type { DeclarationRow } from "./atlasDeclarations";
 import {
   adjustCommand,
   densitySize,
@@ -56,6 +78,17 @@ import {
   type Rect,
   type RegionHandle,
 } from "./atlasAuthoring";
+import {
+  lockedAssetFor,
+  readLockedAssets,
+  textureByteRefusal,
+  toggleTextureLock,
+  type TextureLockDocument,
+} from "./atlasLocks";
+import type {
+  SavedAtlasRecord,
+  SavedDeclaration,
+} from "./atlasRecords";
 import type { Command } from "../session/commands";
 import type { Vec2 } from "../session/types";
 import "./atlasViewer.css";
@@ -97,10 +130,28 @@ export type AtlasViewerEdit = {
   readonly canRedo: boolean;
 };
 
+/**
+ * Staging access for accepted regions with no slot.
+ *
+ * The viewer hands the declarations it accepted to the project, which merges
+ * them into the atlas record the save and the ZIP already carry. Nothing is
+ * attached, and a refusal leaves the staged records untouched.
+ */
+export type AtlasViewerDeclare = (rows: readonly DeclarationRow[], page: {
+  readonly width: number;
+  readonly height: number;
+}) =>
+  | { readonly ok: true; readonly path: string; readonly text: string; readonly added: number }
+  | { readonly ok: false; readonly message: string };
+
 /** Project state the viewer reads; opening it never mutates the document. */
 export type AtlasViewerDocument = {
   readonly skins: readonly AtlasSkin[];
   readonly slots: readonly AtlasSlot[];
+  /** Whole textures the document locks; every region of such a page is
+   * refused by the store, and the viewer names the lock instead of hiding
+   * the refusal. */
+  readonly locked_assets?: readonly string[];
 };
 
 function useLanguage() {
@@ -228,6 +279,54 @@ const COPY = {
     en: "Select a joint, slot or attachment in the editor to highlight its regions here.",
     ru: "Выберите кость, слот или вложение в редакторе, чтобы подсветить их области здесь.",
   },
+  lockTexture: { en: "Lock texture", ru: "Заблокировать текстуру" },
+  unlockTexture: { en: "Unlock texture", ru: "Разблокировать текстуру" },
+  lockedSuffix: { en: " · locked", ru: " · заблокировано" },
+  lockedPage: {
+    en: "This whole texture is locked: every region that samples {asset} keeps its pixels until you unlock it.",
+    ru: "Вся текстура заблокирована: все области, использующие {asset}, сохраняют свои пиксели до разблокировки.",
+  },
+  lockedThroughAlias: {
+    en: "{locked} locks the same file as {asset}; unlocking here removes that lock.",
+    ru: "{locked} блокирует тот же файл, что и {asset}; разблокировка здесь снимет этот замок.",
+  },
+  lockRefusedReplace: {
+    en: "Locked: {asset} keeps its pixels, so the new image was not applied and nothing changed.",
+    ru: "Заблокировано: {asset} сохраняет свои пиксели, поэтому новое изображение не применено и ничего не изменилось.",
+  },
+  lockRefusedRemove: {
+    en: "Locked: {asset} keeps its pixels, so its image was not dropped and nothing changed.",
+    ru: "Заблокировано: {asset} сохраняет свои пиксели, поэтому изображение не удалено и ничего не изменилось.",
+  },
+  lockRefusedAlias: {
+    en: "{locked} locks the same file as {asset}; unlock that texture to change this image.",
+    ru: "{locked} блокирует тот же файл, что и {asset}; разблокируйте эту текстуру, чтобы изменить изображение.",
+  },
+  savedRecords: { en: "Saved atlas records", ru: "Сохранённые записи атласа" },
+  savedNote: {
+    en: "Read-only: the project carries these records beside its document. Nothing is imported and no attachment is created until you open a record yourself.",
+    ru: "Только чтение: проект хранит эти записи рядом с документом. Ничего не импортируется и вложения не создаются, пока вы сами не откроете запись.",
+  },
+  savedPage: {
+    en: "Page: {page} ({size})",
+    ru: "Страница: {page} ({size})",
+  },
+  savedRegions: {
+    en: "{count} region(s) in the record",
+    ru: "{count} областей в записи",
+  },
+  savedUnplacedCount: {
+    en: "{count} unplaced declaration(s)",
+    ru: "{count} объявлений без области",
+  },
+  savedLocked: {
+    en: "{locked} locks this page, so the record is only read here.",
+    ru: "{locked} блокирует эту страницу, поэтому запись здесь только читается.",
+  },
+  savedUnknownPage: { en: "no matching texture", ru: "нет подходящей текстуры" },
+  savedDeclare: { en: "{asset}: {status}", ru: "{asset}: {status}" },
+  savedPlaced: { en: "placed", ru: "размещено" },
+  unplaced: { en: "unplaced", ru: "не размещено" },
 };
 
 function fill(text: string, values: Readonly<Record<string, string | number>>) {
@@ -296,11 +395,13 @@ export function AtlasViewer({
   filename,
   close,
   edit,
+  declare,
   onSelect,
   selectedBone,
   skin,
   selectBone,
   onHighlight,
+  records = [],
 }: {
   images: ImageAssets;
   textures: Readonly<Record<string, string>>;
@@ -309,6 +410,8 @@ export function AtlasViewer({
   close: () => void;
   /** Omitted by read-only mounts, which then hide every authoring control. */
   edit?: AtlasViewerEdit;
+  /** Omitted when the mount cannot stage a project record file. */
+  declare?: AtlasViewerDeclare;
   /** Selection relay; the stage-links work listens instead of duplicating it. */
   onSelect?: (region: AtlasPageRegion | null, asset: string) => void;
   /** Bone the stage or hierarchy has selected, so the page can follow it. */
@@ -319,6 +422,11 @@ export function AtlasViewer({
   selectBone?: (bone: string) => void;
   /** Matching attachments and their bone, for the stage highlight. */
   onHighlight?: (highlight: AtlasHighlight | null) => void;
+  /**
+   * Saved record sidecars the project was opened with, summarised read-only.
+   * Selecting a row reveals its page and rectangle; nothing is imported.
+   */
+  records?: readonly SavedAtlasRecord[];
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const heading = useId();
@@ -375,6 +483,23 @@ export function AtlasViewer({
   const [draft, setDraft] = useState<DraftRegion | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  /**
+   * Alpha suggestions of an unmarked page. The preview is the decoded page
+   * plus an explicit correction list, so merging, splitting, rejecting and
+   * re-bounding a proposal stays declarative and never writes a document.
+   */
+  const [suggesting, setSuggesting] = useState(false);
+  const [corrections, setCorrections] = useState<SuggestionCorrection[]>([]);
+  const [activeHint, setActiveHint] = useState<SuggestionRect | null>(null);
+  const [activeId, setActiveId] = useState<string | null>(null);
+  const [checkedIds, setCheckedIds] = useState<string[]>([]);
+  const [suggestionSlot, setSuggestionSlot] = useState("");
+  /** The record a batch of accepted regions was staged in, if any. */
+  const [declaration, setDeclaration] = useState<{
+    path: string;
+    text: string;
+    added: number;
+  } | null>(null);
   /** `"applied"` is a code so the status follows the interface language. */
   const [message, setMessage] = useState<"applied" | null>(null);
   const [newSlot, setNewSlot] = useState("");
@@ -408,6 +533,54 @@ export function AtlasViewer({
       ? declared.filter((id): id is string => typeof id === "string")
       : [];
   }, [projectDocument]);
+  /**
+   * The document's texture side: the declared file of every asset and the
+   * whole textures it locks. A lock resolved here also covers an asset id
+   * that declares the same file, so the button and the refusal name the lock
+   * the document actually holds.
+   */
+  const lockDocument: TextureLockDocument = useMemo(
+    () => ({ textures, locked_assets: projectDocument?.locked_assets }),
+    [textures, projectDocument],
+  );
+  /** The lock that covers the page on screen, or `null` when it is free. */
+  const pageLock = useMemo(
+    () => (current ? lockedAssetFor(lockDocument, current.asset) : null),
+    [lockDocument, current],
+  );
+  /**
+   * A locked texture keeps its bytes in the browser too: the guard answers
+   * before a replacement is decoded or a binding is dropped, so a refusal
+   * leaves the image, the publish generation and the document untouched.
+   */
+  /**
+   * The last byte change the lock refused on the page in view, and the lock
+   * that refused it.
+   *
+   * The registry answers before a file is decoded, written or stamped, so this
+   * notice is the whole trace of the attempt: a refusal the user cannot see
+   * reads like a click that did nothing. It stays until the page changes, a
+   * byte change publishes or a command applies.
+   */
+  const [refusal, setRefusal] = useState<{
+    asset: string;
+    locked: string;
+    action: "replace" | "remove";
+  } | null>(null);
+  useEffect(() => {
+    images.setByteGuard((id, action) => {
+      const reason = textureByteRefusal(lockDocument, id, action);
+      if (reason) {
+        const locked = lockedAssetFor(lockDocument, id);
+        if (locked) setRefusal({ asset: id, locked, action });
+      }
+      return reason;
+    });
+    return () => images.setByteGuard(null);
+  }, [images, lockDocument]);
+  // A refusal speaks about the page it refused, so leaving that page, unlocking
+  // it, or any successful publish takes the notice away.
+  useEffect(() => setRefusal(null), [current?.asset, generation, pageLock]);
   /** Every asset the document declares or an attachment samples. */
   const assets = useMemo(() => {
     const ids = new Set(Object.keys(textures));
@@ -504,6 +677,14 @@ export function AtlasViewer({
     return isShared(region) ? `${name} · ${region.slotName}` : name;
   };
 
+  const fitted = useRef<{
+    asset: string;
+    width: number;
+    height: number;
+  } | null>(null);
+  /** Set by a person's pan or zoom, so a resize keeps their view. */
+  const handView = useRef(false);
+
   /** Fit the page inside the stage, centred, with a small margin. */
   const fit = useCallback(
     (page: AtlasPage | undefined = current, width = viewport.width, height = viewport.height) => {
@@ -523,6 +704,8 @@ export function AtlasViewer({
         x: (width - page.size.width * zoom) / 2,
         y: (height - page.size.height * zoom) / 2,
       });
+      fitted.current = { asset: page.asset, width, height };
+      handView.current = false;
     },
     [current, viewport],
   );
@@ -590,19 +773,34 @@ export function AtlasViewer({
   // alpha texels are reset by their own effect, so a later viewport measure
   // cannot drop a decode that already finished.
   //
-  // The fit happens once per page, not on every measurement: collapsing the
-  // viewer to its corner chip measures the stage at zero, and returning from
-  // it measures again, so a viewport-driven fit would drop the focused region
-  // and the highlight the stage is showing.
-  const fitted = useRef<string | null>(null);
+  // The fit follows the stage instead of only the page: a stacked narrow viewer
+  // or a resized window gives the stage another rectangle, and keeping the old
+  // magnification would leave a fitted sheet as a blank strip. A person's own
+  // pan or zoom wins and survives a resize, and collapsing to the corner chip
+  // measures a zero stage, which is skipped until the restore measures again.
   useEffect(() => {
     if (!current?.asset || !viewport.width || !viewport.height) return;
-    if (fitted.current === current.asset) return;
-    fitted.current = current.asset;
+    const previous = fitted.current;
+    if (previous?.asset === current.asset) {
+      if (handView.current) return;
+      if (
+        previous.width === viewport.width &&
+        previous.height === viewport.height
+      )
+        return;
+      fit(current, viewport.width, viewport.height);
+      return;
+    }
     setSelected(null);
     setProbe(null);
     setDraft(null);
     setDrawing(false);
+    setSuggesting(false);
+    setCorrections([]);
+    setActiveHint(null);
+    setActiveId(null);
+    setCheckedIds([]);
+    setDeclaration(null);
     fit(current, viewport.width, viewport.height);
   }, [current, viewport.width, viewport.height, fit]);
 
@@ -636,6 +834,42 @@ export function AtlasViewer({
       live = false;
     };
   }, [images, current?.asset, current?.size?.width, current?.size?.height]);
+
+  /**
+   * Segment the page with the shared alpha segmentation module. The proposal
+   * set is a pure function of the decoded texels and the explicit corrections,
+   * so the preview cannot drift from the apply: the same inputs always give the
+   * same proposal ids in the same order, and a refusal keeps its stable code.
+   */
+  const suggestion = useMemo(() => {
+    if (!suggesting || !pixels) return null;
+    try {
+      return {
+        result: suggestRegions(pixels, corrections),
+        problem: null as string | null,
+      };
+    } catch (failure) {
+      return {
+        result: null,
+        problem: failure instanceof Error ? failure.message : String(failure),
+      };
+    }
+  }, [suggesting, pixels, corrections]);
+  const proposed = useMemo(
+    () => suggestion?.result?.regions ?? [],
+    [suggestion],
+  );
+  const activeProposal = useMemo(() => {
+    if (!proposed.length) return null;
+    if (activeHint) {
+      const match = proposed.find((region) => sameRect(region.rect, activeHint));
+      if (match) return match;
+    }
+    return proposed.find((region) => region.id === activeId) ?? null;
+  }, [proposed, activeHint, activeId]);
+  const checkedProposals = proposed.filter((region) =>
+    checkedIds.includes(region.id),
+  );
 
   // A joint picked outside the viewer may own regions on another page. Follow
   // it there and drop the row this viewer had focused, so the highlight is the
@@ -704,6 +938,7 @@ export function AtlasViewer({
 
   const zoomAt = useCallback(
     (next: number, anchorX: number, anchorY: number) => {
+      handView.current = true;
       setView((previous) => {
         const zoom = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, next));
         const scale = zoom / previous.zoom;
@@ -721,6 +956,7 @@ export function AtlasViewer({
     (region: AtlasPageRegion) => {
       const source = region.source;
       if (!source || !viewport.width || !viewport.height) return;
+      handView.current = true;
       const zoom = Math.min(
         MAX_ZOOM,
         Math.max(
@@ -768,6 +1004,8 @@ export function AtlasViewer({
   }
 
   const writable = Boolean(edit);
+  /** A page with no authored region: the only page alpha suggestions serve. */
+  const unmarked = regions.length === 0;
 
   /** Page-space point of a pointer position, without clamping to the page. */
   function pagePoint(x: number, y: number) {
@@ -824,6 +1062,39 @@ export function AtlasViewer({
     return found;
   }
 
+  /**
+   * Reveal one saved declaration without writing anything: a record is a
+   * sidecar, so the page and the selected region change and the document,
+   * its revision and the record bytes stay exactly as they were opened.
+   * An unplaced declaration has no rectangle, so only its page is shown.
+   */
+  function revealSaved(
+    record: SavedAtlasRecord,
+    declaration: SavedDeclaration,
+  ) {
+    if (!record.page) return;
+    const target = pages.find((page) => page.asset === record.page);
+    if (!target) return;
+    setAsset(record.page);
+    const bounds = declaration.bounds;
+    const match =
+      bounds &&
+      target.regions.find(
+        (region) =>
+          region.explicit &&
+          region.source &&
+          region.source.x === bounds.x &&
+          region.source.y === bounds.y &&
+          region.source.width === bounds.width &&
+          region.source.height === bounds.height,
+      );
+    if (match) choose(match);
+    else {
+      setSelected(null);
+      onSelect?.(null, "");
+    }
+  }
+
   /** The document's slots, in authored order, for the slot pickers. */
   function documentSlots() {
     return documentOf(projectDocument).slots;
@@ -849,6 +1120,17 @@ export function AtlasViewer({
     } finally {
       setBusy(false);
     }
+  }
+  /**
+   * Lock or unlock the whole page texture in one revision, through the
+   * document's own asset lock list. A lock reached through an asset id that
+   * declares the same file is removed here too, and every other lock is
+   * kept, so the control never replaces the list with one entry.
+   */
+  function lockPage() {
+    if (!current) return;
+    const next = toggleTextureLock(lockDocument, current.asset);
+    run(next.command);
   }
 
   /** Recognize the drawn or dragged rectangle as one atomic edit. */
@@ -896,6 +1178,130 @@ export function AtlasViewer({
     if (applied) setDraft(null);
   }
 
+  /** Start the preview from the already-decoded texels; nothing is written. */
+  function startSuggestions() {
+    setCorrections([]);
+    setActiveHint(null);
+    setActiveId(null);
+    setCheckedIds([]);
+    setDeclaration(null);
+    setSuggesting(true);
+  }
+
+  function stopSuggestions() {
+    setSuggesting(false);
+    setCorrections([]);
+    setActiveHint(null);
+    setActiveId(null);
+    setCheckedIds([]);
+    setDeclaration(null);
+  }
+
+  function focusSuggestion(region: SuggestionRegion) {
+    setActiveHint(region.rect);
+    setActiveId(region.id);
+  }
+
+  /** Append one declarative correction and point at what it produced. */
+  function correctSuggestion(
+    correction: SuggestionCorrection,
+    hint: SuggestionRect | null,
+  ) {
+    setCorrections((previous) => [...previous, correction]);
+    setActiveHint(hint);
+    setActiveId(null);
+    setCheckedIds([]);
+    setDeclaration(null);
+  }
+
+  function mergeSuggestions() {
+    const chosen = proposed.filter((region) => checkedIds.includes(region.id));
+    if (chosen.length < 2) return;
+    correctSuggestion(
+      { kind: "merge", ids: chosen.map((region) => region.id) },
+      unionRect(chosen),
+    );
+  }
+
+  /**
+   * Apply every kept proposal as one atomic batch: one revision and one undo
+   * step. Only new image attachments are created, so an existing, locked or
+   * whole-page attachment of the page is never rewritten or unlocked.
+   */
+  function applySuggestions() {
+    if (!edit || !current?.size || !proposed.length) return;
+    const slot = suggestionSlot || documentSlots()[0]?.id;
+    if (!slot) {
+      setError(text.noSlot);
+      return;
+    }
+    const taken = new Set(
+      (documentOf(projectDocument).skins as readonly AtlasSkin[]).flatMap(
+        (skin) =>
+          skin.slots.flatMap((slotSkin) =>
+            slotSkin.attachments.map((attachment) => attachment.id),
+          ),
+      ),
+    );
+    const ids = suggestionAttachmentIds(slot, current.asset, proposed.length, taken);
+    const commands = proposed.map((region, index) =>
+      drawCommand({
+        slot,
+        asset: current.asset,
+        attachment: ids[index],
+        rect: region.rect,
+        // An unmarked page declares no density, so the explicit rig size is
+        // its pixel rectangle. No pose, pivot or slot is inferred.
+        size: { x: region.rect.width, y: region.rect.height },
+      }),
+    );
+    if (run({ type: "batch", commands })) stopSuggestions();
+  }
+
+  /**
+   * Keep every accepted proposal as an unplaced declaration.
+   *
+   * No slot is needed and none is invented: the rows go into the atlas record
+   * the project already carries (or a fresh one) as regions the document does
+   * not sample, so nothing is attached and no dummy placement is written. The
+   * staging callback owns the merge, and the normal save and ZIP carry it.
+   */
+  function declareSuggestions() {
+    if (!declare || !current?.size || !proposed.length) return;
+    const ids = suggestionDeclarationIds(current.asset, proposed.length);
+    const rows: DeclarationRow[] = proposed.map((region, index) => ({
+      asset: ids[index],
+      path: textures[current.asset] ?? null,
+      rect: region.rect,
+    }));
+    const result = declare(rows, {
+      width: current.size.width,
+      height: current.size.height,
+    });
+    if (!result.ok) {
+      setError(result.message);
+      return;
+    }
+    setError(null);
+    setDeclaration({
+      path: result.path,
+      text: result.text,
+      added: result.added,
+    });
+  }
+
+  /** The staged record as a file, for a project with no writable folder. */
+  function downloadDeclaration() {
+    if (!declaration) return;
+    const blob = new Blob([declaration.text], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement("a");
+    anchor.href = url;
+    anchor.download = declaration.path.split("/").pop() ?? declaration.path;
+    anchor.click();
+    URL.revokeObjectURL(url);
+  }
+
   // Paint: checkerboard, page bitmap, outlines, labels and the selection.
   useEffect(() => {
     const element = canvas.current;
@@ -929,6 +1335,7 @@ export function AtlasViewer({
         ? "yes"
         : "no";
     element.dataset.caption = selectedRegion ? rowCaption(selectedRegion) : "";
+    element.dataset.textureLock = pageLock ?? "";
 
     const size = current.size;
     if (size) {
@@ -1129,8 +1536,61 @@ export function AtlasViewer({
     } else {
       element.dataset.draft = "";
     }
+
+    // Suggested regions of an unmarked page stay a preview: dashed, colour
+    // coded by confidence and never written. The focused proposal fills, and
+    // every rectangle is labelled with its own confidence.
+    if (size && suggestion?.result) {
+      context.setTransform(ratio, 0, 0, ratio, 0, 0);
+      context.font = "11px system-ui, sans-serif";
+      context.textBaseline = "top";
+      for (const region of suggestion.result.regions) {
+        const x = view.x + region.rect.x * view.zoom;
+        const y = view.y + region.rect.y * view.zoom;
+        const w = Math.max(1, region.rect.width * view.zoom);
+        const h = Math.max(1, region.rect.height * view.zoom);
+        const active = activeProposal?.id === region.id;
+        context.strokeStyle = active
+          ? SELECTED
+          : region.confidence >= 0.75
+            ? OUTLINE
+            : region.confidence >= 0.45
+              ? "#e5c76b"
+              : "#e88b8b";
+        context.lineWidth = active ? 2 : 1.25;
+        context.setLineDash([5, 3]);
+        context.strokeRect(
+          x + 0.75,
+          y + 0.75,
+          Math.max(1, w - 1.5),
+          Math.max(1, h - 1.5),
+        );
+        if (active) {
+          context.fillStyle = "#ffd16622";
+          context.fillRect(x, y, w, h);
+        }
+        const label = `${Math.round(region.confidence * 100)}%`;
+        const textWidth = context.measureText(label).width + 6;
+        if (w >= textWidth && h >= 14) {
+          context.fillStyle = "#101218cc";
+          context.fillRect(x, y, textWidth, 14);
+          context.fillStyle = active ? SELECTED : "#d9dce4";
+          context.fillText(label, x + 3, y + 2);
+        }
+      }
+      context.setLineDash([]);
+      element.dataset.suggestions = String(suggestion.result.regions.length);
+      element.dataset.suggestionActive = activeProposal?.id ?? "";
+      element.dataset.suggestionChecked = String(checkedProposals.length);
+    } else {
+      element.dataset.suggestions = "";
+      element.dataset.suggestionActive = "";
+      element.dataset.suggestionChecked = "0";
+    }
   }, [
+    activeProposal,
     alpha,
+    checkedProposals.length,
     current,
     draft,
     editing,
@@ -1140,11 +1600,13 @@ export function AtlasViewer({
     labels,
     linked,
     outlines,
+    pageLock,
     pixels,
     regions,
     selected,
     selectedRegion,
     skin,
+    suggestion,
     unused.length,
     view,
     viewport,
@@ -1230,7 +1692,7 @@ export function AtlasViewer({
             size: sizeText(current?.size ?? null),
             count: regions.length,
           },
-        );
+        ) + (pageLock ? text.lockedSuffix : "");
 
   return (
     <dialog
@@ -1297,10 +1759,27 @@ export function AtlasViewer({
                     asset: page.asset,
                     size: sizeText(page.size),
                     count: page.regions.length,
-                  })}
+                  }) + (pageLock === page.asset ? text.lockedSuffix : "")}
                 </option>
               ))}
             </select>
+            {/*
+             * A whole-texture lock is one document command, so the store, not
+             * the viewer, decides which edits of this page it protects.
+             */}
+            <button
+              type="button"
+              className="atlasViewerLockToggle"
+              aria-pressed={pageLock !== null}
+              aria-label={pageLock ? text.unlockTexture : text.lockTexture}
+              title={pageLock ? text.unlockTexture : text.lockTexture}
+              data-locked={pageLock ?? ""}
+              disabled={!edit || busy || !current}
+              onClick={lockPage}
+            >
+              {pageLock ? <Lock size={14} /> : <LockOpen size={14} />}
+              {pageLock ? text.unlockTexture : text.lockTexture}
+            </button>
             <label className="atlasViewerSearch">
               <Search size={13} aria-hidden="true" />
               <input
@@ -1451,6 +1930,7 @@ export function AtlasViewer({
                   }
                   const active = drag.current;
                   if (active && active.id === event.pointerId) {
+                    handView.current = true;
                     setView((previous) => ({
                       ...previous,
                       x: active.vx + (event.clientX - active.x),
@@ -1511,6 +1991,27 @@ export function AtlasViewer({
                   );
                 }}
               />
+              {refusal && (
+                <p
+                  className="atlasViewerError"
+                  role="alert"
+                  data-refusal={refusal.action}
+                  data-refusal-asset={refusal.asset}
+                >
+                  {fill(
+                    refusal.action === "replace"
+                      ? text.lockRefusedReplace
+                      : text.lockRefusedRemove,
+                    { asset: refusal.asset },
+                  ) +
+                    (refusal.locked === refusal.asset
+                      ? ""
+                      : ` ${fill(text.lockRefusedAlias, {
+                          locked: refusal.locked,
+                          asset: refusal.asset,
+                        })}`)}
+                </p>
+              )}
               {current.problem && !current.size && (
                 <p className="atlasViewerError" role="alert">
                   {current.path
@@ -1536,6 +2037,98 @@ export function AtlasViewer({
               )}
             </div>
             <aside className="atlasViewerSide">
+              {records.length > 0 && (
+                <section
+                  className="atlasViewerSaved"
+                  aria-label={text.savedRecords}
+                >
+                  <h3>{text.savedRecords}</h3>
+                  <p className="atlasViewerNote">{text.savedNote}</p>
+                  {records.map((record) => (
+                    <div
+                      key={record.path}
+                      className="atlasViewerSavedRecord"
+                      data-saved-record={record.path}
+                      data-saved-page={record.page ?? ""}
+                      data-saved-locked={record.locked ?? ""}
+                    >
+                      <p className="atlasViewerSavedPath" title={record.path}>
+                        {record.path}
+                      </p>
+                      <p className="atlasViewerSavedMeta">
+                        {fill(text.savedPage, {
+                          page: record.page ?? record.image ?? text.savedUnknownPage,
+                          size: sizeText(record.size),
+                        })}
+                        {" · "}
+                        {fill(text.savedRegions, { count: record.regions })}
+                        {record.unplaced > 0
+                          ? ` · ${fill(text.savedUnplacedCount, {
+                              count: record.unplaced,
+                            })}`
+                          : ""}
+                      </p>
+                      {record.locked && (
+                        <p
+                          className="atlasViewerNote"
+                          data-saved-lock={record.locked}
+                        >
+                          {fill(text.savedLocked, { locked: record.locked })}
+                        </p>
+                      )}
+                      {record.issues.map((issue, index) => (
+                        <p className="atlasViewerNote" key={index}>
+                          {issue.message}
+                        </p>
+                      ))}
+                      {record.declarations.length > 0 && (
+                        <ul className="atlasViewerSavedList">
+                          {record.declarations.map((declaration) => (
+                            <li key={declaration.asset}>
+                              <button
+                                type="button"
+                                data-saved-asset={declaration.asset}
+                                data-saved-status={declaration.status}
+                                aria-label={fill(text.savedDeclare, {
+                                  asset: declaration.asset,
+                                  status:
+                                    declaration.status === "unplaced"
+                                      ? text.unplaced
+                                      : text.savedPlaced,
+                                })}
+                                disabled={!record.page}
+                                onClick={() => revealSaved(record, declaration)}
+                              >
+                                <span className="atlasViewerName">
+                                  {declaration.asset}
+                                </span>
+                                <span className="atlasViewerMeta">
+                                  {declaration.path ?? "—"} ·{" "}
+                                  {declaration.status === "unplaced"
+                                    ? text.unplaced
+                                    : declaration.bounds
+                                      ? `${declaration.bounds.x}, ${declaration.bounds.y}, ${declaration.bounds.width} × ${declaration.bounds.height}`
+                                      : text.savedPlaced}
+                                </span>
+                              </button>
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                    </div>
+                  ))}
+                </section>
+              )}
+              {pageLock && (
+                <p className="atlasViewerNote atlasViewerLock" role="status">
+                  {pageLock === current.asset
+                    ? fill(text.lockedPage, { asset: current.asset })
+                    : fill(text.lockedThroughAlias, {
+                        locked: pageLock,
+                        asset: current.asset,
+                      })}
+                </p>
+              )}
               <p className="atlasViewerCount" role="status">
                 {fill(text.count, {
                   shown: shown.length,
@@ -1695,6 +2288,7 @@ export function AtlasViewer({
                   newSlot={newSlot || slots[0]?.id || ""}
                   newSize={newSize}
                   lockedAttachments={lockedAttachments}
+                  lockedAssets={readLockedAssets(lockDocument)}
                   slotAttachments={slotAttachments}
                   onEditing={(value) => {
                     setEditing(value);
@@ -1733,6 +2327,72 @@ export function AtlasViewer({
                     setMessage(null);
                     edit.redo();
                   }}
+                />
+              ) : null}
+              {edit && unmarked && current.size ? (
+                <AtlasSuggestionPanel
+                  language={language}
+                  asset={current.asset}
+                  pageSize={current.size}
+                  slots={slots}
+                  slot={suggestionSlot || slots[0]?.id || ""}
+                  onSlot={setSuggestionSlot}
+                  unavailable={
+                    pixelProblem ?? (pixels ? null : "missing")
+                  }
+                  open={suggesting}
+                  result={suggestion?.result ?? null}
+                  active={activeProposal}
+                  checked={checkedIds}
+                  corrections={corrections.length}
+                  busy={busy}
+                  error={suggestion?.problem ?? error ?? null}
+                  onSuggest={startSuggestions}
+                  onClose={stopSuggestions}
+                  onActive={(id) => {
+                    const region = proposed.find((entry) => entry.id === id);
+                    if (region) focusSuggestion(region);
+                  }}
+                  onCheck={(id, checked) =>
+                    setCheckedIds((previous) =>
+                      checked
+                        ? [...new Set([...previous, id])]
+                        : previous.filter((entry) => entry !== id),
+                    )
+                  }
+                  onMerge={mergeSuggestions}
+                  onSplit={(axis, at) => {
+                    if (!activeProposal) return;
+                    correctSuggestion(
+                      { kind: "split", ids: [activeProposal.id], axis, at },
+                      null,
+                    );
+                  }}
+                  onReject={() => {
+                    if (!activeProposal) return;
+                    correctSuggestion(
+                      { kind: "reject", ids: [activeProposal.id] },
+                      null,
+                    );
+                  }}
+                  onBounds={(rect) => {
+                    if (!activeProposal) return;
+                    correctSuggestion(
+                      { kind: "rect", ids: [activeProposal.id], rect },
+                      rect,
+                    );
+                  }}
+                  onReset={() => {
+                    setCorrections([]);
+                    setActiveHint(null);
+                    setActiveId(null);
+                    setCheckedIds([]);
+                  }}
+                  onApply={applySuggestions}
+                  canDeclare={!!declare}
+                  declaration={declaration}
+                  onDeclare={declareSuggestions}
+                  onDownloadDeclaration={downloadDeclaration}
                 />
               ) : null}
             </aside>

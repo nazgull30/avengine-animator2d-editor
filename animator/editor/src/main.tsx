@@ -110,6 +110,7 @@ import { VariantsDialog } from "./VariantsDialog";
 import { EditingLocks } from "./EditingLocks";
 import { PoseLibrary } from "./PoseLibrary";
 import { LayerManager } from "./LayerManager";
+import { AssemblyPanel } from "./assembly/AssemblyPanel";
 import { layerDocumentCommand } from "./layers";
 import { poseDocumentCommand } from "./poses";
 import { MotionPanel } from "./MotionPanel";
@@ -960,7 +961,10 @@ function AnimatorEditor({
         noteIndex !== null ||
         document.querySelector(".helpGuide[open], .shortcutGuide[open], .videoDialog[open]") ||
         (e.target instanceof Element && e.target.closest(".helpLaunch, .shortcutLaunch, .videoLaunch, .ghostControls")) ||
-        (e.target instanceof Element && e.target.closest(".motionPanel, .clipLibrary dialog, .poseLibrary, .layerManager, .layerLaunch, .atlasViewer")) ||
+        e.target instanceof Element &&
+        e.target.closest(
+          ".motionPanel, .clipLibrary dialog, .poseLibrary, .layerManager, .layerLaunch, .assemblyPanel, .assemblyLaunch, .atlasViewer",
+        ) ||
         e.target instanceof HTMLInputElement ||
         e.target instanceof HTMLSelectElement ||
         e.target instanceof HTMLTextAreaElement ||
@@ -1421,6 +1425,34 @@ function AnimatorEditor({
                     session.apply(revision, layerDocumentCommand(next));
                     report("");
                     refresh(session.snapshot());
+                  }}
+                />
+                <AssemblyPanel
+                  doc={doc}
+                  revision={revision}
+                  skin={skin}
+                  images={images}
+                  imageIds={imageIds}
+                  clip={setup ? null : (clip ?? null)}
+                  time_s={setup ? 0 : time_s}
+                  snapshot={snapshot}
+                  pause={() => play(false)}
+                  onPreview={(ron) =>
+                    setStageDraft(ron ? { ron } : undefined)
+                  }
+                  apply={(command) => {
+                    play(false);
+                    try {
+                      session.apply(revision, command);
+                      report("");
+                      refresh(session.snapshot());
+                      return { ok: true };
+                    } catch (failure) {
+                      const message =
+                        failure instanceof Error ? failure.message : String(failure);
+                      report(message);
+                      return { ok: false, message };
+                    }
                   }}
                 />
                 <em />

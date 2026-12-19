@@ -239,7 +239,7 @@ npm run mcp                        # same entry point
 
 The WebAssembly package it loads is committed; rebuild it only after changing the Rust crates. See the [MCP guide](animator/mcp/README.md).
 
-Set `AVENGINE_ANIMATOR_MCP_PROJECT_ROOT` to an absolute project folder to use `animator_project`, `animator_assets` and `animator_motion_library`; without it those tools answer `project_unavailable`. Native previews need the prebuilt native helper: name it with `AVENGINE_ANIMATOR_NATIVE_PREVIEW`, put `avengine-animator-native-preview` on `PATH`, or build it in this checkout, and set `AVENGINE_ANIMATOR_NATIVE_PREVIEW_ROOT` to the folder whose documents it may render. Discovery reads only host configuration, this install's own build directories and `PATH`, never a tool argument or a project, so an opened project cannot make the server run a binary it shipped; `node animator/mcp/native-preview-discovery.mjs` prints what was found or the paths it searched. See [the retirement record](docs/bridge-retirement-audit.md) for the handoff and limits.
+Set `AVENGINE_ANIMATOR_MCP_PROJECT_ROOT` to an absolute project folder to use `animator_project`, `animator_assets`, `animator_psd` and `animator_motion_library`; without it those tools answer `project_unavailable`.
 
 </details>
 
