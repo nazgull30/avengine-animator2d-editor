@@ -21,14 +21,18 @@
 //! * chain parenting with `set_node_parent` keeps the moved subtree's rest pose,
 //!   refuses cycles, missing parents and locked bones atomically, and undoes as
 //!   one step;
-//! * a joint edit with the editor's bound or unbound rest flag writes the pose
-//!   the numbers say and leaves `rest` alone when unbound;
-//! * mirroring the base pose rewrites only `local`, so `rest` and the clip stay
-//!   byte-identical while every world matches the independent mirror;
+//! * the typed `set_node_pose` command binds or keeps the rest pose as asked,
+//!   and `keep_world` preserves the direct children's sampled worlds;
+//! * `mirror_nodes` rewrites only the locals the editor's rig mirror changes,
+//!   keeps `rest` and the clip byte-identical, and re-binds `rest` on request;
 //! * creating a part binds it at the pivot the numbers say without moving the
-//!   rest pose; a pivot edit moves only the artwork;
-//! * locks refuse joint, mirror and pivot writes atomically, and the gaps that
-//!   remain are asserted as today's refusals.
+//!   rest pose, `set_slot_default_attachment` selects it atomically, and
+//!   `set_attachment_pivot` moves only the artwork;
+//! * locks refuse typed placement, pose, mirror and pivot writes atomically,
+//!   real negative cases leave the revision untouched, and every accepted
+//!   edit undoes as one step;
+//! * the attachment patch operations reach the same creation and pivot store
+//!   and refuse an unknown attachment without writing a revision.
 //!
 //! Run with: node --test animator/mcp/tests/standalone-skeleton-editing.mjs
 
@@ -258,39 +262,50 @@ describe("skeleton editing fixtures", { concurrency: false }, () => {
     });
   });
 
-  test("a joint edit binds or keeps the rest pose exactly as the editor flag says", async () => {
+  test("a joint pose edit binds or keeps the rest pose and can preserve its chain", async () => {
     const bound = fixture("edit", "organic", "spine", "0.7", "0.1", "20", "1.2", "0.8", "1");
     await withRig("organic", async (tools) => {
-      const nodes = tools.document.skeleton.nodes.map((entry) =>
-        entry.id === "spine" ? bound.node : entry,
-      );
       const applied = await tools.apply({
-        type: "replace_document",
-        document: withNodes(tools.document, nodes),
+        type: "set_node_pose",
+        node: "spine",
+        local: bound.node.local,
+        rest: bound.node.rest,
       });
       assert.equal(applied.isError, false, JSON.stringify(applied.body));
       assertWorlds(nodeWorlds(await tools.sample()), bound.local, "bound joint");
       const spine = (await tools.snapshot()).skeleton.nodes.find(
         (entry) => entry.id === "spine",
       );
-      assertTransform(spine.rest, bound.node.rest, "Copy local to rest binds the pose");
+      assertTransform(spine.rest, bound.node.rest, "a rest write binds the pose");
+      await tools.undo();
+      assert.deepEqual(await tools.snapshot(), tools.document, "bound joint undo");
     });
 
-    const loose = fixture("edit", "organic", "spine", "0.7", "0.1", "20", "1.2", "0.8", "0");
-    await withRig("organic", async (tools) => {
-      const nodes = tools.document.skeleton.nodes.map((entry) =>
-        entry.id === "spine" ? loose.node : entry,
-      );
-      await tools.apply({
-        type: "replace_document",
-        document: withNodes(tools.document, nodes),
+    const loose = fixture("edit", "rigid", "fore", "1.2", "0.1", "20", "1.2", "1.2", "0");
+    await withRig("rigid", async (tools) => {
+      const beforeWorlds = nodeWorlds(await tools.sample());
+      const children = tools.document.skeleton.nodes
+        .filter((entry) => entry.parent === "fore")
+        .map((entry) => entry.id);
+      assert.ok(children.length > 0, "the rigid forearm has a child to preserve");
+      const applied = await tools.apply({
+        type: "set_node_pose",
+        node: "fore",
+        local: loose.node.local,
+        keep_world: true,
       });
-      assertWorlds(nodeWorlds(await tools.sample()), loose.local, "unbound joint");
-      const spine = (await tools.snapshot()).skeleton.nodes.find(
-        (entry) => entry.id === "spine",
+      assert.equal(applied.isError, false, JSON.stringify(applied.body));
+      const afterWorlds = nodeWorlds(await tools.sample());
+      assertWorld(afterWorlds.get("fore"), loose.local.fore, "unbound joint");
+      for (const id of children) {
+        assertWorld(afterWorlds.get(id), beforeWorlds.get(id), `keep_world ${id}`);
+      }
+      const fore = (await tools.snapshot()).skeleton.nodes.find(
+        (entry) => entry.id === "fore",
       );
-      const original = tools.document.skeleton.nodes.find((entry) => entry.id === "spine");
-      assertTransform(spine.rest, original.rest, "an unbound edit keeps rest");
+      assertTransform(fore.rest, loose.node.rest, "an unbound edit keeps rest");
+      await tools.undo();
+      assert.deepEqual(await tools.snapshot(), tools.document, "unbound joint undo");
     });
   });
 
@@ -373,6 +388,37 @@ describe("skeleton editing fixtures", { concurrency: false }, () => {
     });
   });
 
+  test("typed mirror rewrites the editor's reflected locals and keeps rest and clips", async () => {
+    const expected = fixture("mirror", "organic", "x");
+    await withRig("organic", async (tools) => {
+      const original = clone(tools.document);
+      const applied = await tools.apply({ type: "mirror_nodes", axis: "x" });
+      assert.equal(applied.isError, false, JSON.stringify(applied.body));
+      const mirrored = await tools.snapshot();
+      for (const [index, node] of mirrored.skeleton.nodes.entries()) {
+        const before = original.skeleton.nodes[index];
+        if (node.id === "neck") {
+          assertTransform(node.local, expected.nodes[index].local, "typed mirror wrote neck local");
+        } else if (node.id !== "root") {
+          assert.deepEqual(node.local, before.local, `typed mirror left ${node.id} local`);
+        }
+        assert.deepEqual(node.rest, before.rest, `typed mirror kept ${node.id} rest`);
+      }
+      assert.deepEqual(mirrored.clips, original.clips, "typed mirror kept every clip key");
+      await tools.undo();
+      assert.deepEqual(await tools.snapshot(), original, "typed mirror undo");
+
+      const rebound = await tools.apply({ type: "mirror_nodes", axis: "x", rest: "local" });
+      assert.equal(rebound.isError, false, JSON.stringify(rebound.body));
+      const after = await tools.snapshot();
+      const neck = after.skeleton.nodes.find((node) => node.id === "neck");
+      const expectedNeck = expected.nodes.find((node) => node.id === "neck");
+      assertTransform(neck.rest, expectedNeck.local, "typed mirror re-binds the neck rest");
+      await tools.undo();
+      assert.deepEqual(await tools.snapshot(), original, "typed mirror rest undo");
+    });
+  });
+
   test("binding a part keeps the rest pose and lands on the independent pivot", async () => {
     const expected = fixture("bind", "rigid", "palm", "0.35", "0.25", "30", "0.9", "0.7");
     await withRig("rigid", async (tools) => {
@@ -388,18 +434,11 @@ describe("skeleton editing fixtures", { concurrency: false }, () => {
         size: expected.size,
       });
       assert.equal(created.isError, false, JSON.stringify(created.body));
-      // The editor selects the new default part through one whole-document write.
-      const createdDocument = await tools.snapshot();
       const selected = await tools.apply({
-        type: "replace_document",
-        document: {
-          ...createdDocument,
-          slots: createdDocument.slots.map((slot) =>
-            slot.id === "palm" ? { ...slot, default_attachment: "bound.art" } : slot,
-          ),
-        },
+        type: "set_slot_default_attachment",
+        slot: "palm",
+        attachment: "bound.art",
       });
-      assert.equal(selected.isError, false, JSON.stringify(selected.body));
       const sample = await tools.sample();
       assertWorld(
         slotWorlds(sample).get("bound.art").attachment_world,
@@ -422,7 +461,7 @@ describe("skeleton editing fixtures", { concurrency: false }, () => {
       const expected = fixture("pivot", rig, attachment.id, "0.45", "-0.3", "55");
       await withRig(rig, async (tools) => {
         const applied = await tools.apply({
-          type: "set_image_attachment_region",
+          type: "set_attachment_pivot",
           slot: slot.id,
           attachment: attachment.id,
           pivot: expected.pivot,
@@ -517,23 +556,143 @@ describe("skeleton editing fixtures", { concurrency: false }, () => {
     });
   });
 
-  test("the missing shared commands are still refused", async () => {
+  test("typed skeleton commands refuse real negative cases atomically", async () => {
+    const local = {
+      translation: { x: 0.1, y: 0.2 },
+      rotation_rad: 0,
+      scale: { x: 1, y: 1 },
+    };
+    const pivot = { offset: { x: 0, y: 0 }, rotation_rad: 0 };
+    await withRig("asymmetric", async (tools) => {
+      const before = await tools.snapshot();
+      const revision = tools.revision;
+      for (const [command, code, label] of [
+        [{ type: "add_node", id: "shin.L", parent: "root", local }, "invalid_argument", "duplicate id"],
+        [{ type: "add_node", id: "orphan", parent: "ghost", local }, "unknown_id", "unknown parent"],
+        [{ type: "set_node_pose", node: "ghost", local }, "unknown_id", "unknown pose node"],
+        [{ type: "mirror_nodes", axis: "x", nodes: ["ghost"] }, "unknown_id", "unknown mirror node"],
+        [
+          { type: "set_attachment_pivot", slot: "shin.L", attachment: "ghost", pivot },
+          "unknown_id",
+          "unknown pivot attachment",
+        ],
+        [
+          { type: "set_slot_default_attachment", slot: "shin.L", attachment: "thigh.L.art" },
+          "invalid_argument",
+          "part outside the slot",
+        ],
+      ]) {
+        const refused = await tools.apply(command);
+        assert.equal(refused.isError, true, `${label} was accepted`);
+        assert.equal(refused.body.error.code, code, label);
+        assert.equal(tools.revision, revision, `${label} advanced the revision`);
+      }
+
+      const locks = fixture("locks", "asymmetric");
+      const locked = await tools.apply({
+        type: "batch",
+        commands: [
+          { type: "set_locked_bones", nodes: locks.bones },
+          { type: "set_locked_attachments", attachments: locks.attachments },
+        ],
+      });
+      assert.equal(locked.isError, false, JSON.stringify(locked.body));
+      const lockedRevision = tools.revision;
+      const rig = fixture("document", "asymmetric");
+      const attachment = locks.attachments[0];
+      const owner = rig.skins
+        .flatMap((skin) => skin.slots)
+        .find((group) => group.attachments.some((entry) => entry.id === attachment));
+      assert.ok(owner, `locked attachment ${attachment} belongs to a slot`);
+      for (const [command, label] of [
+        [{ type: "add_node", id: "locked_child", parent: locks.bones[0], local }, "locked parent"],
+        [{ type: "set_node_pose", node: locks.bones[0], local }, "locked pose"],
+        [
+          { type: "set_attachment_pivot", slot: owner.slot, attachment, pivot },
+          "locked pivot",
+        ],
+      ]) {
+        const refused = await tools.apply(command);
+        assert.equal(refused.isError, true, `${label} was accepted`);
+        assert.equal(refused.body.error.code, "invalid_argument", label);
+        assert.equal(tools.revision, lockedRevision, `${label} advanced the revision`);
+      }
+      await tools.undo();
+      assert.deepEqual(await tools.snapshot(), before, "refusals left the document intact");
+    });
+  });
+
+  test("a locked mirror joint refuses atomically", async () => {
     await withRig("organic", async (tools) => {
       const before = await tools.snapshot();
-      const command = await tools.apply({ type: "add_node", parent: "root" });
-      assert.equal(command.isError, true, "an add_node command was accepted");
-      assert.equal(command.body.error.code, "parse_error");
-      const patch = await tools.patch([
+      const locked = await tools.apply({ type: "set_locked_bones", nodes: ["neck"] });
+      assert.equal(locked.isError, false, JSON.stringify(locked.body));
+      const revision = tools.revision;
+      const refused = await tools.apply({
+        type: "mirror_nodes",
+        axis: "x",
+        nodes: ["neck"],
+      });
+      assert.equal(refused.isError, true, "a locked mirror joint was moved");
+      assert.equal(refused.body.error.code, "invalid_argument");
+      assert.equal(tools.revision, revision, "the refusal advanced the revision");
+      await tools.undo();
+      assert.deepEqual(await tools.snapshot(), before, "the locked mirror kept history clean");
+    });
+  });
+
+  test("attachment patch operations reach the shared creation and pivot store", async () => {
+    const expected = fixture("pivot", "rigid", "palm.art", "0.2", "-0.15", "25");
+    await withRig("rigid", async (tools) => {
+      const applied = await tools.patch([
         {
           op: "update",
           kind: "attachment",
-          id: "head.art",
-          fields: { pivot: { offset: { x: 0, y: 0 }, rotation_rad: 0 } },
+          id: "palm.art",
+          fields: { pivot: expected.pivot },
         },
       ]);
-      assert.equal(patch.isError, true, "an attachment patch was accepted");
-      assert.equal(patch.body.error.code, "unknown_kind");
-      assert.deepEqual(await tools.snapshot(), before, "refusals left the document intact");
+      assert.equal(applied.isError, false, JSON.stringify(applied.body));
+      assertPivotWorld(
+        await tools.sample(),
+        { id: "palm" },
+        { id: "palm.art" },
+        expected.attachment_world,
+        "patch pivot",
+      );
+      await tools.undo();
+      assert.deepEqual(await tools.snapshot(), tools.document, "patch pivot undo");
+
+      const created = await tools.patch([
+        {
+          op: "create",
+          kind: "attachment",
+          value: {
+            slot: "palm",
+            id: "patched.art",
+            name: "Patched",
+            asset: "part",
+            region: [0, 0, 8, 8],
+            pivot: expected.pivot,
+            size: { x: 0.9, y: 0.7 },
+          },
+        },
+      ]);
+      assert.equal(created.isError, false, JSON.stringify(created.body));
+      const revision = tools.revision;
+      const unknown = await tools.patch([
+        {
+          op: "update",
+          kind: "attachment",
+          id: "ghost",
+          fields: { pivot: expected.pivot },
+        },
+      ]);
+      assert.equal(unknown.isError, true, "an unknown attachment update was accepted");
+      assert.equal(unknown.body.error.code, "not_found");
+      assert.equal(tools.revision, revision, "the refusal advanced the revision");
+      await tools.undo();
+      assert.deepEqual(await tools.snapshot(), tools.document, "patch create undo");
     });
   });
 });

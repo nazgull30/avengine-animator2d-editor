@@ -212,7 +212,8 @@ Stable error codes match the document store: `stale_revision`,
   the four authoring lock commands in
   [Authoring locks over MCP](#authoring-locks-over-mcp), the layer-scoped
   `apply_proposed_edits` command in
-  [Bounded clip pages and the authorized layer scope](#bounded-clip-pages-and-the-authorized-layer-scope), `batch`)
+  [Bounded clip pages and the authorized layer scope](#bounded-clip-pages-and-the-authorized-layer-scope), the six skeleton and part commands in
+  [Skeleton and part commands](#skeleton-and-part-commands), `batch`)
   or the `commands`
   array shorthand as one atomic `batch`. The convert command replaces one
   existing image attachment with a textured mesh traced from caller-provided
@@ -1854,6 +1855,51 @@ instead of disappearing. `animator_patch` accepts the same two booleans on node
 frame shared by the sampler, constraint solvers, bind and rest hierarchies —
 are specified in
 [`../crates/runtime/README.md`](../crates/runtime/README.md).
+
+## Skeleton and part commands
+
+Six closed commands cover the editor's rig and slot edits. Each is one
+revision and one undo step; a refusal leaves the document, the revision and
+both history stacks untouched.
+
+- `add_node { id, parent, local, rest?, length?, name?, inherit_rotation?,
+  inherit_scale? }` — place one joint under an existing parent. `id` must be
+  new, `rest` defaults to `local`, both inheritance flags default to `true`,
+  an unknown parent is `unknown_id`, and a taken id, a non-finite transform, a
+  non-positive length or a locked parent is `invalid_argument`, so a bone lock
+  protects additions below the bone.
+- `set_node_pose { node, local?, rest?, length?, keep_world? }` — rewrite one
+  joint's authored fields and nothing else. An omitted field stays as it is.
+  `keep_world` re-solves every direct child so its sampled world does not move
+  at the base pose, the bind pose and every reference time of a clip that does
+  not animate the edited joint; a frame that would need shear or a singular
+  parent frame refuses atomically. A locked bone or track still refuses.
+- `set_node_parent { node, parent, keep_world? }` — `keep_world` defaults to
+  `true`; `false` keeps the authored locals and clip keys and only changes the
+  parent, which is the editor's unbound parent change.
+- `mirror_nodes { axis, nodes?, rest? }` — `axis` is `x` or `y`; an empty
+  `nodes` list selects every joint. `rest` defaults to `keep`, which leaves
+  every bind pose and clip key byte-identical, while `local` re-binds the
+  mirrored pose. The rule matches the editor's rig mirror: a joint that
+  inherits both flags keeps its local, a joint that drops inheritance gets the
+  reflection its flags allow, and a parentless root keeps its frame. A locked
+  bone refuses the whole edit.
+- `set_attachment_pivot { slot, attachment, pivot }` — rewrite one
+  attachment's `{ offset, rotation_rad }` pivot and nothing else, so the region,
+  size, asset, name and every node keep their bytes. An unknown slot or
+  attachment is `unknown_id`, a non-finite pivot is `invalid_argument`, and a
+  locked attachment or locked asset refuses.
+- `set_slot_default_attachment { slot, attachment, skin? }` — select which part
+  one slot draws. `skin` defaults to the document's default skin and the part
+  must be one that skin places in the slot; an unknown slot or skin is
+  `unknown_id` and a part the skin does not place there is `invalid_argument`.
+
+`animator_patch` reaches the same store for parts: `create` accepts
+`{ slot, id, name?, asset, region?, pivot?, size }` and `update` accepts
+`{ name?, region?, pivot?, size?, slot? }` on `kind: "attachment"`. A node
+create or update through the patch remains one `replace_document`, and a typed
+`add_node` or `set_node_pose` is the narrower route when a caller wants the
+shared lock and keep-world rules without rewriting unrelated document bytes.
 
 ## Shear transforms and the shear channel
 
