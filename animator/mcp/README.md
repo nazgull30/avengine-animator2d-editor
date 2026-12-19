@@ -718,6 +718,17 @@ refused; it measured a one-cell render at 14,538 B and 350.6 ms against the
 17.7 ms crop. Wall clock varies, and the native lines above replay the same
 detail from one sidecar sheet without spawning it again.
 
+## Review cost budgets
+
+One review pass can sweep every frame, look at one storyboard sheet, read a few
+bounded pages or preview one diff. [Review cost budgets](review-costs.md) measures
+what each of those choices costs through the tools on this page — client calls,
+internal reads, text bytes, image bytes, cached replay, retries and discovery —
+and fixes the measurement as a regression budget that
+`node --test animator/mcp/tests/standalone-review-cost.mjs` enforces. No model or
+paid API is started; provider usage stays unmeasured and separate from the
+text-only token estimates.
+
 ## Comparing two sides of one document
 
 `animator_compare` renders two sides into one comparison sheet: the rows are
