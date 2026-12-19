@@ -8,6 +8,13 @@
 //
 //   NODE_PATH="$PWD/../../runs/node_modules" node tests/auto-rig.mjs ../../runs/auto-rig
 //   BROWSER=webkit NODE_PATH=… node tests/auto-rig.mjs ../../runs/auto-rig-webkit
+//   AUTO_RIG_GPU=metal NODE_PATH=… node tests/auto-rig.mjs ../../runs/auto-rig-webgpu
+//
+// The default Chromium launch forces SwiftShader so the check runs anywhere.
+// `AUTO_RIG_GPU=metal` launches headed Chromium on the host GPU with
+// `--enable-unsafe-webgpu --use-angle=metal`, requires the WebGPU backend and
+// fails when the answering adapter is a software device, so a software adapter
+// can never be reported as a hardware receipt.
 //
 // It runs on Chromium by default and on WebKit with `BROWSER=webkit`; a browser
 // without WebGPU chooses the Rust WebGL2 package from the same crate. The stage
@@ -24,6 +31,7 @@ import { captureMetrics, decodePng } from "./png-metrics.mjs";
 const { chromium, webkit } = createRequire(import.meta.url)("playwright");
 const engineName = process.env.BROWSER === "webkit" ? "webkit" : "chromium";
 const engine = engineName === "webkit" ? webkit : chromium;
+const gpu = process.env.AUTO_RIG_GPU === "metal";
 const dir = process.argv[2];
 assert(dir, "Usage: node tests/auto-rig.mjs <capture-dir>");
 await mkdir(dir, { recursive: true });
@@ -32,10 +40,18 @@ let browser, page;
 try {
   browser = await engine.launch(
     engineName === "chromium"
-      ? {
-          executablePath: process.env.CHROMIUM_PATH,
-          args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"],
-        }
+      ? gpu
+        ? {
+            // Headed on the host GPU: a headless SwiftShader canvas presents
+            // nothing readable, which would hide a broken stage as a blank one.
+            headless: false,
+            executablePath: process.env.CHROMIUM_PATH,
+            args: ["--enable-unsafe-webgpu", "--use-angle=metal"],
+          }
+        : {
+            executablePath: process.env.CHROMIUM_PATH,
+            args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"],
+          }
       : {},
   );
   console.log(`${engineName} ${browser.version()}`);
@@ -81,6 +97,37 @@ try {
       ["webgpu", "webgl2"].includes(backend),
       `${label}: the stage named no Rust backend: ${backend}`,
     );
+    const adapterLine = await status.innerText();
+    if (gpu) {
+      assert.equal(
+        backend,
+        "webgpu",
+        `${label}: hardware WebGPU was requested but the stage presents ${backend}: ${adapterLine}`,
+      );
+      // The adapter identity is the receipt: a software device such as
+      // SwiftShader can never answer a hardware run.
+      const adapterInfo = await page.evaluate(async () => {
+        const adapter = await navigator.gpu?.requestAdapter({
+          powerPreference: "high-performance",
+        });
+        if (!adapter) return null;
+        const info = adapter.info ?? {};
+        return {
+          vendor: info.vendor ?? "",
+          architecture: info.architecture ?? "",
+          device: info.device ?? "",
+          description: info.description ?? "",
+        };
+      });
+      assert.ok(adapterInfo, `${label}: no WebGPU adapter answered`);
+      const identity = `${adapterLine} ${JSON.stringify(adapterInfo)}`;
+      assert.doesNotMatch(
+        identity,
+        /swiftshader|llvmpipe|software/i,
+        `${label}: a software adapter answered: ${identity}`,
+      );
+      console.log(`${label}: adapter ${identity}`);
+    }
     let metrics;
     for (let attempt = 0; attempt < 20; attempt += 1) {
       await page.evaluate(() => new Promise((done) => requestAnimationFrame(done)));
@@ -140,6 +187,12 @@ try {
   assert.match(await landmarkRows().first().innerText(), /(confirmed|inferred)/i);
   await assertStage("landmarks");
   await capture("landmarks");
+  const draftRows = await landmarkRows().evaluateAll((rows) =>
+    rows.map((row) => row.innerText.replace(/\s+/g, " ")),
+  );
+  console.log(
+    `input pose: ${draftRows.length} landmark rows ${JSON.stringify(draftRows.slice(0, 6))}`,
+  );
 
   // A preview is read-only and reports its own revision and every action.
   const before = await save("before-preview");
@@ -192,6 +245,46 @@ try {
   assert.match(await panel().locator(".autoRigApplied").innerText(), /Applied at revision \d+/);
   const applied = await save("applied");
   assert.ok(applied, "applied document saves");
+  // The chains that were applied, the draft they came from and whether the
+  // forearms actually moved are text receipts of the same run.
+  const checkedChains = await panel()
+    .locator('.autoRigChains input[type="checkbox"]:checked')
+    .evaluateAll((nodes) => nodes.map((node) => node.getAttribute("aria-label")));
+  const chainPlan = await panel().locator(".autoRigChains").innerText();
+  const moved = (() => {
+    const nodes = (doc) => new Map(doc.skeleton.nodes.map((node) => [node.id, node]));
+    const was = nodes(preApply);
+    const now = nodes(applied);
+    const changed = [];
+    for (const [id, node] of now) {
+      const before2 = was.get(id);
+      if (!before2) {
+        changed.push(`${id}: created at (${node.local.translation.x}, ${node.local.translation.y})`);
+        continue;
+      }
+      const dx = node.local.translation.x - before2.local.translation.x;
+      const dy = node.local.translation.y - before2.local.translation.y;
+      const dr = node.local.rotation_rad - before2.local.rotation_rad;
+      if (Math.hypot(dx, dy) > 1e-9 || Math.abs(dr) > 1e-9)
+        changed.push(
+          `${id}: d=(${dx.toFixed(2)}, ${dy.toFixed(2)}) dr=${dr.toFixed(4)}`,
+        );
+    }
+    return changed;
+  })();
+  const forearms = applied.skeleton.nodes
+    .filter((node) => /forearm/i.test(node.id))
+    .map((node) => {
+      const before2 = preApply.skeleton.nodes.find((entry) => entry.id === node.id);
+      return before2
+        ? `${node.id} parent=${node.parent} local=(${node.local.translation.x}, ${node.local.translation.y}, ${node.local.rotation_rad.toFixed(4)}) before=(${before2.local.translation.x}, ${before2.local.translation.y}, ${before2.local.rotation_rad.toFixed(4)})`
+        : `${node.id} parent=${node.parent} local=(${node.local.translation.x}, ${node.local.translation.y}, ${node.local.rotation_rad.toFixed(4)}) absent before`;
+    });
+  console.log(
+    `apply: chains ${JSON.stringify(checkedChains)}; moved ${moved.length ? moved.join(", ") : "none"}; ` +
+      `forearms ${forearms.join(" | ") || "none"}`,
+  );
+  console.log(`apply: plan ${chainPlan.replace(/\s+/g, " ")}`);
   await assertStage("applied");
   await capture("applied");
   await click("Undo");
@@ -212,6 +305,12 @@ try {
   await applyButton().click();
   await panel().locator(".autoRigApplied").waitFor();
   const ikApplied = await save("ik-applied");
+  const ikEntries = ikApplied.constraints.filter(
+    (entry) => entry.kind.kind === "two_bone_ik",
+  );
+  console.log(
+    `ik: ${JSON.stringify(ikEntries.map((entry) => ({ id: entry.id, root: entry.kind.root, mid: entry.kind.mid, tip: entry.kind.tip, target: entry.kind.target })))}`,
+  );
   assert.ok(
     ikApplied.constraints.some((entry) => entry.kind.kind === "two_bone_ik"),
     "the applied plan carries the optional IK",
@@ -232,6 +331,9 @@ try {
   await panel().locator(".autoRigCounts").waitFor();
   if ((await panel().locator(".autoRigOmissions li[data-reason=locked]").count()) > 0) {
     assert.match(await panel().innerText(), /kept: a lock protects this joint/i);
+    const omission = panel().locator(".autoRigOmissions li[data-reason=locked]").first();
+    await omission.scrollIntoViewIfNeeded();
+    console.log(`locked: omission ${await omission.innerText()}`);
   }
   await assertStage("locked");
   await capture("locked");
