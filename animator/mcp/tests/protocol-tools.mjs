@@ -1477,14 +1477,16 @@ test('the advertised list stays inside its size budget', () => {
   // 66 KiB ceilings without another step instead of hiding the repair switch.
   //
   // The planted gait controls on `walk_cycle` add their closed request members
-  // to the `animator_generate` definition in both projections, so the merged
-  // lists measure 43223 B and 67585 B and each ceiling takes one measured
-  // 1 KiB step, to 43 KiB (44032 B) and 67 KiB (68608 B), instead of dropping
-  // the gait or a definition. The standalone `animator_assets` branches then
-  // join the one shared schema on the bridge projection only and keep one
-  // compatible schema instead of a second tool name, so only that ceiling takes
-  // the measured step to 78 KiB (79872 B).
-  const legacyKiB = 43; // 44032 B; the gait controls widened the generate request
+  // The planted gait controls on `walk_cycle` add their closed request members
+  // to the `animator_generate` definition in both projections, and the merged
+  // motion, cross-rig and filesystem library surfaces widen both lists too, so
+  // the legacy list takes one measured 1 KiB step, to 43 KiB (44032 B),
+  // instead of dropping the gait, a library action or a definition. The
+  // standalone `animator_assets` branches then join the one shared schema on
+  // the bridge projection only and keep one compatible schema instead of a
+  // second tool name, so that ceiling takes the measured step to 78 KiB
+  // (79872 B).
+  const legacyKiB = 43; // 44032 B; the gait and library surfaces widened the lists
   const checkpointKiB = 2; // 2048 B, 191 B of headroom over 1857 B
   const reachKiB = 2; // 2048 B, 953 B of headroom over 1095 B
   const variantKiB = 2; // 2048 B, 381 B of headroom over 1667 B
@@ -1492,7 +1494,7 @@ test('the advertised list stays inside its size budget', () => {
   const comparisonKiB = 4; // 4096 B, the comparison planner is a compact closed schema
   const nativeKiB = 2; // 2048 B, the native preview is a compact closed schema
   const libraryKiB = 6; // 6144 B, the motion library advertises one closed shape per action
-  const bridgeKiB = 78; // 79872 B; the shared asset branches, project and motion tools widen it
+  const bridgeKiB = 78; // 79872 B; the assets, project, motion, gait and library surfaces widen it
   const motionKiB = 2; // 2048 B, the parametric motion tool is a compact closed schema
   const bridgeSurface = tools.filter(
     (tool) =>
