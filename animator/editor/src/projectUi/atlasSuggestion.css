@@ -1,0 +1,175 @@
+/* Suggested regions of an unmarked page, beside the atlas authoring controls. */
+
+.atlasSuggestions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border: 1px solid #2b3140;
+  border-radius: 8px;
+  background: #151922;
+}
+
+.atlasSuggestionsHead {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.atlasSuggestionsHead h3 {
+  flex: 1;
+  margin: 0;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: #d9dce4;
+}
+
+.atlasSuggestionsBlock {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  border: 1px solid #2b3140;
+  border-radius: 6px;
+  background: #11151d;
+}
+
+.atlasSuggestionsBlock h4 {
+  margin: 0;
+  font-size: 11px;
+  font-weight: 600;
+  color: #c9d2e0;
+}
+
+.atlasSuggestionsNote,
+.atlasSuggestionsCounts {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.4;
+  color: #98a2b3;
+}
+
+.atlasSuggestionsCounts {
+  color: #c3ccd9;
+}
+
+.atlasSuggestionsError {
+  margin: 0;
+  font-size: 11px;
+  color: #ff9a9a;
+}
+
+.atlasSuggestionsList {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 220px;
+  margin: 0;
+  padding: 0;
+  overflow: auto;
+  list-style: none;
+}
+
+.atlasSuggestionsRow {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+}
+
+.atlasSuggestionsRow input {
+  margin-top: 4px;
+}
+
+.atlasSuggestionsRow button {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+  padding: 4px 6px;
+  border: 1px solid #2b3140;
+  border-radius: 5px;
+  background: #171c26;
+  color: #d9dce4;
+  text-align: left;
+  cursor: pointer;
+}
+
+.atlasSuggestionsRow button[aria-selected="true"] {
+  border-color: #ffd166;
+  background: #23272f;
+}
+
+.atlasSuggestionsRect {
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.atlasSuggestionsMeta {
+  font-size: 10px;
+  color: #8d97a6;
+}
+
+.atlasSuggestionsFields {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.atlasSuggestionsFields label,
+.atlasSuggestionsField {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 10px;
+  color: #98a2b3;
+}
+
+.atlasSuggestionsFields input,
+.atlasSuggestionsField input,
+.atlasSuggestionsField select {
+  width: 100%;
+  padding: 3px 4px;
+  border: 1px solid #2f3646;
+  border-radius: 4px;
+  background: #0f131a;
+  color: #d9dce4;
+  font-size: 11px;
+}
+
+.atlasSuggestionsButtons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.atlasSuggestionsButtons button,
+.atlasSuggestionsHead button,
+.atlasSuggestionsApply button {
+  padding: 3px 8px;
+  border: 1px solid #333c4c;
+  border-radius: 5px;
+  background: #1b212c;
+  color: #d9dce4;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.atlasSuggestionsButtons button:disabled,
+.atlasSuggestionsHead button:disabled,
+.atlasSuggestionsApply button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.atlasSuggestionsPrimary {
+  border-color: #3f6f5f !important;
+  background: #1f3a33 !important;
+  color: #c7f3e3 !important;
+}
+
+.atlasSuggestionsApply {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+}
