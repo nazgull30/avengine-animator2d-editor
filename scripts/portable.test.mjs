@@ -704,7 +704,9 @@ test("the extracted package saves a project asset that a fresh process reopens",
 });
 
 test("extracted portable package generates a pose preset, previews it natively and undoes without a browser", async (t) => {
-  const sidecar = await resolveSidecar({ env: {}, roots: [REPO_ROOT] });
+  // `process.env` lets a host that built the sidecar run this check; without an
+  // override, discovery still searches only this checkout's build outputs.
+  const sidecar = await resolveSidecar({ roots: [REPO_ROOT] });
   if (!sidecar.ok) {
     t.skip(`native preview sidecar not built: ${sidecar.message}`);
     return;

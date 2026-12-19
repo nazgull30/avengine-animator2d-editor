@@ -1478,11 +1478,16 @@ test('the advertised list stays inside its size budget', () => {
   // description and a shared `sample_count` shape (274 B measured on the apply
   // definition) to both projections, so both stay under the same 42 KiB and
   // 66 KiB ceilings without another step instead of hiding the repair switch.
-  // The standalone `animator_assets` branches then join the one shared schema,
-  // 2195 B measured on the bridge projection (69289 B) and nothing on the
-  // legacy one, so only the bridge ceiling takes measured steps: 69 KiB
-  // (70656 B) keeps one compatible schema instead of a second tool name.
-  const legacyKiB = 42; // 43008 B; four animator_generate request kinds widen it
+  //
+  // The planted gait controls on `walk_cycle` add their closed request members
+  // to the `animator_generate` definition in both projections, so the merged
+  // lists measure 43223 B and 67585 B and each ceiling takes one measured
+  // 1 KiB step, to 43 KiB (44032 B) and 67 KiB (68608 B), instead of dropping
+  // the gait or a definition. The standalone `animator_assets` branches then
+  // join the one shared schema on the bridge projection only and keep one
+  // compatible schema instead of a second tool name, so only that ceiling takes
+  // the measured step to 78 KiB (79872 B).
+  const legacyKiB = 43; // 44032 B; the gait controls widened the generate request
   const checkpointKiB = 2; // 2048 B, 191 B of headroom over 1857 B
   const reachKiB = 2; // 2048 B, 953 B of headroom over 1095 B
   const variantKiB = 2; // 2048 B, 381 B of headroom over 1667 B
@@ -1681,6 +1686,28 @@ test('animator_native_preview is standalone-only, compact and bounded', () => {
   );
 });
 
+test('animator_project is standalone-only and closed', () => {
+  const project = tools.find((tool) => tool.name === 'animator_project');
+  assert.ok(project, 'tools.json is missing animator_project');
+  assert.deepEqual(PROJECT_TOOL_NAMES, ['animator_project']);
+  assert.deepEqual(project.inputSchema.required, ['operation']);
+  assert.deepEqual(project.inputSchema.properties.operation.enum, [
+    'context',
+    'open',
+    'save',
+  ]);
+  assert.deepEqual(project.inputSchema.properties.format.enum, ['ron', 'json']);
+  assert.equal(project.inputSchema.properties.path.maxLength, 1024);
+  assert.equal(project.inputSchema.additionalProperties, false);
+  assert.equal(BRIDGE_ONLY_TOOL_NAMES.includes('animator_project'), false);
+  const call = async () => ({ content: [{ type: 'text', text: '{}' }] });
+  assert.equal(
+    createSession({ tools, call, bridge: true }).toolNames().includes('animator_project'),
+    false,
+    'a bridge session never advertises the filesystem project tool',
+  );
+});
+
 test('animator_motion is standalone-only with a closed bounded schema', () => {
   const motion = tools.find((tool) => tool.name === 'animator_motion');
   assert.ok(motion, 'tools.json is missing animator_motion');
@@ -1704,28 +1731,6 @@ test('animator_motion is standalone-only with a closed bounded schema', () => {
   assert.deepEqual(MOTION_TOOL_NAMES, ['animator_motion']);
   assert.ok(!BRIDGE_ONLY_TOOL_NAMES.includes('animator_motion'));
   assert.ok(!STANDALONE_ONLY_TOOL_NAMES.includes('animator_motion'), 'the motion tool keeps its own family');
-});
-
-test('animator_project is standalone-only and closed', () => {
-  const project = tools.find((tool) => tool.name === 'animator_project');
-  assert.ok(project, 'tools.json is missing animator_project');
-  assert.deepEqual(PROJECT_TOOL_NAMES, ['animator_project']);
-  assert.deepEqual(project.inputSchema.required, ['operation']);
-  assert.deepEqual(project.inputSchema.properties.operation.enum, [
-    'context',
-    'open',
-    'save',
-  ]);
-  assert.deepEqual(project.inputSchema.properties.format.enum, ['ron', 'json']);
-  assert.equal(project.inputSchema.properties.path.maxLength, 1024);
-  assert.equal(project.inputSchema.additionalProperties, false);
-  assert.equal(BRIDGE_ONLY_TOOL_NAMES.includes('animator_project'), false);
-  const call = async () => ({ content: [{ type: 'text', text: '{}' }] });
-  assert.equal(
-    createSession({ tools, call, bridge: true }).toolNames().includes('animator_project'),
-    false,
-    'a bridge session never advertises the filesystem project tool',
-  );
 });
 
 test('session tool names follow the mode and reject the hidden bridge tools', async () => {

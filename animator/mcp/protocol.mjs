@@ -224,7 +224,7 @@ export function redactSecrets(text, secrets = []) {
  * the storyboard planner, the synchronized comparison planner, the
  * standalone-only project file tool, then the bridge-only entries last.
  * Standalone mode filters the bridge-only names; bridge mode filters the
- * standalone-only names, so the two target tools, `animator_checkpoint`,
+ * three standalone-only names, so the two target tools, `animator_checkpoint`,
  * `animator_reach`, `animator_variants`, `animator_storyboard`,
  * `animator_compare` and the shared `animator_assets` are live in both modes,
  * `animator_native_preview`, `animator_motion` and `animator_project` are live

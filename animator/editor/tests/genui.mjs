@@ -60,11 +60,23 @@ try {
     await click("Pause motion");
     const time = field("Motion time");
     await time.press("Home");
-    const stage = page.locator(".generator .stage");
+    // The dialog previews through the shared still renderer, not a stage.
+    const stage = page.getByLabel("Generated clip preview");
+    await page.waitForFunction(() =>
+      document
+        .querySelector('[aria-label="Generated clip preview"]')
+        ?.getAttribute("data-still") === "ready",
+    );
     const before = await stage.screenshot();
     await time.press("PageUp");
     await time.press("PageUp");
     assert(Number(await time.inputValue()) > 0);
+    await page.waitForFunction(() =>
+      document
+        .querySelector('[aria-label="Generated clip preview"]')
+        ?.getAttribute("data-still") === "ready",
+    );
+    await page.waitForTimeout(300);
     assert(!before.equals(await stage.screenshot()));
     await capture(name);
   }
@@ -149,13 +161,41 @@ try {
   assert.deepEqual(await save("undo-walk"), calm);
   await click("Redo");
   assert.deepEqual(await save("redo-walk"), both);
+  // The planted gait reuses the generator request fields; Orbit's legs end at a
+  // shin, so only the validation and the refusal are reachable in this rig.
+  await startWalk();
+  await field("Gait").selectOption("Planted");
+  await field("Support (%)").waitFor();
+  await field("Support (%)").fill("10");
+  await click("Preview motion");
+  assert.match(
+    await page.locator(".generator [role=alert]").innerText(),
+    /Support must stay between 50% and 95%/,
+  );
+  await field("Support (%)").fill("70");
+  await click("Preview motion");
+  assert.match(
+    await page.locator(".generator [role=alert]").innerText(),
+    /two-link leg ending in an ankle/,
+  );
+  await field("Support (%)").fill("60");
+  await field("Stride (rig units)").fill("0.5");
+  await field("Speed (rig units/s)").fill("1");
+  await click("Preview motion");
+  assert.match(
+    await page.locator(".generator [role=alert]").innerText(),
+    /either a stride or a speed, not both/,
+  );
+  await capture("walk-gait-form");
+  assert.equal(await button("Insert clip").count(), 0);
+  await click("Cancel");
   await open("demo/orbit.json");
   assert.deepEqual(await save("original"), original);
   await open(`${dir}/both.json`);
   assert.deepEqual(await save("reopen"), both);
   assert.deepEqual(errors, []);
   console.log(
-    "PASS Orbit breathing, walk ± torso, invalid bindings/range, cancel, motion, stale revision, undo/redo, export/reopen",
+    "PASS Orbit breathing, walk ± torso, planted-gait validation, invalid bindings/range, cancel, motion, stale revision, undo/redo, export/reopen",
   );
 } finally {
   await browser?.close();
