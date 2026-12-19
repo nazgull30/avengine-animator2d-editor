@@ -8,7 +8,8 @@
 
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { chmod, mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -253,6 +254,9 @@ async function attachmentOf(tools, id) {
 
 const readRecord = async () => JSON.parse(await readFile(join(root, RECORD), "utf8"));
 
+/** SHA-256 of one buffer, lowercase hex, as the tool reports it. */
+const digestOf = (bytes) => createHash("sha256").update(bytes).digest("hex");
+
 describe("animator_atlas apply", () => {
   before(async () => {
     root = await mkdtemp(join(tmpdir(), "animator-atlas-apply-"));
@@ -327,7 +331,7 @@ describe("animator_atlas apply", () => {
   test("apply writes the record atomically and commits one revision", async () => {
     const tools = await atlasTools();
     await openProject(tools);
-
+    const original = await readFile(join(root, RECORD));
     const reply = bodyOf(
       await tools.call("animator_atlas", {
         operation: "apply",
@@ -371,13 +375,34 @@ describe("animator_atlas apply", () => {
     assert.deepEqual(attachment.attachment.kind.region, [18, 2, 6, 6]);
     assert.deepEqual(attachment.attachment.kind.size, { x: 6, y: 6 });
 
-    // One atomic batch is one undo step: the store returns the previous region.
+    // One atomic batch is one undo step: the store returns the previous region,
+    // and the external record returns to the bytes it held before the edit, so
+    // the document and the record stay one authored pair.
     const undone = bodyOf(
       await tools.call("animator_undo", { base_revision: reply.document.revision }),
     );
     assert.equal(undone.ok, true, JSON.stringify(undone));
     const restored = await attachmentOf(tools, "body_image");
     assert.deepEqual(restored.attachment.kind.region, [0, 0, 16, 16]);
+    assert.deepEqual(await readFile(join(root, RECORD)), original);
+    assert.deepEqual(undone.atlas_record, [
+      { path: RECORD, restored: true, written: true, bytes: original.length, sha256: digestOf(original) },
+    ]);
+
+    // Redo puts the placements and the record bytes back together again.
+    const redone = bodyOf(await tools.call("animator_redo", { base_revision: undone.revision }));
+    assert.equal(redone.ok, true, JSON.stringify(redone));
+    const again = await attachmentOf(tools, "body_image");
+    assert.deepEqual(again.attachment.kind.region, [18, 2, 6, 6]);
+    const redoneRecord = await readRecord();
+    const redoneLeg = redoneRecord.regions.find((region) => region.asset === "leg.R");
+    assert.deepEqual(redoneLeg.trim, { x: 2, y: 2, width: 6, height: 6 });
+    assert.equal(redone.atlas_record.length, 1);
+    assert.equal(redone.atlas_record[0].path, RECORD);
+    assert.equal(redone.atlas_record[0].restored, true);
+    assert.equal(redone.atlas_record[0].written, true);
+    assert.equal(redone.atlas_record[0].sha256, reply.record.sha256);
+    assert.ok(redone.atlas_record[0].bytes > 0);
   });
 
   test("create adds a region and its attachment in one revision", async () => {
@@ -907,8 +932,363 @@ describe("animator_atlas apply", () => {
     // pretending a protected range stops an attachment edit.
     assert.equal(reply.ok, true, JSON.stringify(reply));
     assert.equal(reply.guard.lock_kinds, "none");
-    assert.match(reply.guard.note, /no authoring lock kind covers image-side state/);
+    assert.deepEqual(reply.guard.locked_attachments, []);
+    assert.match(reply.guard.note, /no attachment this edit names is locked/);
     assert.equal(reply.document.revision, 1);
+  });
+
+  test("an external write between the read and the commit is refused", async () => {
+    const store = await createStandalone();
+    const external = `${JSON.stringify({ ...heroRecord(), image: "hero-external.png" }, null, 2)}\n`;
+    // Rewrite the record while the document dry run is in flight: that is the
+    // window between the read the edit planned against and its own write.
+    let rewrote = false;
+    const racing = {
+      async call(name, args) {
+        const result = await store.call(name, args);
+        if (!rewrote && name === "animator_apply" && args?.preview === true) {
+          rewrote = true;
+          await writeFile(join(root, RECORD), external);
+        }
+        return result;
+      },
+      close: store.close,
+    };
+    const tools = composeAtlas(composeProject(racing, { mode: "standalone", env }), {
+      mode: "standalone",
+      env,
+    });
+    await openProject(tools);
+
+    const reply = bodyOf(
+      await tools.call("animator_atlas", {
+        operation: "apply",
+        path: RECORD,
+        base_revision: 0,
+        sheet: "hero",
+        skin: "default",
+        sheet_path: SHEET,
+        changes: [{ kind: "crop", asset: "leg.R", rect: { x: 2, y: 2, width: 6, height: 6 } }],
+        placements: [{ attachment: "body_image", slot: "body", asset: "leg.R" }],
+      }),
+    );
+    assert.equal(reply.ok, false, JSON.stringify(reply));
+    assert.equal(reply.error.code, "atlas_changed");
+    assert.equal(reply.error.path, RECORD);
+    assert.equal(reply.error.document.applied, false);
+    assert.match(reply.error.expected_sha256, /^[0-9a-f]{64}$/);
+    assert.match(reply.error.actual_sha256, /^[0-9a-f]{64}$/);
+    assert.notEqual(reply.error.expected_sha256, reply.error.actual_sha256);
+    // The other editor's bytes are kept and the document never moved.
+    assert.equal(await readFile(join(root, RECORD), "utf8"), external);
+    const snapshot = bodyOf(await tools.call("animator_inspect", { mode: "snapshot" }));
+    assert.equal(snapshot.revision, 0);
+    const attachment = await attachmentOf(tools, "body_image");
+    assert.deepEqual(attachment.attachment.kind.region, [0, 0, 16, 16]);
+  });
+
+  test("an external write refuses undo instead of reverting it", async () => {
+    const tools = await atlasTools();
+    await openProject(tools);
+    const applied = bodyOf(
+      await tools.call("animator_atlas", {
+        operation: "apply",
+        path: RECORD,
+        base_revision: 0,
+        sheet: "hero",
+        skin: "default",
+        sheet_path: SHEET,
+        changes: [{ kind: "crop", asset: "leg.R", rect: { x: 2, y: 2, width: 6, height: 6 } }],
+        placements: [{ attachment: "body_image", slot: "body", asset: "leg.R" }],
+      }),
+    );
+    assert.equal(applied.ok, true, JSON.stringify(applied));
+    const external = `${JSON.stringify({ ...heroRecord(), image: "hero-external.png" }, null, 2)}\n`;
+    await writeFile(join(root, RECORD), external);
+
+    const undone = bodyOf(
+      await tools.call("animator_undo", { base_revision: applied.document.revision }),
+    );
+    assert.equal(undone.ok, false, JSON.stringify(undone));
+    assert.equal(undone.error.code, "atlas_changed");
+    assert.equal(undone.error.path, RECORD);
+    assert.equal(undone.error.operation, "undo");
+    // The refused step moved neither side: the external record is intact and
+    // the placements still describe the record this session last wrote.
+    assert.equal(await readFile(join(root, RECORD), "utf8"), external);
+    const attachment = await attachmentOf(tools, "body_image");
+    assert.deepEqual(attachment.attachment.kind.region, [18, 2, 6, 6]);
+  });
+
+  test("a refused commit restores the previous record bytes", async () => {
+    const store = await createStandalone();
+    let applies = 0;
+    // Refuse the commit, not the dry run, so the record is already on disk when
+    // the store says no: that is the one path that needs a measured rollback.
+    const refusing = {
+      async call(name, args) {
+        if (name === "animator_apply" && args?.preview !== true) {
+          applies += 1;
+          if (applies > 0) {
+            return {
+              content: [
+                {
+                  type: "text",
+                  text: JSON.stringify({
+                    ok: false,
+                    revision: 0,
+                    error: { code: "revision_conflict", message: "the store refused the commit" },
+                  }),
+                },
+              ],
+              isError: true,
+            };
+          }
+        }
+        return store.call(name, args);
+      },
+      close: store.close,
+    };
+    const tools = composeAtlas(composeProject(refusing, { mode: "standalone", env }), {
+      mode: "standalone",
+      env,
+    });
+    await openProject(tools);
+    const original = await readFile(join(root, RECORD));
+
+    const reply = bodyOf(
+      await tools.call("animator_atlas", {
+        operation: "apply",
+        path: RECORD,
+        base_revision: 0,
+        sheet: "hero",
+        skin: "default",
+        sheet_path: SHEET,
+        changes: [{ kind: "crop", asset: "leg.R", rect: { x: 2, y: 2, width: 6, height: 6 } }],
+        placements: [{ attachment: "body_image", slot: "body", asset: "leg.R" }],
+      }),
+    );
+    assert.equal(reply.ok, false, JSON.stringify(reply));
+    assert.equal(reply.error.code, "revision_conflict");
+    assert.equal(reply.error.rollback, "the previous record bytes were restored");
+    assert.deepEqual(await readFile(join(root, RECORD)), original);
+    const attachment = await attachmentOf(tools, "body_image");
+    assert.deepEqual(attachment.attachment.kind.region, [0, 0, 16, 16]);
+
+    // The rolled-back edit leaves no misleading journal behind: the record is
+    // the one the session read, so a later undo still reconciles cleanly.
+    const undone = bodyOf(await tools.call("animator_undo", { base_revision: 0 }));
+    assert.equal(undone.ok, false, JSON.stringify(undone));
+    assert.deepEqual(await readFile(join(root, RECORD)), original);
+  });
+
+  test("a refused record write commits no revision", async (t) => {
+    if (typeof process.getuid === "function" && process.getuid() === 0) {
+      t.skip("a running root user can write into a read-only directory");
+      return;
+    }
+    const tools = await atlasTools();
+    await openProject(tools);
+    const original = await readFile(join(root, RECORD));
+    await chmod(join(root, "atlas"), 0o500);
+    let reply;
+    try {
+      reply = bodyOf(
+        await tools.call("animator_atlas", {
+          operation: "apply",
+          path: RECORD,
+          base_revision: 0,
+          sheet: "hero",
+          skin: "default",
+          sheet_path: SHEET,
+          changes: [{ kind: "crop", asset: "leg.R", rect: { x: 2, y: 2, width: 6, height: 6 } }],
+          placements: [{ attachment: "body_image", slot: "body", asset: "leg.R" }],
+        }),
+      );
+    } finally {
+      await chmod(join(root, "atlas"), 0o700);
+    }
+    assert.equal(reply.ok, false, JSON.stringify(reply));
+    assert.equal(reply.error.code, "write_failed");
+    assert.deepEqual(await readFile(join(root, RECORD)), original);
+    const snapshot = bodyOf(await tools.call("animator_inspect", { mode: "snapshot" }));
+    assert.equal(snapshot.revision, 0);
+    const attachment = await attachmentOf(tools, "body_image");
+    assert.deepEqual(attachment.attachment.kind.region, [0, 0, 16, 16]);
+  });
+
+  test("a record-only edit is reported as outside document history", async () => {
+    const tools = await atlasTools();
+    await openProject(tools);
+    const reply = bodyOf(
+      await tools.call("animator_atlas", {
+        operation: "apply",
+        path: RECORD,
+        base_revision: 0,
+        changes: [{ kind: "crop", asset: "leg.R", rect: { x: 2, y: 2, width: 6, height: 6 } }],
+      }),
+    );
+    assert.equal(reply.ok, true, JSON.stringify(reply));
+    assert.equal(reply.record.written, true);
+    assert.equal(reply.record.undo, false);
+    assert.equal(reply.document.applied, false);
+    assert.equal(reply.document.reason, "no rename was requested and no placement binds an attachment");
+    // No revision was committed, so the record edit is not an undo step and the
+    // tool says so instead of promising a restore it cannot make.
+    const undone = bodyOf(await tools.call("animator_undo", { base_revision: 0 }));
+    assert.equal(undone.ok, false, JSON.stringify(undone));
+    assert.equal(undone.error.code, "invalid_argument");
+  });
+
+  test("loading another document drops the record journal", async () => {
+    const tools = await atlasTools();
+    await openProject(tools);
+    const applied = bodyOf(
+      await tools.call("animator_atlas", {
+        operation: "apply",
+        path: RECORD,
+        base_revision: 0,
+        sheet: "hero",
+        skin: "default",
+        sheet_path: SHEET,
+        changes: [{ kind: "crop", asset: "leg.R", rect: { x: 2, y: 2, width: 6, height: 6 } }],
+        placements: [{ attachment: "body_image", slot: "body", asset: "leg.R" }],
+      }),
+    );
+    assert.equal(applied.ok, true, JSON.stringify(applied));
+    // Reopening adopts a document whose history is empty, so the journal that
+    // belonged to the previous one must not be used to restore anything.
+    await writeFile(join(root, RECORD), `${JSON.stringify(heroRecord(), null, 2)}\n`);
+    const reopened = bodyOf(
+      await tools.call("animator_project", { operation: "open", path: "animator.json" }),
+    );
+    assert.equal(reopened.ok, true, JSON.stringify(reopened));
+    assert.equal(reopened.revision, 0);
+    const undone = bodyOf(await tools.call("animator_undo", { base_revision: 0 }));
+    assert.equal(undone.ok, false, JSON.stringify(undone));
+    assert.equal(undone.error.code, "invalid_argument");
+  });
+
+  test("unused regions and neighbouring files survive every edit", async () => {
+    const tools = await atlasTools();
+    await openProject(tools);
+    const packaged = await readFile(join(root, PACKED));
+    const legacy = await readFile(join(root, "atlas/legacy.json"));
+    const applied = bodyOf(
+      await tools.call("animator_atlas", {
+        operation: "apply",
+        path: RECORD,
+        base_revision: 0,
+        sheet: "hero",
+        skin: "default",
+        sheet_path: SHEET,
+        changes: [{ kind: "create", asset: "new.prop", path: "parts/new.png", x: 30, y: 20, width: 8, height: 6 }],
+        placements: [{ attachment: "new_prop", slot: "extra", asset: "new.prop" }],
+      }),
+    );
+    assert.equal(applied.ok, true, JSON.stringify(applied));
+    const record = await readRecord();
+    // Regions no placement names keep their members and stay in the record.
+    assert.deepEqual(
+      record.regions.map((region) => region.asset),
+      ["arm.L", "cape", "leg.R", "new.prop", "torch"],
+    );
+    assert.equal(record.regions.find((region) => region.asset === "cape").x, 44);
+    // The other declared records are read-only neighbours and never rewritten.
+    assert.deepEqual(await readFile(join(root, PACKED)), packaged);
+    assert.deepEqual(await readFile(join(root, "atlas/legacy.json")), legacy);
+    await tools.call("animator_undo", { base_revision: applied.document.revision });
+    assert.deepEqual(await readFile(join(root, PACKED)), packaged);
+    assert.deepEqual(await readFile(join(root, "atlas/legacy.json")), legacy);
+  });
+
+  test("lock and unlock bind the attachment lock in the same batch", async (t) => {
+    const store = await createStandalone();
+    const tools = composeAtlas(composeProject(store, { mode: "standalone", env }), {
+      mode: "standalone",
+      env,
+    });
+    await openProject(tools);
+    // Attachment locks live in the document store, so this check reports its own
+    // gap until the committed browser package carries that command.
+    const probe = await store.call("animator_apply", {
+      base_revision: 0,
+      command: { type: "set_locked_attachments", attachments: [] },
+    });
+    if (probe.isError === true) {
+      t.skip("the committed browser package predates set_locked_attachments");
+      return;
+    }
+
+    const locked = bodyOf(
+      await tools.call("animator_atlas", {
+        operation: "apply",
+        path: RECORD,
+        base_revision: 0,
+        sheet: "hero",
+        skin: "default",
+        sheet_path: SHEET,
+        changes: [{ kind: "crop", asset: "leg.R", rect: { x: 2, y: 2, width: 6, height: 6 } }],
+        placements: [{ attachment: "body_image", slot: "body", asset: "leg.R" }],
+        lock: ["body_image"],
+      }),
+    );
+    assert.equal(locked.ok, true, JSON.stringify(locked));
+    assert.deepEqual(locked.locks.locked_after, ["body_image"]);
+    assert.equal(locked.guard.lock_kinds, "attachment");
+    assert.deepEqual(locked.guard.locked_attachments, []);
+    assert.deepEqual(locked.commands, [
+      "import_atlas_metadata",
+      "set_locked_attachments",
+    ]);
+    const guarded = await readFile(join(root, RECORD));
+
+    const refused = bodyOf(
+      await tools.call("animator_atlas", {
+        operation: "apply",
+        path: RECORD,
+        base_revision: locked.document.revision,
+        sheet: "hero",
+        skin: "default",
+        sheet_path: SHEET,
+        changes: [{ kind: "crop", asset: "leg.R", rect: { x: 4, y: 4, width: 4, height: 4 } }],
+        placements: [{ attachment: "body_image", slot: "body", asset: "leg.R" }],
+      }),
+    );
+    assert.equal(refused.ok, false, JSON.stringify(refused));
+    assert.equal(refused.error.code, "invalid_argument");
+    assert.match(refused.error.message, /is locked/);
+    assert.deepEqual(await readFile(join(root, RECORD)), guarded);
+    const attachment = await attachmentOf(tools, "body_image");
+    assert.deepEqual(attachment.attachment.kind.region, [18, 2, 6, 6]);
+
+    // An unlocked attachment of the same sheet stays editable.
+    const other = bodyOf(
+      await tools.call("animator_atlas", {
+        operation: "apply",
+        path: RECORD,
+        base_revision: locked.document.revision,
+        sheet: "hero",
+        skin: "default",
+        sheet_path: SHEET,
+        changes: [{ kind: "crop", asset: "arm.L", rect: { x: 0, y: 0, width: 8, height: 8 } }],
+        placements: [{ attachment: "arm_image", slot: "extra", asset: "arm.L" }],
+      }),
+    );
+    assert.equal(other.ok, true, JSON.stringify(other));
+
+    const unlocked = bodyOf(
+      await tools.call("animator_atlas", {
+        operation: "apply",
+        path: RECORD,
+        base_revision: other.document.revision,
+        unlock: ["body_image"],
+        changes: [],
+      }),
+    );
+    assert.equal(unlocked.ok, true, JSON.stringify(unlocked));
+    assert.deepEqual(unlocked.locks.locked_after, []);
+    assert.equal(unlocked.document.applied, true);
   });
 
   test("strict scoped editing refuses the batch and keeps the record", async () => {
@@ -955,7 +1335,14 @@ describe("animator_atlas apply over stdio", () => {
     await rm(stdioRoot, { recursive: true, force: true });
   });
 
-  test("preview, apply and the record on disk agree over the real transport", async () => {
+  test("preview, apply, undo, redo and reopen agree over the real transport", async () => {
+    const original = await readFile(join(stdioRoot, RECORD));
+    const crop = {
+      kind: "crop",
+      asset: "leg.R",
+      rect: { x: 2, y: 2, width: 6, height: 6 },
+    };
+    const placement = { attachment: "body_image", slot: "body", asset: "leg.R" };
     const calls = [
       [1, "animator_project", { operation: "open", path: "animator.json" }],
       [
@@ -969,12 +1356,27 @@ describe("animator_atlas apply over stdio", () => {
           sheet: "hero",
           skin: "default",
           sheet_path: SHEET,
-          changes: [{ kind: "crop", asset: "leg.R", rect: { x: 2, y: 2, width: 6, height: 6 } }],
-          placements: [{ attachment: "body_image", slot: "body", asset: "leg.R" }],
+          changes: [crop],
+          placements: [placement],
+        },
+      ],
+      // A stale revision is refused before either side is touched.
+      [
+        3,
+        "animator_atlas",
+        {
+          operation: "apply",
+          path: RECORD,
+          base_revision: 9,
+          sheet: "hero",
+          skin: "default",
+          sheet_path: SHEET,
+          changes: [crop],
+          placements: [placement],
         },
       ],
       [
-        3,
+        4,
         "animator_atlas",
         {
           operation: "apply",
@@ -983,10 +1385,14 @@ describe("animator_atlas apply over stdio", () => {
           sheet: "hero",
           skin: "default",
           sheet_path: SHEET,
-          changes: [{ kind: "crop", asset: "leg.R", rect: { x: 2, y: 2, width: 6, height: 6 } }],
-          placements: [{ attachment: "body_image", slot: "body", asset: "leg.R" }],
+          changes: [crop],
+          placements: [placement],
         },
       ],
+      [5, "animator_undo", { base_revision: 1 }],
+      [6, "animator_redo", { base_revision: 2 }],
+      [7, "animator_project", { operation: "save", base_revision: 3 }],
+      [8, "animator_project", { operation: "open", path: "animator.json" }],
     ];
     const lines = [
       JSON.stringify({
@@ -1024,13 +1430,57 @@ describe("animator_atlas apply over stdio", () => {
     const preview = bodies.get(2);
     assert.equal(preview.ok, true, JSON.stringify(preview));
     assert.equal(preview.record.written, false);
-    const applied = bodies.get(3);
+    const stale = bodies.get(3);
+    assert.equal(stale.ok, false, JSON.stringify(stale));
+    assert.equal(stale.error.code, "stale_revision");
+    const applied = bodies.get(4);
     assert.equal(applied.ok, true, JSON.stringify(applied));
     assert.equal(applied.record.written, true);
     assert.equal(applied.document.revision, 1);
 
-    const record = JSON.parse(await readFile(join(stdioRoot, RECORD), "utf8"));
-    const leg = record.regions.find((region) => region.asset === "leg.R");
-    assert.deepEqual(leg.trim, { x: 2, y: 2, width: 6, height: 6 });
+    const written = JSON.parse(await readFile(join(stdioRoot, RECORD), "utf8"));
+    const writtenLeg = written.regions.find((region) => region.asset === "leg.R");
+    assert.deepEqual(writtenLeg.trim, { x: 2, y: 2, width: 6, height: 6 });
+
+    // The undo and redo cross the transport with the record kept in step. The
+    // batch runs to completion, so the replies carry the bytes each step wrote.
+    const undone = bodies.get(5);
+    assert.equal(undone.ok, true, JSON.stringify(undone));
+    assert.equal(undone.revision, 2);
+    assert.equal(undone.atlas_record[0].restored, true);
+    assert.equal(undone.atlas_record[0].written, true);
+    assert.equal(undone.atlas_record[0].sha256, digestOf(original));
+    const redone = bodies.get(6);
+    assert.equal(redone.ok, true, JSON.stringify(redone));
+    assert.equal(redone.revision, 3);
+    assert.equal(redone.atlas_record[0].restored, true);
+    assert.equal(redone.atlas_record[0].sha256, applied.record.sha256);
+    const afterRedo = JSON.parse(await readFile(join(stdioRoot, RECORD), "utf8"));
+    assert.deepEqual(afterRedo.regions.find((region) => region.asset === "leg.R").trim, {
+      x: 2,
+      y: 2,
+      width: 6,
+      height: 6,
+    });
+
+    // Saving and reopening reads the document the record was authored with.
+    const saved = bodies.get(7);
+    assert.equal(saved.ok, true, JSON.stringify(saved));
+    const opened = bodies.get(8);
+    assert.equal(opened.ok, true, JSON.stringify(opened));
+    assert.equal(opened.revision, 0);
+    const reopened = await readFile(join(stdioRoot, "animator.json"), "utf8");
+    const document = JSON.parse(reopened);
+    const attachment = document.skins
+      .flatMap((skin) => skin.slots)
+      .flatMap((slot) => slot.attachments)
+      .find((entry) => entry.id === "body_image");
+    assert.deepEqual(attachment.kind.region, [18, 2, 6, 6]);
+    assert.deepEqual(
+      JSON.parse(await readFile(join(stdioRoot, RECORD), "utf8")).regions.find(
+        (region) => region.asset === "leg.R",
+      ).trim,
+      { x: 2, y: 2, width: 6, height: 6 },
+    );
   });
 });

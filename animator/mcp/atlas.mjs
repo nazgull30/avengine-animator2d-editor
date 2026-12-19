@@ -32,13 +32,28 @@
 //   trimmed, renamed, re-pivoted, given a quarter turn or replaced wholesale
 //   from a packed record, and each step is validated against the same contract
 //   the planner reads. A region rename is record-side; `document: true` also
-//   renames the asset id across textures and attachments. `placements` names the document attachments that sample
-//   the sheet: they are created or re-pointed by one `import_atlas_metadata`
-//   command at the caller's `base_revision`, so the edit is one revision and
-//   one undo step. `preview: true` runs the identical record edits and the
-//   identical document batch on a throwaway store and writes neither side; a
-//   commit validates the document batch first, writes the record atomically and
-//   then commits, restoring the record when the store refuses.
+//   renames the asset id across textures and attachments. `placements` names
+//   the document attachments that sample the sheet: they are created or
+//   re-pointed by one `import_atlas_metadata` command at the caller's
+//   `base_revision`, so the edit is one revision and one undo step.
+//   `preview: true` runs the identical record edits and the identical document
+//   batch on a throwaway store and writes neither side; a commit validates the
+//   document batch first, re-reads the record bytes it planned against, writes
+//   the record atomically and then commits, restoring the record when the store
+//   refuses.
+//
+// An atlas edit spans two files that one document revision cannot hold: the
+// record is a download and the placements live in the document. The composed
+// tool therefore keeps the record states its own edits produced beside the
+// placement states they were written for, so `animator_undo` and
+// `animator_redo` move the record back in step with the attachments they
+// restore instead of leaving the document describing a record it no longer
+// matches. That journal is in memory and bounded, and it only covers records
+// this session wrote: a record another editor changed is reported and never
+// reverted, and a record-only edit that committed no revision is reported as
+// outside document history instead of guessed at. `lock` and `unlock` name
+// document attachments to authoring-lock in the same batch, and every reply
+// states which lock kind the edit answered to.
 //
 // Paths are never guessed. Every atlas record and every sheet is resolved
 // through the shared project guards in `project.mjs` (relative paths only,
@@ -85,6 +100,16 @@ export const ATLAS_CHANGE_KINDS = Object.freeze([
 export const MAX_APPLY_CHANGES = 32;
 /** Most document placements one `apply` call may bind. */
 export const MAX_PLACEMENTS = 32;
+/** Most attachments one `apply` call may lock or unlock. */
+export const MAX_LOCK_ATTACHMENTS = 32;
+/**
+ * Record states the in-memory journal keeps per page.
+ *
+ * An undo or redo restores the record one document state was written with, and
+ * the store's own history is bounded, so this list is bounded with it. A state
+ * older than the bound is reported as unknown rather than restored wrongly.
+ */
+const JOURNAL_LIMIT = 64;
 
 /** Metadata format this reader understands. */
 export const ATLAS_FORMAT = "avengine.texture-atlas";
@@ -342,6 +367,8 @@ export function parseAtlasArguments(args) {
       "skin",
       "placements",
       "changes",
+      "lock",
+      "unlock",
     ],
   }[operation];
   for (const key of Object.keys(args)) {
@@ -834,6 +861,36 @@ function parseApplyArguments(args) {
       parsePlacement(placement, index),
     );
   }
+  for (const key of ["lock", "unlock"]) {
+    if (args[key] === undefined) continue;
+    if (!Array.isArray(args[key])) {
+      throw new AtlasError("invalid_argument", `${key} must be an array of attachment ids`, {
+        path: `arguments.${key}`,
+      });
+    }
+    if (args[key].length > MAX_LOCK_ATTACHMENTS) {
+      throw new AtlasError(
+        "too_many_locks",
+        `at most ${MAX_LOCK_ATTACHMENTS} attachments may be ${key === "lock" ? "locked" : "unlocked"} per call, got ${args[key].length}`,
+        { path: `arguments.${key}`, max_locks: MAX_LOCK_ATTACHMENTS },
+      );
+    }
+    const ids = [];
+    for (const [index, value] of args[key].entries()) {
+      const id = idField(value, `${key}[${index}]`);
+      if (!ids.includes(id)) ids.push(id);
+    }
+    if (ids.length > 0) request[key] = ids;
+  }
+  for (const id of request.lock ?? []) {
+    if ((request.unlock ?? []).includes(id)) {
+      throw new AtlasError(
+        "invalid_argument",
+        `${id} cannot be both locked and unlocked by one call`,
+        { path: "arguments.lock", attachment: id },
+      );
+    }
+  }
   return request;
 }
 
@@ -1118,9 +1175,17 @@ async function loadPage(root, requested) {
     });
   }
   // The parsed object and the exact text stay beside the validated view: the
-  // authoring path re-uses untouched members verbatim and restores the previous
-  // bytes when a document commit is refused after the record was written.
-  return { ...validateRecord(record, file.relative), raw: record, text };
+  // authoring path re-uses untouched members verbatim, restores the previous
+  // bytes when a document commit is refused after the record was written, and
+  // compares this digest with the file again before it writes, so a record
+  // another editor replaced in between is refused instead of overwritten.
+  const validated = validateRecord(record, file.relative);
+  return {
+    ...validated,
+    raw: record,
+    text,
+    digest: sha256(Buffer.from(text, "utf8")),
+  };
 }
 
 /**
@@ -2205,8 +2270,12 @@ function resolvePlacements(page, placements) {
 }
 
 /** The document commands one `apply` call carries, in commit order. */
-function commandsOf(request, record) {
+function commandsOf(request, record, plan) {
   const commands = [];
+  // An unlock runs before the placement commands, because the store refuses an
+  // edit to an attachment that is still listed, and the matching lock runs last,
+  // so unlocking, editing and re-locking stay one atomic batch.
+  if (plan !== null && plan.unlockCommand !== null) commands.push(plan.unlockCommand);
   for (const change of request.changes) {
     if (change.kind !== "rename" || !change.document) continue;
     commands.push({ type: "rename_asset", from: change.from, to: change.to });
@@ -2229,6 +2298,7 @@ function commandsOf(request, record) {
       })),
     });
   }
+  if (plan !== null && plan.lockCommand !== null) commands.push(plan.lockCommand);
   return commands;
 }
 
@@ -2363,19 +2433,271 @@ function documentRefusal(envelope, baseRevision, extra = {}) {
   return new AtlasError(code, message, { document, ...extra });
 }
 
+/** The document history tools whose step this module keeps in step. */
+const HISTORY_TOOL_NAMES = Object.freeze(["animator_undo", "animator_redo"]);
+
+/** Whether one forwarded call adopts a different document. */
+function replacesDocument(name, args) {
+  if (name === "animator_open") return true;
+  return name === "animator_project" && isPlainObject(args) && args.operation === "open";
+}
+
+/** Digest of one record text, lowercase hex. */
+function digestOfText(text) {
+  return sha256(Buffer.from(text, "utf8"));
+}
+
+/** One attachment of a snapshot document by its document-wide id. */
+function documentAttachment(document, id) {
+  for (const skin of Array.isArray(document.skins) ? document.skins : []) {
+    for (const slot of Array.isArray(skin.slots) ? skin.slots : []) {
+      for (const attachment of Array.isArray(slot.attachments) ? slot.attachments : []) {
+        if (isPlainObject(attachment) && attachment.id === id) return attachment;
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * Digest of the document state one set of placements was written into.
+ *
+ * A record is not a document member, so the only reliable way to tell which
+ * record a document state was authored with is the placement state itself: the
+ * sampled asset, the visible cell, the displayed size and the derived pivot.
+ * Two states agree exactly when every tracked attachment carries the same four
+ * values, and an attachment a state does not declare is part of the digest as
+ * `null`, so creating or removing a placement differs.
+ */
+function placementFingerprint(document, ids) {
+  const rows = [];
+  for (const id of [...ids].sort()) {
+    const attachment = documentAttachment(document, id);
+    const kind = isPlainObject(attachment) && isPlainObject(attachment.kind) ? attachment.kind : {};
+    const pivot =
+      isPlainObject(attachment) && isPlainObject(attachment.pivot) ? attachment.pivot : {};
+    rows.push([
+      id,
+      attachment === null
+        ? null
+        : {
+            asset: kind.asset ?? null,
+            region: kind.region ?? null,
+            size: kind.size ?? null,
+            offset: pivot.offset ?? null,
+            rotation_rad: pivot.rotation_rad ?? 0,
+          },
+    ]);
+  }
+  return digestOfText(JSON.stringify(rows));
+}
+
+/** One snapshot document from the document tool, or null when it has none. */
+async function documentSnapshot(inner) {
+  let result;
+  try {
+    result = await inner.call("animator_inspect", { mode: "snapshot" });
+  } catch {
+    return null;
+  }
+  const envelope = envelopeOf(result);
+  if (envelope === null || envelope.ok !== true || !isPlainObject(envelope.document)) return null;
+  return envelope.document;
+}
+
+/** The journal entry one record path keeps in this session. */
+function journalOf(session, path) {
+  let record = session.records.get(path);
+  if (record === undefined) {
+    record = { ids: new Set(), history: [] };
+    session.records.set(path, record);
+  }
+  return record;
+}
+
+/** Remember one record state written for one document placement state. */
+function rememberRecord(session, path, text, fingerprint) {
+  const record = journalOf(session, path);
+  const digest = digestOfText(text);
+  if (record.history.some((entry) => entry.sha256 === digest && entry.fingerprint === fingerprint)) {
+    return;
+  }
+  record.history.push({ text, sha256: digest, fingerprint });
+  while (record.history.length > JOURNAL_LIMIT) record.history.shift();
+}
+
+/** Read one tracked record as it is on disk now, or null when it is gone. */
+async function currentRecordText(root, path) {
+  const target = await resolveProjectTarget(root, path);
+  if (target.info === null) return null;
+  return readFile(target.path, "utf8");
+}
+
+/** Add one block to a forwarded tool reply without changing its verdict. */
+function annotate(result, block) {
+  const envelope = envelopeOf(result);
+  if (envelope === null || !Array.isArray(result.content)) return result;
+  const content = [...result.content];
+  const first = content[0];
+  if (!isPlainObject(first) || typeof first.text !== "string") return result;
+  content[0] = { ...first, text: JSON.stringify({ ...envelope, atlas_record: block }) };
+  return { ...result, content };
+}
+
+/**
+ * Run one undo or redo with the records this session wrote kept in step.
+ *
+ * The record is external state, so a document revision cannot revert it. This
+ * session meanwhile knows every record state its own edits produced, keyed by
+ * the placement state it was written for, so a restore needs no guesswork: the
+ * document is inspected after the history step, the record matching that
+ * placement state is selected, and the file is moved to it atomically.
+ *
+ * Nothing is ever written over an edit this session did not make. Every tracked
+ * record is read first, and bytes the journal does not hold refuse the whole
+ * history step before the document moves, so a concurrent external edit is
+ * reported instead of reverted.
+ */
+async function historyWithRecords(inner, root, name, args, session) {
+  const tracked = [...session.records.keys()];
+  if (tracked.length === 0) return inner.call(name, args);
+  const step = name === HISTORY_TOOL_NAMES[0] ? "undo" : "redo";
+  for (const path of tracked) {
+    const record = session.records.get(path);
+    let text = null;
+    try {
+      text = await currentRecordText(root, path);
+    } catch (error) {
+      if (!(error instanceof ProjectError)) throw error;
+      text = null;
+    }
+    const digest = text === null ? null : digestOfText(text);
+    if (!record.history.some((entry) => entry.sha256 === digest)) {
+      throw new AtlasError(
+        "atlas_changed",
+        `${path} was written outside this session, so the ${step} was refused rather than reverted over that edit`,
+        { path, operation: step },
+      );
+    }
+  }
+  const result = await inner.call(name, args);
+  const envelope = envelopeOf(result);
+  if (envelope === null || envelope.ok !== true) return result;
+  const document = await documentSnapshot(inner);
+  const reports = [];
+  for (const path of tracked) {
+    const record = session.records.get(path);
+    if (document === null) {
+      reports.push({
+        path,
+        restored: false,
+        reason: "the document tool returned no snapshot, so the record was left as it is",
+      });
+      continue;
+    }
+    const fingerprint = placementFingerprint(document, record.ids);
+    let desired = null;
+    for (let index = record.history.length - 1; index >= 0; index -= 1) {
+      if (record.history[index].fingerprint === fingerprint) {
+        desired = record.history[index];
+        break;
+      }
+    }
+    if (desired === null) {
+      reports.push({
+        path,
+        restored: false,
+        reason:
+          "the document is in a state this session wrote no record for, so the record was left as it is",
+      });
+      continue;
+    }
+    let current;
+    try {
+      current = await currentRecordText(root, path);
+    } catch (error) {
+      if (!(error instanceof ProjectError)) throw error;
+      reports.push({ path, restored: false, code: error.code, reason: error.message });
+      continue;
+    }
+    if (current !== null && digestOfText(current) === desired.sha256) {
+      reports.push({ path, restored: true, written: false, sha256: desired.sha256 });
+      continue;
+    }
+    try {
+      const target = await resolveProjectTarget(root, path);
+      const written = await writeAtomically(target.path, desired.text, target.info);
+      reports.push({
+        path,
+        restored: true,
+        written: true,
+        bytes: written.bytes,
+        sha256: written.sha256,
+      });
+    } catch (error) {
+      if (!(error instanceof ProjectError)) throw error;
+      reports.push({ path, restored: false, code: error.code, reason: error.message });
+    }
+  }
+  return annotate(result, reports);
+}
+
+/** The document lock list of one snapshot, empty when it declares none. */
+function lockedAttachmentsOf(document) {
+  const list = isPlainObject(document) ? document.locked_attachments : null;
+  return Array.isArray(list) ? list.filter((id) => typeof id === "string") : [];
+}
+
+/** The `set_locked_attachments` commands one `apply` call carries, in order. */
+function lockPlanOf(request, document) {
+  const lock = request.lock ?? [];
+  const unlock = request.unlock ?? [];
+  if (lock.length === 0 && unlock.length === 0) return null;
+  const current = lockedAttachmentsOf(document);
+  const remaining = current.filter((id) => !unlock.includes(id));
+  const final = [...remaining];
+  for (const id of lock) if (!final.includes(id)) final.push(id);
+  const same = (left, right) =>
+    left.length === right.length && left.every((id, index) => id === right[index]);
+  return {
+    current,
+    final,
+    requested: { lock, unlock },
+    unlockCommand: same(remaining, current)
+      ? null
+      : { type: "set_locked_attachments", attachments: remaining },
+    lockCommand: same(final, remaining)
+      ? null
+      : { type: "set_locked_attachments", attachments: final },
+  };
+}
+
+/** Which placements this edit names that the document already locks. */
+function lockedPlacementsOf(plan, placements) {
+  if (plan === null) return [];
+  return placements
+    .map((placement) => placement.attachment)
+    .filter((attachment, index, list) => list.indexOf(attachment) === index)
+    .filter((attachment) => plan.current.includes(attachment));
+}
+
 /** What guards one image-side edit, stated in every reply. */
-function guardOf(baseRevision) {
+function guardOf(baseRevision, { locked = [], locks = false } = {}) {
   return {
     base_revision: baseRevision,
-    lock_kinds: "none",
-    note: "no authoring lock kind covers image-side state, so the base_revision check and the single atomic batch refuse a stale or invalid edit instead",
+    lock_kinds: locks || locked.length > 0 ? "attachment" : "none",
+    locked_attachments: locked,
+    note:
+      locked.length > 0
+        ? `attachment locks cover image-side state: ${locked.join(", ")} ${locked.length === 1 ? "is" : "are"} locked, so the batch is refused until it is unlocked, and nothing is written on either side`
+        : "no attachment this edit names is locked, so the base_revision check and the single atomic batch guard the edit",
   };
 }
 
 /**
  * One `apply` call: edit the record, bind the document, preview or commit.
  */
-async function applyCall(inner, root, request) {
+async function applyCall(inner, root, request, session) {
   const page = await loadPage(root, request.path);
   const before = page.regions.map(regionModel);
   const model = modelOf(page, page.raw);
@@ -2409,8 +2731,15 @@ async function applyCall(inner, root, request) {
   }
   const sheet = await sheetCheck(root, request.path, model);
   const resolved = resolvePlacements(edited, placements);
+  // The document lock list decides the lock commands and the guard, and the
+  // snapshot before the edit is the placement state the old record belongs to.
+  const snapshotBefore =
+    request.lock !== undefined || request.unlock !== undefined || placements.length > 0
+      ? await documentSnapshot(inner)
+      : null;
+  const plan = lockPlanOf(request, snapshotBefore);
   const summary = recordSummary(before, edited.regions);
-  const commands = commandsOf(request, record);
+  const commands = commandsOf(request, record, plan);
   const limits = limitsOf({
     max_apply_changes: MAX_APPLY_CHANGES,
     max_placements: MAX_PLACEMENTS,
@@ -2424,7 +2753,11 @@ async function applyCall(inner, root, request) {
     sheet,
     placements: resolved,
     commands: commands.map((command) => command.type),
-    guard: guardOf(request.base_revision),
+    guard: guardOf(request.base_revision, {
+      locks: plan !== null,
+      locked: lockedPlacementsOf(plan, resolved),
+    }),
+    locks: plan === null ? null : { requested: plan.requested, locked_after: plan.final },
     limits,
   };
   const document = { base_revision: request.base_revision, applied: false };
@@ -2447,7 +2780,6 @@ async function applyCall(inner, root, request) {
   if (commands.length === 0) {
     document.reason = "no rename was requested and no placement binds an attachment";
   }
-  let target = null;
   if (commands.length > 0) {
     // The document batch is proven against the live revision before the record
     // changes, so a refused placement never leaves a half-applied edit behind.
@@ -2455,7 +2787,24 @@ async function applyCall(inner, root, request) {
     if (dry.ok !== true) throw documentRefusal(dry, request.base_revision);
     document.preview = documentPreviewOf(dry);
   }
-  target = await resolveProjectTarget(root, request.path);
+  const target = await resolveProjectTarget(root, request.path);
+  // Another editor may have written the same record after this call read it.
+  // Those bytes are the newer authored state, so the edit stops here with both
+  // sides untouched instead of overwriting an edit this call never saw.
+  const current = await readFile(target.path, "utf8");
+  const currentDigest = digestOfText(current);
+  if (currentDigest !== page.digest) {
+    throw new AtlasError(
+      "atlas_changed",
+      `${request.path} changed on disk after it was read, so the edit was refused and nothing was written`,
+      {
+        path: request.path,
+        expected_sha256: page.digest,
+        actual_sha256: currentDigest,
+        document: { base_revision: request.base_revision, applied: false },
+      },
+    );
+  }
   const text = `${JSON.stringify(record, null, 2)}\n`;
   let written;
   try {
@@ -2466,6 +2815,7 @@ async function applyCall(inner, root, request) {
     }
     throw error;
   }
+  let journaled = false;
   if (commands.length > 0) {
     const applied = await documentCall(inner, applyPayload(commands, request, false));
     if (applied.ok !== true) {
@@ -2476,17 +2826,52 @@ async function applyCall(inner, root, request) {
         rollback = `the record could not be restored: ${
           error instanceof Error ? error.message : String(error)
         }`;
+        // The two sides may no longer agree, so no history step may restore a
+        // record this session cannot vouch for any more.
+        session.records.delete(request.path);
       }
       throw documentRefusal(applied, request.base_revision, { rollback });
     }
     document.applied = true;
     document.revision = applied.revision;
+    const snapshotAfter = await documentSnapshot(inner);
+    if (snapshotBefore !== null && snapshotAfter !== null && resolved.length > 0) {
+      const journal = journalOf(session, request.path);
+      for (const placement of resolved) journal.ids.add(placement.attachment);
+      rememberRecord(
+        session,
+        request.path,
+        page.text,
+        placementFingerprint(snapshotBefore, journal.ids),
+      );
+      rememberRecord(
+        session,
+        request.path,
+        text,
+        placementFingerprint(snapshotAfter, journal.ids),
+      );
+      journaled = true;
+    }
+    document.undo_record = journaled
+      ? "one undo restores the placements and the record bytes this edit replaced"
+      : "undo cannot follow the record through this edit: the document tool returned no placement snapshot";
+  } else {
+    // A record-only edit commits no revision, so no history step can restore the
+    // bytes it replaced. The journal drops the page instead of claiming a
+    // pairing it cannot prove.
+    session.records.delete(request.path);
   }
   return succeed({
     ...base,
     preview: false,
     applied: true,
-    record: { ...base.record, written: true, bytes: written.bytes, sha256: written.sha256 },
+    record: {
+      ...base.record,
+      written: true,
+      bytes: written.bytes,
+      sha256: written.sha256,
+      undo: journaled,
+    },
     document,
   });
 }
@@ -2517,6 +2902,16 @@ function previewLines(page, region, zoom = 1) {
   return lines;
 }
 
+/** The guarded project root, or one stated refusal. */
+async function projectRoot(env) {
+  try {
+    return await resolveProjectRoot(env);
+  } catch (error) {
+    if (error instanceof ProjectError) throw error;
+    throw new AtlasError("project_unavailable", error.message);
+  }
+}
+
 /**
  * Compose the standalone atlas tool over one document owner.
  *
@@ -2529,24 +2924,40 @@ export function composeAtlas(owner, { env = process.env } = {}) {
     throw new TypeError("composeAtlas(owner) requires an owner with { call }");
   }
   const inner = owner;
+  // Record states this session wrote, per page, so an undo or redo moves the
+  // external record with the document instead of leaving the two apart.
+  const session = { records: new Map() };
 
   async function dispatch(request) {
-    let root;
-    try {
-      root = await resolveProjectRoot(env);
-    } catch (error) {
-      if (error instanceof ProjectError) throw error;
-      throw new AtlasError("project_unavailable", error.message);
-    }
+    const root = await projectRoot(env);
     if (request.operation === "pages") return pagesCall(root, request);
     if (request.operation === "regions") return regionsCall(root, request);
     if (request.operation === "preview") return previewCall(root, request);
-    return applyCall(inner, root, request);
+    return applyCall(inner, root, request, session);
   }
 
   return {
     async call(name, args) {
-      if (name !== ATLAS_TOOL_NAME) return inner.call(name, args);
+      if (name !== ATLAS_TOOL_NAME) {
+        if (!HISTORY_TOOL_NAMES.includes(name) || session.records.size === 0) {
+          const result = await inner.call(name, args);
+          // Loading another document drops the journal: the record states it
+          // kept belong to placement states of the document that just went away.
+          if (replacesDocument(name, args) && envelopeOf(result)?.ok === true) {
+            session.records.clear();
+          }
+          return result;
+        }
+        try {
+          return await historyWithRecords(inner, await projectRoot(env), name, args, session);
+        } catch (error) {
+          if (error instanceof AtlasError) return fail(error.code, error.message, error.details);
+          if (error instanceof ProjectError) {
+            return fail(error.code, error.message, error.details);
+          }
+          return fail("atlas_failed", error instanceof Error ? error.message : String(error));
+        }
+      }
       try {
         return await dispatch(parseAtlasArguments(args ?? {}));
       } catch (error) {
