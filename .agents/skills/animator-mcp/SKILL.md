@@ -44,6 +44,13 @@ When a tool you expect is missing, check which install you started: an older
 build simply lacks newer tools, so relaunch from a current checkout or the
 matching portable package instead of working around its tool list.
 
+A request that starts from artwork and has to end at a rig, weights and a safe
+undo follows [the rigging workflow guide](rigging-workflow.md): atlas pages and
+placements, role uncertainty, a selected auto-rig, locks in all three places,
+mesh weight authoring, checkpoint recovery, one-pose and sampled defect checks
+with contact sheets, selective repair, and the stale-safe artist-agent file
+handoff, each with tested calls.
+
 The meaning of each tool, its arguments, its envelopes and its error codes are in [the MCP guide](../../../animator/mcp/README.md). Documents, commands and revisions are specified in [the format contract](../../../animator/README.md) and the document store guide it links.
 
 ## Revision-safe edits
