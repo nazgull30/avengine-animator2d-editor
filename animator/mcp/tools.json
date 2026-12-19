@@ -3524,7 +3524,7 @@
   },
   {
     "name": "animator_analyze",
-    "description": "Read-only motion or mesh triangle diagnostics; mode=\"full\" or \"issues\" lists findings.",
+    "description": "Read-only motion or mesh triangle diagnostics; mode=\"full\" or \"issues\" lists findings, \"report\" aggregates checks.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -3557,7 +3557,8 @@
           "enum": [
             "summary",
             "full",
-            "issues"
+            "issues",
+            "report"
           ],
           "type": "string"
         },
@@ -3566,6 +3567,40 @@
             "string",
             "null"
           ]
+        },
+        "report": {
+          "additionalProperties": false,
+          "description": "Report-only opt-ins; an unmeasured check is named, never clean.",
+          "properties": {
+            "arc_corner_ratio": {
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "balance": {
+              "type": "boolean"
+            },
+            "collisions": {
+              "type": "boolean"
+            },
+            "exceptions": {
+              "items": {
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "frame_rate": {
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "mesh": {
+              "type": "boolean"
+            }
+          },
+          "type": "object"
         },
         "sample_count": {
           "maximum": 4096,
@@ -5368,7 +5403,7 @@
   },
   {
     "name": "animator_storyboard",
-    "description": "Plan one clip's storyboard: a range sampled at equal intervals, explicit times, clip events or motion issue peaks, returned as one bounded contact sheet whose cells carry painted frame-number and timestamp labels, with a compact revision-bound frame map. Reuses the live preview renderer and never writes the document.",
+    "description": "Plan one clip's storyboard: a range sampled at equal intervals, explicit times, clip events or motion issue peaks, returned as one bounded contact sheet whose cells carry painted frame-number and timestamp labels, with a compact revision-bound frame map. Reuses the live preview renderer and never writes the document. Pass handle with detail to crop, strip or ghost captured cells without rendering again.",
     "inputSchema": {
       "type": "object",
       "additionalProperties": false,
@@ -5475,10 +5510,69 @@
           "type": "object"
         },
         "handle": {
-          "description": "Revision-bound frame map handle to replay without rendering.",
+          "description": "Revision-bound frame map handle to replay, or to serve a detail request from without rendering.",
           "type": "string",
           "minLength": 8,
           "maxLength": 128
+        },
+        "detail": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Copy cells, neighbouring poses or an onion skin out of the sheet this handle captured. Needs handle and renders nothing.",
+          "required": [
+            "kind"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "crop",
+                "poses",
+                "onion"
+              ]
+            },
+            "cell": {
+              "description": "Captured cell index.",
+              "type": "integer",
+              "minimum": 0
+            },
+            "cells": {
+              "description": "Contiguous cell indices for a crop.",
+              "type": "array",
+              "items": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "minItems": 1,
+              "maxItems": 12
+            },
+            "time_s": {
+              "description": "Anchor time; a crop keeps the nearest captured cell.",
+              "type": "number",
+              "minimum": 0
+            },
+            "start_s": {
+              "description": "First time of a crop range.",
+              "type": "number",
+              "minimum": 0
+            },
+            "end_s": {
+              "description": "Last time of a crop range.",
+              "type": "number",
+              "minimum": 0
+            },
+            "neighbors": {
+              "description": "Cells on each side for poses and onion.",
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2
+            },
+            "max_bytes": {
+              "type": "integer",
+              "minimum": 1024,
+              "maximum": 4718592
+            }
+          }
         }
       }
     }

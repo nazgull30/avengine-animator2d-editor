@@ -1164,7 +1164,7 @@ describe("standalone surface", () => {
     // `joint_limits`, and those nested members are deserialised by the adapter.
     assert.equal(
       await parseMessage({ clip: "wave", skin: "orbit", sample_count: 3, thresholds: { nope_units: 1 }, mode: "bogus" }),
-      "parse arguments: unknown variant `bogus`, expected `summary` or `full`",
+      "parse arguments: unknown variant `bogus`, expected `summary`, `full` or `report`",
     );
     assert.equal(
       await parseMessage({ clip: "wave", skin: "orbit", sample_count: 3, contact_windows: [{ a: 1 }], mode: "bogus" }),
@@ -1188,7 +1188,7 @@ describe("standalone surface", () => {
     assert.equal(
       await parseMessage({ aaa: 1, clip: 5, skin: "orbit", sample_count: 3 }),
       "parse arguments: unknown field `aaa`, expected one of `clip`, `pose`, `skin`, `sample_count`, " +
-        "`contact_windows`, `joint_limits`, `thresholds`, `base_revision`, `mode`, `target`",
+        "`contact_windows`, `joint_limits`, `thresholds`, `base_revision`, `mode`, `target`, `report`",
     );
     assert.equal(
       await parseMessage({ clip: 5, skin: "orbit", sample_count: 3, zzz: 1 }),

@@ -24,6 +24,8 @@ import type {
   MeshTriangleDiagnosticsReport,
   MeshVertexOffset,
   MotionDiagnosticsReport,
+  MotionReport,
+  MotionReportCheck,
   NodeId,
   ObjectAnnotation,
   ObjectRef,
@@ -463,6 +465,39 @@ export type MotionDiagnosticsResult = {
 
 export type MotionDiagnosticsEnvelope =
   | { ok: true; revision: number; report: MotionDiagnosticsReport }
+  | FailureEnvelope;
+
+/** One declared intentional deviation, matched in request order. */
+export type MotionReportException = {
+  check: MotionReportCheck;
+  kind?: string | null;
+  node?: NodeId | null;
+  from_s: number;
+  to_s: number;
+  reason: string;
+  stylization?: boolean;
+};
+
+/** Opt-in measurement members of one aggregated report request. */
+export type MotionReportOptions = {
+  frame_rate?: number | null;
+  arc_corner_ratio?: number | null;
+  mesh?: boolean;
+  collisions?: boolean;
+  balance?: boolean;
+  exceptions?: MotionReportException[];
+};
+
+/** One aggregated report request: the diagnostics request plus opt-in checks. */
+export type MotionReportRequest = MotionDiagnosticsRequest & MotionReportOptions;
+
+export type MotionReportResult = {
+  revision: number;
+  report: MotionReport;
+};
+
+export type MotionReportEnvelope =
+  | { ok: true; revision: number; report: MotionReport }
   | FailureEnvelope;
 
 export type MeshTriangleThresholds = {

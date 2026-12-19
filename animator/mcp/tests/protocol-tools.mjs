@@ -1433,10 +1433,14 @@ test('the advertised list stays inside its size budget', () => {
   // commands and the `clip_mask` target operations add their own arms to both
   // (65536 B); the legacy list still fits below 40 KiB. The additive
   // 0433b5e reads and the bounded analyze issues page plus the opt-in
-  // correction delta measure 41250 B in the legacy projection and 65612 B in
-  // the bridge projection, so each ceiling takes one more 1 KiB step: 41 KiB
-  // (41984 B) and 65 KiB (66560 B). The next addition must reclaim bytes.
-  const legacyKiB = 41; // 41984 B; the bounded analyze issues page and correction delta add their closed shapes
+  // correction delta raise both projections; the aggregated
+  // `animator_analyze` report mode then adds one closed, opt-in `report`
+  // member object with six properties and one enum value next to the bounded
+  // issues page on the same tool, so the merged lists measure 41791 B in the
+  // legacy projection and 66153 B in the bridge projection. Both stay inside
+  // the 41 KiB (41984 B) and 65 KiB (66560 B) steps the two read-only analyze
+  // surfaces already needed instead of dropping either definition.
+  const legacyKiB = 41; // 41984 B; the issues page and the aggregated report mode share one analyze definition
   const checkpointKiB = 2; // 2048 B, 191 B of headroom over 1857 B
   const reachKiB = 2; // 2048 B, 953 B of headroom over 1095 B
   const variantKiB = 2; // 2048 B, 381 B of headroom over 1667 B
@@ -1530,12 +1534,39 @@ test('animator_analyze advertises motion and mesh triangle targets', () => {
   assert.equal(thresholds.additionalProperties, false);
   assert.deepEqual(thresholds.properties.min_area_ratio, { type: 'number' });
   assert.deepEqual(thresholds.properties.min_area_units2, { type: ['number', 'null'] });
-  // The mesh target reuses the same read-only sample budget and mode switch.
-  assert.deepEqual(analyze.inputSchema.properties.mode.enum, ['summary', 'full', 'issues']);
+  // The mesh target reuses the same read-only sample budget and mode switch;
+  // the bounded issues page and the aggregated report mode are two closed
+  // surfaces on one tool.
+  assert.deepEqual(analyze.inputSchema.properties.mode.enum, [
+    'summary',
+    'full',
+    'issues',
+    'report',
+  ]);
   assert.deepEqual(analyze.inputSchema.properties.limit, {
     maximum: 64,
     minimum: 1,
     type: 'integer',
+  });
+  const report = analyze.inputSchema.properties.report;
+  assert.equal(report.type, 'object');
+  assert.equal(report.additionalProperties, false);
+  assert.deepEqual(Object.keys(report.properties), [
+    'arc_corner_ratio',
+    'balance',
+    'collisions',
+    'exceptions',
+    'frame_rate',
+    'mesh',
+  ]);
+  assert.deepEqual(report.properties.balance, { type: 'boolean' });
+  assert.deepEqual(report.properties.collisions, { type: 'boolean' });
+  assert.deepEqual(report.properties.mesh, { type: 'boolean' });
+  assert.deepEqual(report.properties.frame_rate, { type: ['number', 'null'] });
+  assert.deepEqual(report.properties.arc_corner_ratio, { type: ['number', 'null'] });
+  assert.deepEqual(report.properties.exceptions, {
+    items: { type: 'object' },
+    type: 'array',
   });
   assert.equal(analyze.inputSchema.properties.sample_count.minimum, 3);
   assert.equal(analyze.inputSchema.properties.sample_count.maximum, 4096);

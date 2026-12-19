@@ -56,6 +56,7 @@ host sets these; no tool argument chooses the executable or the root.
 | `preview.mjs` | Bounded document diff for `animator_apply { preview: true }` and the two-proposal sample comparison |
 | `native-preview.mjs` | Standalone-only `animator_native_preview`: strict arguments, allowed-root containment and the prebuilt Rust sidecar |
 | `storyboard.mjs` | `animator_storyboard`: pure frame-map planning, image budget and the revision-bound handle over either preview owner |
+| `storyboard-detail.mjs` | `animator_storyboard` details: a crop, neighbouring poses or an onion skin copied out of one stored sheet capture without rendering again |
 | `image-labels.mjs` | PNG reader/writer, 5x7 label font and the caption band a storyboard composes below each artwork cell |
 | `bridge.mjs` | Loopback WebSocket client transport; `createBridge()` |
 | `bridge-protocol.mjs`, `bridge-validators.mjs` | Bridge wire types, framing, auth and argument/result validation |
@@ -302,13 +303,15 @@ Stable error codes match the document store: `stale_revision`,
   the listed node ids in document order; unknown node ids fail with
   `unknown_id`. Returns `{ ok, revision, sample }`.
 - `animator_analyze { clip, pose?, skin, sample_count, contact_windows?,
-  joint_limits?, thresholds?, base_revision?, mode?, target? }` — read-only
+  joint_limits?, thresholds?, base_revision?, mode?, target?, report? }` — read-only
   runtime diagnostics over the current store. `target: "motion"` (default)
   runs `diagnose_motion`; `target: "mesh"` runs `diagnose_mesh_triangles` over
   the evaluated mesh draws of the clip. `mode: "summary"` (default)
   returns `{ ok, revision, summary }`; explicit
   `mode: "full"` returns `{ ok, revision, report }` with the complete runtime
-  `MotionDiagnosticsReport` or `MeshTriangleDiagnosticsReport`. Optional
+  `MotionDiagnosticsReport` or `MeshTriangleDiagnosticsReport`; explicit
+  `mode: "report"` (motion target only) returns the aggregated `MotionReport`
+  described below. Optional
   `base_revision` is checked
   against the current store revision first (`stale_revision` with
   `expected`/`actual` on mismatch, `invalid_argument` for a non-integer,
@@ -379,6 +382,34 @@ Stable error codes match the document store: `stale_revision`,
   deform is reported at its triangle index and sample time. Mesh diagnostics
   accept `thresholds.min_area_ratio` and `thresholds.min_area_units2` and
   reject `contact_windows` and `joint_limits`, which are motion-only.
+
+  `mode: "report"` aggregates every check into one ordered, bounded report
+  instead of a summary or the raw report. The sampling members are unchanged, so
+  `sample_count`, `contact_windows`, `joint_limits` and `thresholds` drive the
+  same diagnostics. The optional `report` object is accepted only in this mode
+  and carries `frame_rate` (nearest frame per finding), `arc_corner_ratio`
+  (inclusive corner-ratio ceiling for the `arcs` check), `exceptions` (declared
+  intentional deviations), and the opt-in measurement switches `mesh`,
+  `collisions` and `balance`. `mesh` reuses `diagnose_mesh_triangles`; the other
+  two evaluate every pose on the same uniform grid with the existing
+  `mesh_self_intersections` and `evaluate_balance` runtime calls, so nothing is
+  recomputed or invented. A check the request does not opt into stays
+  `not_configured` with a reason, a document without mesh attachments or support
+  points reports `unavailable`, and a non-looping clip reports the loop seam as
+  `not_applicable` — never as clean. Each finding carries the check, a stable
+  kind, severity, optional `node`/`slot`/`attachment`/`triangle` references,
+  `time_s`, nearest `frame`, measured `value`, configured `threshold`, `units`,
+  the sampling `uncertainty_s` and an optional `intentional` match. The list is
+  ordered by time, then check, kind and node, bounded at 256 findings with
+  `truncated`, and the report adds `affected_frames`, `intentional_finding_count`
+  and `source_truncated`. An exception annotates a matching finding with its
+  `reason` and `stylization` flag and never deletes evidence, so a stylized
+  accent stays visible next to an unaccepted defect. `target: "mesh"` cannot
+  produce this report and is refused with `invalid_argument`, as is a `report`
+  member outside report mode; invalid ranges and malformed exceptions return
+  `report_error` with the runtime `kind`. The aggregated report is a separate
+  read and does not reuse the editor's pending-issues list or change any clip.
+  See [`tests/standalone-motion-report.mjs`](tests/standalone-motion-report.mjs).
 
   The motion `thresholds` object is optional and each member is opt-in, using
   exactly the runtime `MotionIssueThresholds` names: `joint_break_units`,
@@ -570,6 +601,51 @@ duration, looping and peaks, `animator_inspect` summary once when the caller
 omits `skin`, and `animator_select` once per event plan. No snapshot is read, no
 document is written and no history entry is created.
 
+### Reusing a capture for a crop, neighbouring poses or an onion skin
+
+The handle is also the address of the pixels already returned. Adding a
+`detail` object to a handle request answers from that stored capture instead of
+rendering again, with one bounded `animator_inspect` revision read and no
+preview call:
+
+```sh
+# The cell that captured 0.5 s, exactly as it appears on the sheet.
+animator_storyboard { "handle": "sb-12-1a2b3c4d", "detail": { "kind": "crop", "cell": 1 } }
+# Every captured cell between two times, if they form one rectangle.
+animator_storyboard { "handle": "sb-12-1a2b3c4d", "detail": { "kind": "crop", "start_s": 0.4, "end_s": 1.6 } }
+# The anchor pose with its earlier and later neighbours in one strip.
+animator_storyboard { "handle": "sb-12-1a2b3c4d", "detail": { "kind": "poses", "cell": 1 } }
+# The anchor pose with those neighbours ghosted over it.
+animator_storyboard { "handle": "sb-12-1a2b3c4d", "detail": { "kind": "onion", "time_s": 0.5, "neighbors": 2 } }
+```
+
+A detail request names its kind and exactly one selector: `cell` (a captured
+cell index), `cells` (up to twelve indices, which must form one rectangle of the
+sheet), `time_s` (the nearest captured cell, with `anchor_snapped_s` reporting
+the measured offset) or `start_s`/`end_s` (the captured cells inside that
+range). `poses` and `onion` take one anchor cell or time and an optional
+`neighbors` of one or two cells on each side, clamped at the sheet edges.
+`max_bytes` defaults to the transport ceiling and is the ceiling for the reply.
+
+Every copied cell keeps its artwork and its caption band pixel for pixel, so a
+crop, strip or onion skin carries the same framing and timing as the sheet the
+receipt described; each returned `frames` entry repeats the cell's `index`,
+`cell`, `frame`, `time_s` and `label`. A crop reports its `crop` rectangle; a
+strip reports `center`; an onion skin reports its `ghosts` with `side`, `alpha`
+and `tint`, where the earlier pose is tinted warm and the later one cool. The
+text envelope repeats `layout`, `image` (`bytes`, `max_bytes`, `local_only`,
+`labels_painted`), `cached: true`, `reused_capture: true` and
+`discovery: ["animator_inspect"]`.
+
+Because the capture belongs to the handle, an edited document refuses a detail
+request with `handle_stale` and an expired or evicted handle with
+`handle_expired`, exactly as a frame-map replay does. The detail never asks for
+cells the sheet did not capture: a missing cell index is `cell_out_of_range`, a
+range without a captured frame is `not_captured` and a non-rectangular run is
+`cells_not_contiguous`. The output can only be as large as the sheet it copies,
+and a reply that encodes above `max_bytes` is refused with `image_budget_exceeded`
+and the measured size.
+
 ### Measured overhead
 
 Apple Silicon macOS, Node 24, the committed Orbit project and `wave` (2 s,
@@ -585,15 +661,30 @@ bridge discovery:  inspect 396 B, analyze 973 B, 4-7 ms per warm read
 native discovery:  inspect 458 B, analyze 971 B, 1-32 ms per warm read
 snapshot:         13,695 B (bridge) / 21,893 B (native) for the same document
 handle replay:    one inspect summary read, no render, no analyze
+bridge detail:    192x232 crop 13,241 B PNG, 660 B text, one inspect read, no render
+bridge strip:     576x232 3 cells 27,348 B PNG, 1,176 B text, no render
+bridge onion:     192x232 ghosts 0/2/3 22,038 B PNG, 2,067 B text, no render
+native detail:    192x232 crop 14,180 B PNG, 29,374 B strip, 21,483 B onion, no sidecar spawn
 labels:           caption band 40 px below 256 px artwork, scale 2, 20:1 contrast, no extra image
 ```
 
 So one sheet costs one to two bounded metadata reads between 0.8 KB and 1.4 KB
 and one render whose PNG is returned once as base64, against the 13.7 KB to
-21.9 KB snapshot the same clip metadata would otherwise cost. The text envelope
-stays under 1 KB on both owners. The byte counts are stable; the wall-clock
-figures vary with host load and a first analyze on a cold page also pays the
-WebAssembly start.
+21.9 KB snapshot the same clip metadata would otherwise cost. The sheet's text
+envelope stays under 1 KB on both owners. The byte counts are stable; the
+wall-clock figures vary with host load and a first analyze on a cold page also
+pays the WebAssembly start.
+A detail request costs less than that: one inspect summary read and no render,
+because it copies cells the sheet already paid for. Over the Chromium bridge a
+4-cell 192 px sheet is 41,924 client bytes; from its handle a crop answered in
+13,901 B, a three-cell strip in 28,524 B and a two-ghost onion skin in
+24,105 B, so 32-67% below refetching the sheet, and each reply spent 660-2,067 B
+of text against 1,369 B for the plan's `animator_inspect` and `animator_analyze`.
+`animator/editor/tests/storyboard-bridge.mjs` compares those pixels with the
+sheet's own cells and checks that an edited document and an unknown handle are
+refused; it measured a one-cell render at 14,538 B and 350.6 ms against the
+17.7 ms crop. Wall clock varies, and the native lines above replay the same
+detail from one sidecar sheet without spawning it again.
 
 ## Previewing and baking motion variants
 
@@ -3114,9 +3205,11 @@ node --test animator/mcp/tests/standalone-constraint-order.mjs # constraint orde
 node --test animator/mcp/tests/standalone-symmetry.mjs # pairing commands and bounded symmetry inspection over real WASM
 node --test animator/mcp/tests/standalone-rig-summary.mjs # bounded rig summary roles, pairs, contact chains and unknown nodes over real WASM
 node --test animator/mcp/tests/standalone-contact-windows.mjs # explicit, inferred and unsupported contact windows over real WASM
+node --test animator/mcp/tests/standalone-motion-report.mjs # aggregated report checks, absent evidence, refusals and measured bytes over real WASM
 node --test animator/mcp/tests/standalone-preview-rollback.mjs # documented inspect, preview, commit and rollback round trip
 node --test animator/mcp/tests/standalone-native-preview.mjs # native preview arguments, containment, failures, immutable store and stdio dispatch
 node --test animator/mcp/tests/standalone-storyboard.mjs # storyboard frames, budgets, event/issue sampling and handle expiry
+node --test animator/mcp/tests/standalone-storyboard-detail.mjs # detail crop, poses and onion from a stored sheet, staleness and bounds
 node --test animator/mcp/tests/storyboard-native-preview.mjs # real sidecar sheet: cells, camera, frame map, handles and budgets (needs the built sidecar, skips without it)
 node --test animator/mcp/tests/standalone-export-json.mjs # JSON export reopens with the same sampled poses
 node --test animator/mcp/tests/targets-select-mesh.test.mjs # mesh weight pages through select

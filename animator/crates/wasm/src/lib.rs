@@ -15,25 +15,28 @@ use avengine_animator_runtime::{
     AngleModifierPreset, BalanceError, BreathingRequest, ConstraintEvaluationOrder,
     ContactPointError, ContactWindow, CrossfadeRequest, CubicEasing, DiscreteTrackPolicy,
     EventBatch, JointAngleLimit, MAX_MOTION_SAMPLES, MIN_MOTION_SAMPLES, MeshDeformOverride,
-    MeshTriangleDiagnosticsError, MeshTriangleDiagnosticsReport,
+    MeshSelfIntersectionOptions, MeshTriangleDiagnosticsError, MeshTriangleDiagnosticsReport,
     MeshTriangleDiagnosticsRequest as RuntimeMeshTriangleRequest, MeshTriangleThresholds, MixError,
-    MixLayer, MixRequest as RuntimeMixRequest, MotionDiagnosticsError, MotionDiagnosticsReport,
-    MotionDiagnosticsRequest as RuntimeMotionRequest, MotionIssueThresholds, MotionVariantError,
+    MixLayer, MixRequest as RuntimeMixRequest, MotionBalanceReport, MotionBalanceSample,
+    MotionCollisionReport, MotionCollisionSample, MotionDiagnosticsError, MotionDiagnosticsReport,
+    MotionDiagnosticsRequest as RuntimeMotionRequest, MotionIssueThresholds, MotionReport,
+    MotionReportError, MotionReportException, MotionReportRequest, MotionVariantError,
     MotionVariantsRequest, NoiseChannel, PlaybackError, ProceduralError, RetargetError,
     RetargetRequest, Sample, SampleAngleError, SampleRequest, SegmentStretchTolerance,
     SupportDrift, SupportPoint, TargetStack, VariantChannelOffsets, WalkCycleBindings,
-    WalkCyclePhases, WalkCycleRequest, advance_events, contact_points_at, contact_points_in,
-    crossfade, crossfade_with_mesh_deform, diagnose_mesh_triangles, diagnose_motion,
-    effective_rotation_limits, effective_rotation_limits_at, evaluate_balance, evaluation_order,
-    generate_breathing_clip, generate_motion_variants, generate_walk_cycle_clip,
-    mesh_drawables_with_deform, mix, mix_with_mesh_deform, required_schema_version, retarget_clip,
-    rotation_limit_accepts, sample, sample_angle_modifier, sample_skeleton, start_events,
+    WalkCyclePhases, WalkCycleRequest, advance_events, aggregate_motion_report, contact_points_at,
+    contact_points_in, crossfade, crossfade_with_mesh_deform, diagnose_mesh_triangles,
+    diagnose_motion, effective_rotation_limits, effective_rotation_limits_at, evaluate_balance,
+    evaluation_order, generate_breathing_clip, generate_motion_variants, generate_walk_cycle_clip,
+    mesh_drawables_with_deform, mesh_self_intersections, mix, mix_with_mesh_deform,
+    required_schema_version, retarget_clip, rotation_limit_accepts, sample, sample_angle_modifier,
+    sample_skeleton, start_events,
 };
 use avengine_animator_schema::{
-    AnimDocument, AssetId, AttachmentId, Clip, ClipId, ConstraintId, ConstraintKind,
-    ContactPointId, ContractError, CounterpartResolution, KinematicChain, LayerId, MaskId, NodeId,
-    ObjectRef, PoseId, SkinId, SlotId, SymmetricPair, SymmetryIndex, Transform2d, ValidationError,
-    Vec2, infer_name_suffix_candidates,
+    AnimDocument, AssetId, AttachmentId, AttachmentKind, Clip, ClipId, ConstraintId,
+    ConstraintKind, ContactPointId, ContactPointKind, ContractError, CounterpartResolution,
+    KinematicChain, LayerId, MaskId, NodeId, ObjectRef, PoseId, SkinId, SlotId, SymmetricPair,
+    SymmetryIndex, Transform2d, ValidationError, Vec2, infer_name_suffix_candidates,
 };
 use serde::{Deserialize, Serialize};
 use wasm_bindgen::prelude::*;
@@ -516,6 +519,69 @@ struct MeshTriangleDiagnosticsSuccess<'a> {
     ok: bool,
     revision: u64,
     report: &'a MeshTriangleDiagnosticsReport,
+}
+
+/// One `motion_report_json` request. The sampling members are exactly the
+/// `diagnose_motion_json` ones, so the same grid, contact windows, joint limits
+/// and thresholds drive the aggregated report. The remaining members are
+/// opt-in: `mesh`, `collisions` and `balance` ask the wrapper to measure those
+/// checks from the loaded document, while `frame_rate`, `arc_corner_ratio` and
+/// `exceptions` are forwarded to the pure aggregation unchanged. A check the
+/// request does not opt into keeps the aggregation's own `not_configured`
+/// reason and is never reported as clean.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MotionReportJsonRequest {
+    clip: ClipId,
+    #[serde(default)]
+    pose: Option<PoseId>,
+    skin: SkinId,
+    sample_count: u32,
+    #[serde(default)]
+    contact_windows: Vec<ContactWindow>,
+    #[serde(default)]
+    joint_limits: Vec<JointAngleLimit>,
+    #[serde(default)]
+    stretch_tolerances: Vec<SegmentStretchTolerance>,
+    #[serde(default)]
+    thresholds: MotionThresholdArgs,
+    #[serde(default)]
+    frame_rate: Option<f64>,
+    #[serde(default)]
+    arc_corner_ratio: Option<f64>,
+    #[serde(default)]
+    mesh: bool,
+    #[serde(default)]
+    collisions: bool,
+    #[serde(default)]
+    balance: bool,
+    #[serde(default)]
+    exceptions: Vec<MotionReportException>,
+    #[serde(default)]
+    base_revision: Option<f64>,
+}
+
+#[derive(Serialize)]
+struct MotionReportSuccess<'a> {
+    ok: bool,
+    revision: u64,
+    report: &'a MotionReport,
+}
+
+/// Uniform inclusive `[0, duration_s]` grid, the same one motion diagnostics
+/// samples.
+fn motion_grid(duration_s: f64, sample_count: u32) -> Vec<f64> {
+    let count = sample_count as usize;
+    let dt = duration_s / (count as f64 - 1.0);
+    (0..count)
+        .map(|index| {
+            if index + 1 == count {
+                duration_s
+            } else {
+                index as f64 * dt
+            }
+        })
+        .collect()
 }
 
 #[derive(Deserialize)]
@@ -2094,6 +2160,213 @@ impl AnimatorWasm {
         }
     }
 
+    /// Build the aggregated motion-quality report for one clip with a
+    /// `{ clip, pose?, skin, sample_count, contact_windows?, joint_limits?,
+    /// stretch_tolerances?, thresholds?, frame_rate?, arc_corner_ratio?,
+    /// mesh?, collisions?, balance?, exceptions?, base_revision? }` JSON
+    /// request. Read-only: the store, revision and history are unchanged.
+    ///
+    /// The wrapper never invents evidence. It reuses `diagnose_motion` for the
+    /// motion categories and, only when the request opts in, measures mesh
+    /// distortion with `diagnose_mesh_triangles`, posed collisions with
+    /// `mesh_self_intersections` and per-sample balance with
+    /// `evaluate_balance` on the same uniform grid. A document without mesh
+    /// attachments or support points supplies an empty series, so the
+    /// aggregation reports that check as `unavailable` instead of clean. Every
+    /// check states whether it was measured, not configured, not applicable or
+    /// unavailable.
+    ///
+    /// Success returns `{ ok, revision, report }`, where `report` carries one
+    /// row per check, findings ordered by time and bounded by
+    /// [`avengine_animator_runtime::MAX_MOTION_REPORT_FINDINGS`], the affected
+    /// frames and the truncation flags. Runtime motion and mesh failures keep
+    /// their `motion_error` and `mesh_error` envelopes; an invalid aggregation
+    /// member returns a `report_error` envelope with the runtime error `kind`.
+    pub fn motion_report_json(&self, request_json: &str) -> String {
+        let Some(store) = &self.store else {
+            return not_loaded_json();
+        };
+        let revision = store.revision();
+        let request: MotionReportJsonRequest = match serde_json::from_str(request_json) {
+            Ok(request) => request,
+            Err(error) => {
+                return failure_json(
+                    revision,
+                    ErrorCode::ParseError,
+                    format!("parse request: {error}"),
+                    None,
+                );
+            }
+        };
+        if let Some(base_revision) = request.base_revision {
+            if let Err(response) = check_read_revision(revision, base_revision) {
+                return response;
+            }
+        }
+        let document = store.document();
+        let thresholds: MotionIssueThresholds = request.thresholds.into();
+        let motion = match diagnose_motion(
+            document,
+            &RuntimeMotionRequest {
+                clip: request.clip.clone(),
+                pose: request.pose.clone(),
+                skin: request.skin.clone(),
+                sample_count: request.sample_count,
+                contact_windows: request.contact_windows.clone(),
+                joint_limits: request.joint_limits.clone(),
+                stretch_tolerances: request.stretch_tolerances.clone(),
+                thresholds: thresholds.clone(),
+            },
+        ) {
+            Ok(report) => report,
+            Err(error) => return motion_failure_json(revision, &error),
+        };
+
+        let mesh = if request.mesh {
+            match diagnose_mesh_triangles(
+                document,
+                &RuntimeMeshTriangleRequest {
+                    clip: request.clip.clone(),
+                    pose: request.pose.clone(),
+                    skin: request.skin.clone(),
+                    sample_count: request.sample_count,
+                    thresholds: MeshTriangleThresholds::default(),
+                },
+            ) {
+                Ok(report) => Some(report),
+                Err(error) => return mesh_triangle_failure_json(revision, &error),
+            }
+        } else {
+            None
+        };
+
+        let grid = motion_grid(motion.duration_s, motion.sample_count);
+        let pose_request = |time_s: f64| SampleRequest {
+            clip: Some(request.clip.clone()),
+            pose: request.pose.clone(),
+            skin: request.skin.clone(),
+            time_s,
+        };
+
+        let collisions = if request.collisions {
+            // Without any posed mesh there is nothing to intersect, so an empty
+            // series makes the aggregation report the check as unavailable
+            // instead of a measured clean result.
+            let has_mesh = document.skins.iter().any(|skin| {
+                skin.slots.iter().any(|slot| {
+                    slot.attachments
+                        .iter()
+                        .any(|attachment| matches!(attachment.kind, AttachmentKind::Mesh { .. }))
+                })
+            });
+            if !has_mesh {
+                Some(MotionCollisionReport {
+                    sample_dt_s: motion.sample_dt_s,
+                    samples: Vec::new(),
+                })
+            } else {
+                let options = MeshSelfIntersectionOptions::default();
+                let mut samples = Vec::with_capacity(grid.len());
+                for &time_s in &grid {
+                    let sample = match sample(document, &pose_request(time_s)) {
+                        Ok(sample) => sample,
+                        Err(error) => {
+                            return failure_json(
+                                revision,
+                                ErrorCode::InvalidDocument,
+                                error.to_string(),
+                                None,
+                            );
+                        }
+                    };
+                    match mesh_self_intersections(document, &sample, None, &options) {
+                        Ok(intersections) => {
+                            samples.push(MotionCollisionSample {
+                                time_s,
+                                intersections,
+                            });
+                        }
+                        Err(error) => {
+                            return failure_json(
+                                revision,
+                                ErrorCode::InvalidDocument,
+                                error.to_string(),
+                                None,
+                            );
+                        }
+                    }
+                }
+                Some(MotionCollisionReport {
+                    sample_dt_s: motion.sample_dt_s,
+                    samples,
+                })
+            }
+        } else {
+            None
+        };
+
+        let balance = if request.balance {
+            // The authored support points are the real balance input. Without
+            // one no pose can be classified, and an empty series keeps that
+            // absence explicit. With support points, a runtime failure fails
+            // the request instead of dropping evidence silently.
+            let has_support = document
+                .contact_points
+                .iter()
+                .any(|point| point.kind == ContactPointKind::Support);
+            if !has_support {
+                Some(MotionBalanceReport {
+                    sample_dt_s: motion.sample_dt_s,
+                    samples: Vec::new(),
+                })
+            } else {
+                let mut samples = Vec::with_capacity(grid.len());
+                for &time_s in &grid {
+                    let sample = match sample(document, &pose_request(time_s)) {
+                        Ok(sample) => sample,
+                        Err(error) => {
+                            return balance_failure_json(revision, &BalanceError::Sample(error));
+                        }
+                    };
+                    match evaluate_balance(document, &sample.nodes) {
+                        Ok(report) => samples.push(MotionBalanceSample {
+                            time_s,
+                            relation: report.relation,
+                            signed_distance: report.signed_distance,
+                        }),
+                        Err(error) => return balance_failure_json(revision, &error),
+                    }
+                }
+                Some(MotionBalanceReport {
+                    sample_dt_s: motion.sample_dt_s,
+                    samples,
+                })
+            }
+        } else {
+            None
+        };
+
+        let report = match aggregate_motion_report(&MotionReportRequest {
+            motion,
+            thresholds,
+            frame_rate: request.frame_rate,
+            mesh,
+            collisions,
+            balance,
+            arc_corner_ratio: request.arc_corner_ratio,
+            exceptions: request.exceptions.clone(),
+        }) {
+            Ok(report) => report,
+            Err(error) => return report_failure_json(revision, &error),
+        };
+        serde_json::to_string(&MotionReportSuccess {
+            ok: true,
+            revision,
+            report: &report,
+        })
+        .expect("motion report envelope serializes")
+    }
+
     /// Compose ordered clip layers with a `{ pose?, skin, layers,
     /// discrete_policy, base_revision? }` JSON request. Each layer is `{ clip,
     /// time_s, weight, mode, enabled?, mask? }`, where `enabled` defaults to
@@ -2722,6 +2995,20 @@ fn balance_failure_json(revision: u64, error: &BalanceError) -> String {
         }),
     })
     .expect("balance failure envelope serializes")
+}
+
+fn report_failure_json(revision: u64, error: &MotionReportError) -> String {
+    let mut body = serde_json::to_value(error).expect("report error serializes");
+    if let Some(object) = body.as_object_mut() {
+        object.insert("code".into(), "report_error".into());
+        object.insert("message".into(), error.to_string().into());
+    }
+    serde_json::to_string(&DetailedFailure {
+        ok: false,
+        revision,
+        error: body,
+    })
+    .expect("report failure envelope serializes")
 }
 
 fn mesh_triangle_failure_json(revision: u64, error: &MeshTriangleDiagnosticsError) -> String {

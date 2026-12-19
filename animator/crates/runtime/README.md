@@ -692,6 +692,101 @@ let report = diagnose_motion(&document, &request)?;
   finite negative value keeps the same `value` below `threshold` comparison.
   `ground_y_units` is required whenever `ground_nodes` requests a floor test.
 
+## Aggregated motion report
+
+`aggregate_motion_report` folds already-measured diagnostics into one
+deterministic motion-quality report. It is a pure adapter: it never samples a
+document and never reruns a check, so callers keep the existing APIs and their
+budgets.
+
+```rust
+use avengine_animator_runtime::{
+    MotionReportRequest, MotionIssueThresholds, aggregate_motion_report,
+};
+
+let report = aggregate_motion_report(&MotionReportRequest {
+    motion,                                    // diagnose_motion output
+    thresholds,                                // thresholds used for `motion`
+    frame_rate: Some(24.0),
+    mesh: Some(mesh_report),                   // diagnose_mesh_triangles output
+    collisions: Some(collision_samples),       // mesh_self_intersections per pose
+    balance: Some(balance_samples),            // evaluate_balance_at per pose
+    arc_corner_ratio: Some(0.5),
+    exceptions: vec![/* declared intentional deviations */],
+})?;
+```
+
+- **Checks.** Every report carries one `MotionCheckReport` per category in
+  this order: `support`, `loop`, `joint_limits`, `smoothness`, `collisions`,
+  `mesh_distortion`, `balance`, `arcs`, `ground_penetration`. Motion findings
+  map as follows: `foot_slide` is support; `loop_gap` and `loop_velocity` are
+  loop; `joint_break`, `segment_stretch` and every
+  `joint_limits[].violations` sample are joint limits; `speed_spike`,
+  `rotation_spike` and `jerk_spike` are smoothness; `ground_penetration` is
+  ground penetration. Mesh triangle issues are mesh distortion,
+  `mesh_self_intersections` entries are collisions, an outside
+  `BalanceRelation` is balance, and a `path_turn.corner_ratio` above
+  `arc_corner_ratio` is an `arc_corner` arc finding. `finding_count` is complete
+  per category even when the report-wide list is capped.
+- **Availability is not cleanliness.** Each category reports `measured`,
+  `not_configured`, `not_applicable` or `unavailable` with a reason. A request
+  without a mesh report says `not_configured` for mesh distortion; a
+  non-looping clip says `not_applicable` for loop; an empty supplied collision
+  or balance series says `unavailable`, because it evaluated no pose; a
+  supplied report with sampled poses and no findings says `measured` and zero
+  findings. A caller can therefore tell a clean check from a check that never
+  ran.
+- **Value, unit and severity.** `value` and `threshold` share the finding's
+  `units`: rig units, rig units per second or second cubed, radians, radians
+  per second, square rig units or a dimensionless ratio. Motion findings keep
+  the severity computed by `diagnose_motion` (`error` for an explicit planted
+  contact or floor, `warning` for a configured metric limit). Joint-limit
+  violations and an outside balance relation are `error`; mesh distortion,
+  collisions, arc corners and surplus smoothness are `warning`. A
+  `ground_penetration` finding is only produced when an explicit floor and
+  ground nodes are configured, and its threshold is that floor.
+- **Time, frame and uncertainty.** `time_s` is the earliest time attaining the
+  value in the source report. `frame` is `round(time_s * frame_rate)` at the
+  requested rate, absent when no rate is supplied, and `affected_frames` is the
+  ascending set of frames with a surviving finding. `uncertainty_s` is the
+  source grid spacing for sampled checks, `mesh.sample_dt_s` or the supplied
+  collision/balance spacing for those checks, and zero for exact loop-seam and
+  authored-limit findings. It is the timing resolution of the evidence, not a
+  statistical confidence interval.
+- **Intentional exceptions.** `MotionReportException` declares a check, an
+  optional kind and node, an inclusive time interval, a required reason and a
+  `stylization` flag. Matching uses request order and never removes a finding:
+  the finding keeps its value and severity and gains an `intentional` match.
+  `intentional_finding_count` counts accepted findings in the returned list, so
+  a stylized accent stays visible next to unaccepted defects. An exception
+  reason cannot be empty and its interval cannot be inverted.
+- **Determinism and caps.** Findings sort by time, check order, kind and node.
+  At most `MAX_MOTION_REPORT_FINDINGS (256)` are returned and `truncated` marks
+  the cap. `source_truncated` is `true` when the motion or mesh report was
+  already truncated, so a capped source is never mistaken for complete
+  evidence.
+- **Validation.** A frame rate must be finite and positive, an arc ceiling must
+  be finite in `[0, 1]`, and collision or balance sample times must be finite,
+  non-negative and strictly ascending with finite non-negative spacing.
+  Otherwise the function returns `MotionReportError` and builds no report.
+
+`reference/motion-quality.test.mjs` remains the browser-free benchmark for the
+underlying motion checks. The runtime test `tests/motion_report.rs` reuses the
+same `reference/motion-quality` documents, feeds `diagnose_motion` output into
+this aggregation, and pins unit, severity, frame, uncertainty, availability,
+intentional-exception and cap behavior without editing a fixture.
+
+The WASM adapter wraps this aggregation in `motion_report_json`, which the MCP
+`animator_analyze { mode: "report" }` operation and the editor bridge expose
+unchanged. The wrapper measures the optional `mesh`, `collisions` and `balance`
+inputs from the loaded document on the motion sample grid and passes empty
+series when the document has no mesh attachment or support point, so the
+availability row names the gap instead of implying a clean check. Unit strings
+are the `snake_case` serde spellings (`rig_units`, `rig_units_per_second`,
+`rig_units_per_second_cubed`, `radians`, `radians_per_second`,
+`square_rig_units`, `dimensionless`) and match
+`MotionReportUnits::as_str`.
+
 ## Contact and support points
 
 `AnimDocument::contact_points` stores user-defined local points: an `id`, an

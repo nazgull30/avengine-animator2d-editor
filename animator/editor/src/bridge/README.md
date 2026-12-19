@@ -189,14 +189,23 @@ ever sees these legacy calls:
 - `animator_sample { clip?, pose?, skin, time_s, nodes? }` — optional `nodes`
   filters in document order and rejects unknown node ids with `unknown_id`.
 - `animator_analyze { clip, pose?, skin, sample_count, contact_windows?,
-  joint_limits?, thresholds?, base_revision?, mode?, target? }` — calls typed
-  `session.diagnoseMotion` for `target: "motion"` (default) or
-  `session.diagnoseMeshTriangles` for `target: "mesh"`, and returns the same
-  envelope shapes as standalone
+  joint_limits?, thresholds?, base_revision?, mode?, target?, report? }` — calls
+  typed `session.diagnoseMotion` for `target: "motion"` (default) or
+  `session.diagnoseMeshTriangles` for `target: "mesh"`, and `session.motionReport`
+  for `mode: "report"`, and returns the same envelope shapes as standalone
   mode: compact `{ ok, revision, summary }` by default or explicit
   `mode: "full"` with `{ ok, revision, report }` containing the complete
   runtime motion or mesh triangle report, its bounded `issues` list and the
-  `truncated` flag.
+  `truncated` flag. `mode: "report"` returns the aggregated `MotionReport`
+  from the same browser WASM session: one row per check with an explicit
+  availability, findings ordered by time and bounded at 256, affected frames and
+  the truncation flags. The optional `report` object is accepted only in that
+  mode, `target: "mesh"` is refused there, and the opt-in `mesh`, `collisions`
+  and `balance` switches measure from the loaded document on the motion sample
+  grid instead of reporting a check as clean. `frame_rate`, `arc_corner_ratio`
+  and `exceptions` are forwarded verbatim, so a declared exemption annotates a
+  finding without deleting it. Run
+  `node tests/motion-report-bridge.mjs` for the real Chromium bridge check.
   The optional `thresholds` object is forwarded verbatim; its members are the
   runtime `MotionIssueThresholds` names, so the browser rejects unknown,
   negative, non-finite and inconsistent members through the WASM adapter
