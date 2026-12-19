@@ -1557,6 +1557,92 @@ describe("animator_atlas apply", () => {
     );
   });
 
+  test("unknown members and unused declarations survive record-only edits and reopen", async () => {
+    const tools = await atlasTools();
+    await openProject(tools);
+    const custom = {
+      ...heroRecord(),
+      generator: { name: "atlas-audit", version: 3 },
+      assets: [{ asset: "arm.L", note: "an asset-row member this reader does not model" }],
+    };
+    custom.regions = custom.regions.map((region) =>
+      region.asset === "cape" ? { ...region, tags: ["unused", "declaration"] } : region,
+    );
+    await writeFile(join(root, RECORD), `${JSON.stringify(custom, null, 2)}\n`);
+    const recordOnly = bodyOf(
+      await tools.call("animator_atlas", {
+        operation: "apply",
+        path: RECORD,
+        base_revision: 0,
+        changes: [{ kind: "crop", asset: "leg.R", rect: { x: 2, y: 2, width: 6, height: 6 } }],
+      }),
+    );
+    assert.equal(recordOnly.ok, true, JSON.stringify(recordOnly));
+    assert.equal(recordOnly.record.written, true);
+    assert.equal(recordOnly.record.undo, false);
+    assert.equal(recordOnly.document.applied, false);
+    const recordOnlyBytes = await readFile(join(root, RECORD));
+    const afterRecordOnly = await readRecord();
+    assert.deepEqual(afterRecordOnly.generator, custom.generator);
+    assert.deepEqual(afterRecordOnly.assets, custom.assets);
+    assert.equal(
+      afterRecordOnly.regions.find((region) => region.asset === "arm.L").note,
+      "a member this reader does not model",
+    );
+    assert.deepEqual(
+      afterRecordOnly.regions.find((region) => region.asset === "cape"),
+      custom.regions.find((region) => region.asset === "cape"),
+    );
+
+    // A placement edit commits one revision; one undo returns the record-only
+    // bytes the journal captured, unknown members and all.
+    const bound = bodyOf(
+      await tools.call("animator_atlas", {
+        operation: "apply",
+        path: RECORD,
+        base_revision: 0,
+        sheet: "hero",
+        skin: "default",
+        sheet_path: SHEET,
+        changes: [{ kind: "crop", asset: "arm.L", rect: { x: 0, y: 0, width: 8, height: 8 } }],
+        placements: [{ attachment: "arm_image", slot: "extra", asset: "arm.L" }],
+      }),
+    );
+    assert.equal(bound.ok, true, JSON.stringify(bound));
+    const boundBytes = await readFile(join(root, RECORD));
+    const undone = bodyOf(
+      await tools.call("animator_undo", { base_revision: bound.document.revision }),
+    );
+    assert.equal(undone.ok, true, JSON.stringify(undone));
+    assert.deepEqual(await readFile(join(root, RECORD)), recordOnlyBytes);
+    const redone = bodyOf(await tools.call("animator_redo", { base_revision: undone.revision }));
+    assert.equal(redone.ok, true, JSON.stringify(redone));
+    assert.deepEqual(await readFile(join(root, RECORD)), boundBytes);
+
+    const saved = bodyOf(
+      await tools.call("animator_project", {
+        operation: "save",
+        base_revision: redone.revision,
+      }),
+    );
+    assert.equal(saved.ok, true, JSON.stringify(saved));
+    const reopened = bodyOf(
+      await tools.call("animator_project", { operation: "open", path: "animator.json" }),
+    );
+    assert.equal(reopened.ok, true, JSON.stringify(reopened));
+    const reopenedRecord = await readRecord();
+    assert.deepEqual(reopenedRecord.generator, custom.generator);
+    assert.deepEqual(reopenedRecord.assets, custom.assets);
+    assert.equal(
+      reopenedRecord.regions.find((region) => region.asset === "arm.L").note,
+      "a member this reader does not model",
+    );
+    assert.deepEqual(
+      reopenedRecord.regions.find((region) => region.asset === "cape"),
+      custom.regions.find((region) => region.asset === "cape"),
+    );
+  });
+
   test("a locked sheet refuses its sheet-level remapping", async (t) => {
     const store = await createStandalone();
     const tools = composeAtlas(composeProject(store, { mode: "standalone", env }), {
@@ -1599,8 +1685,12 @@ describe("animator_atlas apply", () => {
     assert.equal(refused.ok, false, JSON.stringify(refused));
     assert.equal(refused.error.code, "invalid_argument");
     assert.match(refused.error.message, /is locked/);
-    // The record edit and the placement batch are refused together.
+    // The record edit and the placement batch are refused together, and the
+    // refusal commits neither a revision nor a history step.
     assert.deepEqual(await readFile(join(root, RECORD)), before);
+    const afterRefusal = bodyOf(await tools.call("animator_inspect", { mode: "snapshot" }));
+    assert.equal(afterRefusal.revision, locked.revision);
+    assert.deepEqual(afterRefusal.document.locked_assets, ["hero"]);
     const unlocked = bodyOf(
       await store.call("animator_apply", {
         base_revision: locked.revision,
@@ -1621,6 +1711,78 @@ describe("animator_atlas apply", () => {
       }),
     );
     assert.equal(applied.ok, true, JSON.stringify(applied));
+  });
+
+  test("sheet and attachment locks keep the other list intact", async () => {
+    const store = await createStandalone();
+    const tools = composeAtlas(composeProject(store, { mode: "standalone", env }), {
+      mode: "standalone",
+      env,
+    });
+    await openProject(tools);
+    const sheetLocked = bodyOf(
+      await store.call("animator_apply", {
+        base_revision: 0,
+        command: { type: "set_locked_assets", assets: ["hero"] },
+      }),
+    );
+    assert.equal(sheetLocked.ok, true, JSON.stringify(sheetLocked));
+    const attachmentLocked = bodyOf(
+      await store.call("animator_apply", {
+        base_revision: sheetLocked.revision,
+        command: { type: "set_locked_attachments", attachments: ["body_image"] },
+      }),
+    );
+    assert.equal(attachmentLocked.ok, true, JSON.stringify(attachmentLocked));
+    const both = bodyOf(await tools.call("animator_inspect", { mode: "snapshot" }));
+    assert.deepEqual(both.document.locked_assets, ["hero"]);
+    assert.deepEqual(both.document.locked_attachments, ["body_image"]);
+
+    // The atlas unlock touches only the attachment list.
+    const unlocked = bodyOf(
+      await tools.call("animator_atlas", {
+        operation: "apply",
+        path: RECORD,
+        base_revision: attachmentLocked.revision,
+        unlock: ["body_image"],
+        changes: [],
+      }),
+    );
+    assert.equal(unlocked.ok, true, JSON.stringify(unlocked));
+    assert.deepEqual(unlocked.locks.locked_after, []);
+    const afterUnlock = bodyOf(await tools.call("animator_inspect", { mode: "snapshot" }));
+    assert.deepEqual(afterUnlock.document.locked_assets, ["hero"]);
+    assert.deepEqual(afterUnlock.document.locked_attachments ?? [], []);
+
+    // Re-locking the attachment leaves the sheet lock where it was.
+    const relocked = bodyOf(
+      await tools.call("animator_atlas", {
+        operation: "apply",
+        path: RECORD,
+        base_revision: unlocked.document.revision,
+        lock: ["body_image"],
+        changes: [],
+      }),
+    );
+    assert.equal(relocked.ok, true, JSON.stringify(relocked));
+    assert.deepEqual(relocked.locks.locked_after, ["body_image"]);
+    const afterRelock = bodyOf(await tools.call("animator_inspect", { mode: "snapshot" }));
+    assert.deepEqual(afterRelock.document.locked_assets, ["hero"]);
+    assert.deepEqual(afterRelock.document.locked_attachments, ["body_image"]);
+
+    // The sheet unlock touches only the asset list.
+    const sheetUnlocked = bodyOf(
+      await store.call("animator_apply", {
+        base_revision: relocked.document.revision,
+        command: { type: "set_locked_assets", assets: [] },
+      }),
+    );
+    assert.equal(sheetUnlocked.ok, true, JSON.stringify(sheetUnlocked));
+    const afterSheetUnlock = bodyOf(
+      await tools.call("animator_inspect", { mode: "snapshot" }),
+    );
+    assert.deepEqual(afterSheetUnlock.document.locked_assets ?? [], []);
+    assert.deepEqual(afterSheetUnlock.document.locked_attachments, ["body_image"]);
   });
 
   test("lock and unlock bind the attachment lock in the same batch", async (t) => {

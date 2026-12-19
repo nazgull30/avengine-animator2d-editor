@@ -426,6 +426,75 @@ describe("standalone project assets", () => {
     assert.equal(restored.document.schema_version, 1);
   });
 
+  test("refuses a locked texture and every aliased declaration before touching bytes", async () => {
+    await openProject({
+      ...document(),
+      locked_assets: ["hero"],
+      // A second asset id declares the same file, so replacing either id would
+      // rewrite the bytes the lock protects.
+      textures: { alt: "textures/hero.png", hero: "textures/hero.png" },
+    });
+    const bytesBefore = await readProjectFile("textures/hero.png");
+    const lockedNames = ["hero", "alt"];
+    for (const asset of lockedNames) {
+      const refused = envelope(
+        await tools.call("animator_assets", {
+          action: "replace",
+          base_revision: 0,
+          asset,
+          source: "source/big.png",
+        }),
+      );
+      assert.equal(refused.ok, false, JSON.stringify(refused));
+      assert.equal(refused.error.code, "invalid_argument");
+      assert.equal(refused.error.asset, "hero");
+      assert.match(refused.error.message, /is locked/);
+      assert.deepEqual(await readProjectFile("textures/hero.png"), bytesBefore);
+    }
+    // Deleting the alias file would delete the locked artwork, so the unlink is
+    // refused before the declaration or the bytes move.
+    const unbound = envelope(
+      await tools.call("animator_assets", {
+        action: "unbind",
+        base_revision: 0,
+        asset: "alt",
+        remove_file: true,
+      }),
+    );
+    assert.equal(unbound.ok, false, JSON.stringify(unbound));
+    assert.equal(unbound.error.code, "invalid_argument");
+    assert.equal(unbound.error.asset, "hero");
+    assert.deepEqual(await readProjectFile("textures/hero.png"), bytesBefore);
+    const listed = envelope(await tools.call("animator_assets", { action: "list" }));
+    assert.equal(listed.revision, 0);
+    assert.deepEqual(
+      listed.assets.map((asset) => asset.asset),
+      ["alt", "hero"],
+    );
+
+    // No refused call entered the history: the first accepted edit is the step
+    // undo returns from, and both declarations and the lock list survive it.
+    const bound = envelope(
+      await tools.call("animator_assets", {
+        action: "bind",
+        base_revision: 0,
+        asset: "new",
+        path: "source/small.png",
+      }),
+    );
+    assert.equal(bound.ok, true, JSON.stringify(bound));
+    const undone = envelope(await tools.call("animator_undo", { base_revision: bound.revision }));
+    assert.equal(undone.ok, true, JSON.stringify(undone));
+    const snapshot = envelope(await tools.call("animator_inspect", { mode: "snapshot" }));
+    assert.equal(snapshot.revision, undone.revision);
+    assert.deepEqual(snapshot.document.textures, {
+      alt: "textures/hero.png",
+      hero: "textures/hero.png",
+    });
+    assert.deepEqual(snapshot.document.locked_assets, ["hero"]);
+    assert.deepEqual(await readProjectFile("textures/hero.png"), bytesBefore);
+  });
+
   test("converts an explicit image region from alpha coverage", async () => {
     await openProject(document({ region: [1, 1, 2, 2] }));
     const converted = envelope(

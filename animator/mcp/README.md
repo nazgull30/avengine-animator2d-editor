@@ -3545,13 +3545,18 @@ before any byte is read or written.
    cannot hold an explicit `image`, `mesh` or `linked_mesh` region is refused
    with `region_out_of_bounds` and the owning `slot / attachment`, the region
    and the new image size; the failure happens before the target is touched,
-   so the previous bytes stay exactly as they were. The write itself is a
-   temporary sibling, `fsync` and `rename`, so a reader sees the old or the new
-   image, never a partial one. `changed: false` means the bytes were already
-   identical.
+   so the previous bytes stay exactly as they were. A target listed in
+   `document.locked_assets` is refused with `invalid_argument` before the source
+   is read, and so is every other asset id whose declared path resolves to the
+   same file, so an alias cannot rewrite locked bytes. The refusal leaves the
+   bytes, the revision and both history stacks exactly as they were. The write
+   itself is a temporary sibling, `fsync` and `rename`, so a reader sees the old
+   or the new image, never a partial one. `changed: false` means the bytes were
+   already identical.
 4. `{"action":"unbind", base_revision, asset, remove_file?}` removes the
    declaration. `remove_file: true` also deletes the image, but refuses a path
-   another declared asset shares (`shared_path`) and reports
+   another declared asset shares (`shared_path`), refuses a file any locked
+   asset declares on the same resolved path (`invalid_argument`), and reports
    `file_removed: false` if the unlink fails; undo restores the declaration, not
    the deleted file.
 5. `{"action":"convert", base_revision, slot, attachment, threshold?,
