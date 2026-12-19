@@ -891,6 +891,219 @@ export function motionDeltaMetrics(before, after, options = {}) {
 }
 
 
+/** Largest number of accepted steps one bounded repair may commit. */
+export const MAX_REPAIR_STEPS = 16;
+
+/** Largest number of rejected steps one bounded repair may undo before stopping. */
+export const MAX_REPAIR_REJECTIONS = 8;
+
+/** Largest number of protected nodes one repair request may name. */
+export const MAX_REPAIR_PROTECTED_NODES = 64;
+
+/** Largest number of unresolved findings one repair reply lists. */
+export const MAX_REPAIR_UNRESOLVED = 8;
+
+/**
+ * When a bounded repair puts a saved checkpoint back.
+ *
+ * `on_error` restores only when a step could not be applied or measured, so an
+ * unexpected failure cannot leave a half-applied repair behind. `always` also
+ * restores after a rejection stop, so nothing from an unsuccessful attempt
+ * stays committed. `never` keeps whatever the repair committed.
+ */
+export const REPAIR_RESTORE_MODES = Object.freeze(["on_error", "always", "never"]);
+
+/**
+ * The measured report evidence one repair verdict is decided on.
+ *
+ * Only findings the caller's own exceptions did not accept are counted as
+ * defects, so a declared stylization neither blocks nor rewards a step. Checks
+ * that stopped being measured and a newly truncated finding list are evidence
+ * loss, which a repair must not trade for a lower count.
+ *
+ * @param {object} report An `animator_analyze` report-mode report.
+ * @returns {{errors: number, warnings: number, intentional: number, measured_checks: number, truncated: boolean}}
+ *   The counts a verdict compares.
+ */
+export function repairReportMetrics(report) {
+  const findings = Array.isArray(report?.findings) ? report.findings.filter(isPlainObject) : [];
+  const accepted = (finding) => isPlainObject(finding.intentional);
+  const count = (severity) =>
+    findings.filter((finding) => finding.severity === severity && !accepted(finding)).length;
+  const checks = Array.isArray(report?.checks) ? report.checks.filter(isPlainObject) : [];
+  return {
+    errors: count("error"),
+    warnings: count("warning"),
+    intentional: findings.filter(accepted).length,
+    measured_checks: checks.filter((check) => check.availability?.state === "measured").length,
+    truncated: report?.truncated === true || report?.source_truncated === true,
+  };
+}
+
+/**
+ * Decide one repair step from two existing report measurements.
+ *
+ * The rule is severity-ordered rather than a new composite score: unaccepted
+ * errors decide first, unaccepted warnings only break an error tie, and losing
+ * measured coverage or gaining a truncated finding list is always a regression
+ * because it compares fewer measurements. An accepted exception keeps its
+ * finding out of both counts, so intentional stylization can neither be
+ * "fixed" for a reward nor blocked as a defect.
+ *
+ * @param {object} before Evidence before the step.
+ * @param {object} after Evidence after the step.
+ * @returns {{verdict: "improved"|"regressed"|"no_improvement", reason: string}}
+ *   The verdict plus the measured sentence behind it.
+ */
+export function repairStepVerdict(before, after) {
+  if (after.errors > before.errors) {
+    return {
+      verdict: "regressed",
+      reason: `unaccepted error findings rose from ${before.errors} to ${after.errors}`,
+    };
+  }
+  if (after.measured_checks < before.measured_checks) {
+    return {
+      verdict: "regressed",
+      reason: `measured checks fell from ${before.measured_checks} to ${after.measured_checks}`
+    };
+  }
+  if (after.truncated && !before.truncated) {
+    return { verdict: "regressed", reason: "the finding list became truncated" };
+  }
+  if (after.errors < before.errors) {
+    return {
+      verdict: "improved",
+      reason: `unaccepted error findings fell from ${before.errors} to ${after.errors}`,
+    };
+  }
+  if (after.warnings > before.warnings) {
+    return {
+      verdict: "regressed",
+      reason: `unaccepted warning findings rose from ${before.warnings} to ${after.warnings}`
+    };
+  }
+  if (after.warnings < before.warnings) {
+    return {
+      verdict: "improved",
+      reason: `unaccepted warning findings fell from ${before.warnings} to ${after.warnings}`
+    };
+  }
+  return { verdict: "no_improvement", reason: "the step left every measured count unchanged" };
+}
+
+/**
+ * One bounded list of the findings a repair did not resolve.
+ *
+ * Findings the caller's exceptions accepted are left out, and the list is a
+ * prefix of the runtime's own order so a `detail` reference addresses the same
+ * finding the report holds.
+ *
+ * @param {object} report An `animator_analyze` report-mode report.
+ * @param {number} [limit] Largest number of findings to list.
+ * @returns {{total: number, returned: number, truncated: boolean, issues: object[]}}
+ *   The bounded unresolved list.
+ */
+export function repairUnresolvedIssues(report, limit = MAX_REPAIR_UNRESOLVED) {
+  const findings = Array.isArray(report?.findings) ? report.findings.filter(isPlainObject) : [];
+  const open = findings
+    .map((finding, index) => ({ finding, index }))
+    .filter((entry) => !isPlainObject(entry.finding.intentional));
+  const page = open.slice(0, limit).map(({ finding, index }) => ({
+    detail: `report.findings[${index}]`,
+    check: finding.check ?? null,
+    kind: finding.kind ?? null,
+    severity: finding.severity ?? null,
+    node: finding.node ?? null,
+    time_s: finding.time_s ?? null,
+    value: finding.value ?? null,
+    threshold: finding.threshold ?? null,
+    units: finding.units ?? null,
+  }));
+  return {
+    total: open.length,
+    returned: page.length,
+    truncated: page.length < open.length,
+    issues: page,
+  };
+}
+
+/**
+ * The authoring locks and protected nodes one clip correction would rewrite.
+ *
+ * A correction command re-authors whole tracks, and the corrected clip can move
+ * every descendant of its animated nodes, so a bone lock or a caller-declared
+ * read-only node cannot be proven untouched and blocks the whole step. A track,
+ * key or time-range lock blocks when it covers the clip's own addresses; key and
+ * range entries that cover no existing key are left out because they protect
+ * nothing the correction would rewrite. Returning the reason list instead of the
+ * first refusal lets a caller see every protected address at once.
+ *
+ * @param {object} document Snapshot document.
+ * @param {string} clip Clip id the step targets.
+ * @param {string[]} protectedNodes Nodes the caller declared read-only.
+ * @returns {object[]} One entry per lock or protected node covering the clip.
+ */
+export function repairClipBlockers(document, clip, protectedNodes = []) {
+  const entry = entriesOf(document, "clips").find((candidate) => candidate.id === clip);
+  const tracks = Array.isArray(entry?.transform_tracks)
+    ? entry.transform_tracks.filter(isPlainObject)
+    : [];
+  const trackNodes = new Set(tracks.map((track) => track.node).filter(isId));
+  const skeletonNodes = new Set(
+    entriesOf(document.skeleton ?? {}, "nodes")
+      .map((node) => node.id)
+      .filter(isId),
+  );
+  const addresses = new Set();
+  for (const track of tracks) {
+    for (const channel of ["translation", "rotation", "scale", "shear"]) {
+      const keys = Array.isArray(track[channel]) ? track[channel] : [];
+      for (const key of keys) {
+        if (isPlainObject(key) && Number.isFinite(key.time_s)) {
+          addresses.add(`${track.node}|${channel}|${key.time_s}`);
+        }
+      }
+    }
+  }
+  const blockers = [];
+  // A whole-clip re-author can move any node below an animated node, so every
+  // locked bone stays a blocker without proving the corrected chain by hand.
+  for (const node of (Array.isArray(document.locked_bones) ? document.locked_bones : []).filter(isId)) {
+    blockers.push({ kind: "bone", node });
+  }
+  for (const lock of entriesOf(document, "locked_tracks")) {
+    if (lock.clip === clip) blockers.push({ kind: "track", clip, node: lock.node });
+  }
+  for (const lock of entriesOf(document, "locked_keys")) {
+    if (lock.clip === clip && addresses.has(`${lock.node}|${lock.channel}|${lock.time_s}`)) {
+      blockers.push({
+        kind: "key",
+        clip,
+        node: lock.node,
+        channel: lock.channel,
+        time_s: lock.time_s,
+      });
+    }
+  }
+  const times = [...addresses].map((address) =>
+    Number(address.slice(address.lastIndexOf("|") + 1)),
+  );
+  for (const lock of entriesOf(document, "locked_time_ranges")) {
+    if (lock.clip !== clip) continue;
+    if (!Number.isFinite(lock.start_s) || !Number.isFinite(lock.end_s)) continue;
+    if (times.some((time) => time >= lock.start_s && time <= lock.end_s)) {
+      blockers.push({ kind: "time_range", clip, start_s: lock.start_s, end_s: lock.end_s });
+    }
+  }
+  for (const node of protectedNodes) {
+    if (skeletonNodes.has(node) || trackNodes.has(node)) {
+      blockers.push({ kind: "protected_node", node });
+    }
+  }
+  return blockers;
+}
+
 /** Assert that one selected-edit command stays inside the authorized layer. */
 export function assertCommandInScope(command, scope, document) {
   if (!isPlainObject(command) || command.type !== SCOPED_COMMAND_TYPE) {
@@ -1567,6 +1780,564 @@ export function composeScope(owner, { mode = "standalone", env = {} } = {}) {
     return textResult(JSON.stringify({ ...envelope, motion_delta: deltas }), false);
   }
 
+  /** Parse the opt-in `motion_repair` policy on one apply and its candidate steps. */
+  function parseMotionRepair(value, stepCount) {
+    if (!isPlainObject(value)) {
+      throw new ScopeError("invalid_argument", "motion_repair must be an object", {
+        path: "motion_repair",
+      });
+    }
+    const allowed = [
+      "sample_count",
+      "skin",
+      "pose",
+      "thresholds",
+      "contact_windows",
+      "joint_limits",
+      "report",
+      "max_steps",
+      "max_rejections",
+      "checkpoint",
+      "restore",
+      "protected_nodes",
+    ];
+    for (const key of Object.keys(value)) {
+      if (!allowed.includes(key)) {
+        throw new ScopeError("invalid_argument", `unknown motion_repair argument ${key}`, {
+          path: `motion_repair.${key}`
+        });
+      }
+    }
+    const request = {
+      sample_count: requireInteger(value.sample_count, "motion_repair.sample_count", 3, 4096),
+      skin:
+        value.skin === undefined || value.skin === null
+          ? null
+          : requireId(value.skin, "motion_repair.skin"),
+      pose:
+        value.pose === undefined || value.pose === null
+          ? null
+          : requireId(value.pose, "motion_repair.pose"),
+      thresholds: null,
+      report: {},
+      max_steps: Math.min(stepCount, MAX_REPAIR_STEPS),
+      max_rejections: 1,
+      checkpoint: null,
+      restore: "on_error",
+      protected_nodes: [],
+    };
+    for (const name of ["thresholds", "contact_windows", "joint_limits"]) {
+      if (value[name] === undefined || value[name] === null) continue;
+      const wrong =
+        name === "thresholds" ? !isPlainObject(value[name]) : !Array.isArray(value[name]);
+      if (wrong) {
+        throw new ScopeError(
+          "invalid_argument",
+          `motion_repair.${name} has the wrong shape`,
+          { path: `motion_repair.${name}` },
+        );
+      }
+      request[name] = value[name];
+    }
+    if (value.report !== undefined && value.report !== null) {
+      if (!isPlainObject(value.report)) {
+        throw new ScopeError("invalid_argument", "motion_repair.report must be an object", {
+          path: "motion_repair.report",
+        });
+      }
+      if (
+        value.report.exceptions !== undefined &&
+        !Array.isArray(value.report.exceptions)
+      ) {
+        throw new ScopeError(
+          "invalid_argument",
+          "motion_repair.report.exceptions must be an array",
+          { path: "motion_repair.report.exceptions" },
+        );
+      }
+      request.report = value.report;
+    }
+    if (value.max_steps !== undefined && value.max_steps !== null) {
+      request.max_steps = requireInteger(
+        value.max_steps,
+        "motion_repair.max_steps",
+        1,
+        MAX_REPAIR_STEPS,
+      );
+    }
+    if (value.max_rejections !== undefined && value.max_rejections !== null) {
+      request.max_rejections = requireInteger(
+        value.max_rejections,
+        "motion_repair.max_rejections",
+        1,
+        MAX_REPAIR_REJECTIONS,
+      );
+    }
+    if (value.checkpoint !== undefined && value.checkpoint !== null) {
+      if (
+        typeof value.checkpoint !== "string" ||
+        value.checkpoint.length < 1 ||
+        value.checkpoint.length > 64
+      ) {
+        throw new ScopeError(
+          "invalid_argument",
+          "motion_repair.checkpoint must be 1 to 64 characters",
+          { path: "motion_repair.checkpoint" },
+        );
+      }
+      request.checkpoint = value.checkpoint;
+    }
+    if (value.restore !== undefined && value.restore !== null) {
+      if (!REPAIR_RESTORE_MODES.includes(value.restore)) {
+        throw new ScopeError(
+          "invalid_argument",
+          `motion_repair.restore must be one of ${REPAIR_RESTORE_MODES.join(", ")}`,
+          { path: "motion_repair.restore" },
+        );
+      }
+      request.restore = value.restore;
+    }
+    if (value.protected_nodes !== undefined && value.protected_nodes !== null) {
+      if (!Array.isArray(value.protected_nodes)) {
+        throw new ScopeError(
+          "invalid_argument",
+          "motion_repair.protected_nodes must be an array of node ids",
+          { path: "motion_repair.protected_nodes" },
+        );
+      }
+      if (value.protected_nodes.length > MAX_REPAIR_PROTECTED_NODES) {
+        throw new ScopeError(
+          "invalid_argument",
+          `motion_repair.protected_nodes accepts at most ${MAX_REPAIR_PROTECTED_NODES} ids`,
+          { path: "motion_repair.protected_nodes" },
+        );
+      }
+      request.protected_nodes = value.protected_nodes.map((node, index) =>
+        requireId(node, `motion_repair.protected_nodes[${index}]`),
+      );
+    }
+    const provided = providedThresholds({ thresholds: request.thresholds ?? {} });
+    const windows = Array.isArray(value.contact_windows) ? value.contact_windows.length : 0;
+    if (provided.length === 0 && windows === 0) {
+      throw new ScopeError(
+        "invalid_argument",
+        "motion_repair needs at least one motion threshold or contact window: a repair without measured criteria cannot judge a step",
+        { path: "motion_repair.thresholds" },
+      );
+    }
+    return request;
+  }
+
+  /** The candidate corrections one `motion_repair` apply names, in order. */
+  function repairSteps(args) {
+    const listed = [];
+    if (isPlainObject(args.command)) listed.push({ command: args.command, path: "command" });
+    if (Array.isArray(args.commands)) {
+      args.commands.forEach((command, index) => {
+        listed.push({ command, path: `commands[${index}]` });
+      });
+    }
+    if (listed.length === 0) {
+      throw new ScopeError(
+        "invalid_argument",
+        "motion_repair needs a command or a commands list",
+        { path: "motion_repair" },
+      );
+    }
+    if (listed.length > MAX_REPAIR_STEPS) {
+      throw new ScopeError(
+        "invalid_argument",
+        `motion_repair accepts at most ${MAX_REPAIR_STEPS} steps`,
+        { path: "commands", count: listed.length },
+      );
+    }
+    return listed.map(({ command, path }) => {
+      if (!isPlainObject(command)) {
+        throw new ScopeError("invalid_argument", `${path} must be a command object`, {
+          path,
+        });
+      }
+      if (!CORRECTION_COMMAND_TYPES.includes(command.type)) {
+        throw new ScopeError(
+          "invalid_argument",
+          `${path}.type "${command.type}" is not a clip motion correction`,
+          { path: `${path}.type` },
+        );
+      }
+      if (!isId(command.clip)) {
+        throw new ScopeError("invalid_argument", `${path}.clip is not a valid clip id`, {
+          path: `${path}.clip`,
+        });
+      }
+      return command;
+    });
+  }
+
+  /** One aggregated report read used as evidence on either side of a step. */
+  async function reportCall(clip, skin, request) {
+    const args = {
+      clip,
+      skin,
+      sample_count: request.sample_count,
+      mode: "report",
+      report: request.report,
+    };
+    if (request.pose !== null) args.pose = request.pose;
+    if (request.thresholds !== null) args.thresholds = request.thresholds;
+    if (request.contact_windows !== undefined) args.contact_windows = request.contact_windows;
+    if (request.joint_limits !== undefined) args.joint_limits = request.joint_limits;
+    const result = await inner.call("animator_analyze", args);
+    const envelope = envelopeOf(result);
+    if (
+      result?.isError === true ||
+      envelope === null ||
+      envelope.ok !== true ||
+      !isPlainObject(envelope.report)
+    ) {
+      return { failure: result };
+    }
+    return {
+      revision: envelope.revision,
+      report: envelope.report,
+      metrics: repairReportMetrics(envelope.report),
+      bytes: Buffer.byteLength(result.content[0].text, "utf8"),
+    };
+  }
+
+  /**
+   * Apply a list of clip corrections one at a time, keeping only measured wins.
+   *
+   * Every step is committed against the revision the previous measurement
+   * returned, then re-measured with the same aggregated report the before side
+   * used. A step that regresses or changes nothing is undone in the same call
+   * rather than left behind, so a refused attempt never silently edits the
+   * document. The loop stops on a configured step or rejection budget, on a
+   * step without measurable improvement, on a lock or protected node covering
+   * the clip, on a stale revision, and on any store or measurement failure.
+   * Declared exceptions are sent on every measurement, so a stylization the
+   * caller accepted is neither counted as a defect nor removed by a repair.
+   *
+   * @param {object} args One `animator_apply` argument object with `motion_repair`.
+   * @returns {Promise<object>} The MCP text envelope with the bounded repair report.
+   */
+  async function applyWithRepair(args) {
+    if (!isPlainObject(args)) {
+      return failScope(new ScopeError("invalid_argument", "arguments must be an object", {}), null);
+    }
+    if (args.preview === true || args.variants !== undefined) {
+      return failScope(
+        new ScopeError("invalid_argument", "motion_repair applies only to a committed apply", {
+          path: "motion_repair",
+        }),
+        null,
+      );
+    }
+    if (args.motion_delta !== undefined && args.motion_delta !== null) {
+      return failScope(
+        new ScopeError(
+          "invalid_argument",
+          "motion_repair and motion_delta are mutually exclusive",
+          { path: "motion_repair" },
+        ),
+        null,
+      );
+    }
+    if (args.sample !== undefined && args.sample !== null) {
+      return failScope(
+        new ScopeError("invalid_argument", "motion_repair applies only to a committed apply", {
+          path: "motion_repair",
+        }),
+        null,
+      );
+    }
+    let request;
+    let candidates;
+    try {
+      candidates = repairSteps(args);
+      request = parseMotionRepair(args.motion_repair, candidates.length);
+    } catch (error) {
+      if (error instanceof ScopeError) return failScope(error, null);
+      throw error;
+    }
+    const read = await snapshot();
+    if (read.failure !== undefined) return read.failure;
+    if (
+      args.base_revision !== undefined &&
+      Number.isSafeInteger(args.base_revision) &&
+      args.base_revision !== read.revision
+    ) {
+      return failScope(
+        new ScopeError(
+          "stale_revision",
+          `base_revision ${args.base_revision} is not the current revision ${read.revision}`,
+          { path: "base_revision", expected: args.base_revision, actual: read.revision },
+        ),
+        read.revision,
+      );
+    }
+    const known = new Set(entriesOf(read.document, "clips").map((entry) => entry.id));
+    const unknown = candidates.find((step) => !known.has(step.clip));
+    if (unknown !== undefined) {
+      return failScope(
+        new ScopeError("unknown_clip", `no clip has id "${unknown.clip}"`, { clip: unknown.clip }),
+        read.revision,
+      );
+    }
+    const targets = [...new Set(candidates.map((step) => step.clip))];
+    const skins = entriesOf(read.document, "skins").map((entry) => entry.id).filter(isId);
+    const commandSkin = candidates.find((step) => isId(step.skin))?.skin ?? null;
+    const skin = request.skin ?? commandSkin ?? (skins.length === 1 ? skins[0] : null);
+    if (skin === null) {
+      return failScope(
+        new ScopeError(
+          "invalid_argument",
+          "motion_repair needs skin; this document holds more than one skin",
+          { path: "motion_repair.skin" },
+        ),
+        read.revision,
+      );
+    }
+    for (const clip of targets) {
+      const protectedEntries = repairClipBlockers(
+        read.document,
+        clip,
+        request.protected_nodes,
+      );
+      if (protectedEntries.length > 0) {
+        return failScope(
+          new ScopeError(
+            "locked",
+            `clip "${clip}" holds protected keys the correction would rewrite`,
+            { clip, protected: protectedEntries },
+          ),
+          read.revision,
+        );
+      }
+    }
+    if (request.checkpoint !== null) {
+      const saved = await inner.call("animator_checkpoint", {
+        operation: "save",
+        name: request.checkpoint,
+        base_revision: read.revision,
+      });
+      const savedEnvelope = envelopeOf(saved);
+      if (saved?.isError === true || savedEnvelope === null || savedEnvelope.ok !== true) {
+        return refusal(
+          isPlainObject(savedEnvelope?.error)
+            ? savedEnvelope.error
+            : { code: "checkpoint_failed", message: "the checkpoint was not saved" },
+          read.revision,
+        );
+      }
+    }
+    const initial = new Map();
+    const current = new Map();
+    let beforeBytes = 0;
+    for (const clip of targets) {
+      const measured = await reportCall(clip, skin, request);
+      if (measured.failure !== undefined) return measured.failure;
+      initial.set(clip, measured);
+      current.set(clip, measured);
+      beforeBytes += measured.bytes;
+    }
+    const verdicts = [];
+    let revision = read.revision;
+    let accepted = 0;
+    let rejected = 0;
+    let stop = { reason: "exhausted", detail: null };
+    let pendingFrom = candidates.length;
+    let message = null;
+    let undoFailed = false;
+    for (const [index, step] of candidates.entries()) {
+      if (accepted >= request.max_steps) {
+        stop = { reason: "budget", detail: "max_steps" };
+        pendingFrom = index;
+        break;
+      }
+      if (rejected >= request.max_rejections) {
+        stop = { reason: "budget", detail: "max_rejections" };
+        pendingFrom = index;
+        break;
+      }
+      const start = current.get(step.clip);
+      const applied = await inner.call("animator_apply", { base_revision: revision, command: step });
+      const appliedEnvelope = envelopeOf(applied);
+      if (applied?.isError === true || appliedEnvelope === null || appliedEnvelope.ok !== true) {
+        const error = isPlainObject(appliedEnvelope?.error)
+          ? appliedEnvelope.error
+          : { code: "internal_error", message: "the correction did not apply" };
+        stop = {
+          reason: error.code === "stale_revision" ? "stale_revision" : "error",
+          detail: typeof error.code === "string" ? error.code : "error",
+        };
+        message = typeof error.message === "string" ? error.message : null;
+        pendingFrom = index;
+        break;
+      }
+      revision = appliedEnvelope.revision;
+      const measured = await reportCall(step.clip, skin, request);
+      if (measured.failure !== undefined) {
+        stop = { reason: "error", detail: "motion_error" };
+        message = "the post-step diagnostics did not complete";
+        pendingFrom = index + 1;
+        break;
+      }
+      const verdict = repairStepVerdict(start.metrics, measured.metrics);
+      if (verdict.verdict === "improved") {
+        accepted += 1;
+        current.set(step.clip, measured);
+        verdicts.push({
+          index,
+          type: step.type,
+          clip: step.clip,
+          verdict: verdict.verdict,
+          reason: verdict.reason,
+          before_revision: start.revision,
+          after_revision: measured.revision,
+          before: start.metrics,
+          after: measured.metrics,
+          metrics: appliedEnvelope.metrics ?? null,
+        });
+        continue;
+      }
+      const undone = await inner.call("animator_undo", { base_revision: revision });
+      const undoneEnvelope = envelopeOf(undone);
+      const undoneOk =
+        undone?.isError !== true && undoneEnvelope !== null && undoneEnvelope.ok === true;
+      if (undoneOk) {
+        revision = undoneEnvelope.revision;
+        // The undo put the document back before this step, so the evidence
+        // the reply reports for the clip is the pre-step measurement again.
+        current.set(step.clip, start);
+      }
+      rejected += 1;
+      verdicts.push({
+        index,
+        type: step.type,
+        clip: step.clip,
+        verdict: verdict.verdict,
+        reason: verdict.reason,
+        before_revision: start.revision,
+        after_revision: measured.revision,
+        before: start.metrics,
+        after: measured.metrics,
+        metrics: appliedEnvelope.metrics ?? null,
+        undone: undoneOk,
+      });
+      if (!undoneOk) {
+        undoFailed = true;
+        stop = { reason: "error", detail: "undo_failed" };
+        message = "the rejected correction could not be undone";
+        pendingFrom = index + 1;
+        break;
+      }
+      if (verdict.verdict === "no_improvement") {
+        stop = { reason: "no_improvement", detail: verdict.reason };
+        pendingFrom = index + 1;
+        break;
+      }
+      stop = { reason: "regression", detail: verdict.reason };
+      pendingFrom = index + 1;
+    }
+    if (stop.reason === "regression" && pendingFrom >= candidates.length) {
+      stop = { reason: "exhausted", detail: null };
+    }
+    let restored = false;
+    let restoreError = null;
+    const failureStop = stop.reason === "error" || stop.reason === "stale_revision";
+    const rejectionStop =
+      stop.reason === "regression" ||
+      stop.reason === "no_improvement" ||
+      stop.reason === "budget";
+    const wantsRestore =
+      request.checkpoint !== null &&
+      (failureStop || undoFailed
+        ? request.restore !== "never"
+        : rejectionStop && request.restore === "always");
+    if (wantsRestore) {
+      const restoredCall = await inner.call("animator_checkpoint", {
+        operation: "restore",
+        name: request.checkpoint,
+        base_revision: revision,
+      });
+      const restoredEnvelope = envelopeOf(restoredCall);
+      if (
+        restoredCall?.isError !== true &&
+        restoredEnvelope !== null &&
+        restoredEnvelope.ok === true
+      ) {
+        restored = true;
+        revision = restoredEnvelope.revision;
+        for (const [clip, measured] of initial) current.set(clip, measured);
+      } else {
+        restoreError = isPlainObject(restoredEnvelope?.error)
+          ? restoredEnvelope.error
+          : { code: "restore_failed", message: "the checkpoint was not restored" };
+      }
+    }
+    let afterBytes = 0;
+    const evidence = [];
+    for (const clip of targets) {
+      const start = initial.get(clip);
+      const end = current.get(clip);
+      afterBytes += end.bytes;
+      evidence.push({
+        clip,
+        before_revision: start.revision,
+        after_revision: end.revision,
+        before: start.metrics,
+        after: end.metrics,
+        report_bytes: { before: start.bytes, after: end.bytes },
+      });
+    }
+    const unresolved = { total: 0, returned: 0, truncated: false, issues: [] };
+    for (const clip of targets) {
+      const page = repairUnresolvedIssues(current.get(clip).report);
+      unresolved.total += page.total;
+      for (const issue of page.issues) {
+        if (unresolved.issues.length >= MAX_REPAIR_UNRESOLVED) break;
+        unresolved.issues.push({ clip, ...issue });
+      }
+    }
+    unresolved.returned = unresolved.issues.length;
+    unresolved.truncated = unresolved.returned < unresolved.total;
+    const provided = providedThresholds({ thresholds: request.thresholds ?? {} });
+    const missing = MOTION_THRESHOLD_FIELDS.filter((name) => !provided.includes(name));
+    const intentional = evidence.reduce((sum, entry) => sum + entry.after.intentional, 0);
+    return succeed({
+      revision,
+      repair: {
+        stop: stop.reason,
+        detail: stop.detail,
+        message,
+        skin,
+        pose: request.pose,
+        sample_count: request.sample_count,
+        thresholds: { provided, missing },
+        exception_count: Array.isArray(request.report.exceptions)
+          ? request.report.exceptions.length
+          : 0,
+        intentional_finding_count: intentional,
+        budget: { max_steps: request.max_steps, max_rejections: request.max_rejections },
+        checkpoint: request.checkpoint,
+        restore: request.restore,
+        restored,
+        restore_error: restoreError,
+        accepted,
+        rejected,
+        steps: verdicts,
+        pending: candidates.slice(pendingFrom).map((step, offset) => ({
+          index: pendingFrom + offset,
+          type: step.type,
+          clip: step.clip,
+        })),
+        clips: evidence,
+        report_bytes: { before: beforeBytes, after: afterBytes },
+        unresolved,
+      },
+    });
+  }
+
 
   async function scopedApply(args) {
     let scoped;
@@ -1634,6 +2405,14 @@ export function composeScope(owner, { mode = "standalone", env = {} } = {}) {
       if (name === "animator_apply") {
         const refused = await scopedApply(args);
         if (refused !== null) return refused;
+      }
+      if (
+        name === "animator_apply" &&
+        isPlainObject(args) &&
+        args.motion_repair !== undefined &&
+        args.motion_repair !== null
+      ) {
+        return applyWithRepair(args);
       }
       if (
         name === "animator_apply" &&
