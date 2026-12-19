@@ -767,8 +767,10 @@ Two further refusals keep the file on disk intact:
   overwritten; reopen it to accept the outside edit.
 
 `base_revision` is required on a save and is compared with the revision of the
-text that would be written, so a concurrent edit is `revision_conflict` with
-`expected` and `actual`, the same optimistic guard `animator_apply` uses.
+text that would be written, so a concurrent edit is `revision_conflict`. This
+tool and `animator_rig` report the same pair as the store's `stale_revision`:
+`expected` is the revision the caller requested and `actual` is the current
+revision, so a client reconciles every refusal one way.
 Unreadable input is `file_not_found`, `read_failed`, `not_text` or
 `file_too_large`; an invalid root is `project_unavailable`; and any filesystem
 write error is `write_failed`. Under strict scoped editing
@@ -782,6 +784,30 @@ and delegates every document operation to the owner below it, so no launcher
 or port is involved. See
 [`tests/standalone-project.mjs`](tests/standalone-project.mjs) for the disk
 reopen, overwrite, external-edit, failed-write and browser-free checks.
+
+The same folder is the handoff between a person and an agent, and
+[`tests/standalone-human-handoff.mjs`](tests/standalone-human-handoff.mjs)
+checks both directions on one project file. An agent rigs from confirmed
+landmarks and saves; the person's own save corrects a joint and locks it; a
+fresh session reopens the file, reanalyses the corrected landmarks and saves
+again. That run pins the folder's preservation contract: the locked joint
+keeps its pivot, rotation, scale and length byte for byte, a moved landmark
+moves exactly one joint, a preview writes nothing, and one undo restores the
+reopened document. A save made after the person's edit is `external_edit` and
+leaves their bytes on disk, and reopening that edit and saving it is
+byte-identical to the reopened export. Both revision refusals are covered
+there with the shared convention: `expected` is the requested revision and
+`actual` is the current one, whether the refusal comes from `animator_rig` or
+from a project save. The same run covers an agent-authored contour mesh: its
+selective weights and locked vertices survive a person's one-vertex save, a
+reanalysis keeps every weight and lock, a stale mesh paint is refused with the
+same pair, and one undo restores the reopened mesh while a fresh reopen and
+save stays byte-identical. The browser-side half of the same handoff is
+[`../editor/tests/agent-handoff.mjs`](../editor/tests/agent-handoff.mjs), which
+opens the saved folder in Chromium, makes a joint correction and lock through
+the Setup panel, edits one mesh weight and locks that vertex, saves, and lets
+a fresh stdio session reopen, reanalyse and paint one vertex before the
+editor reopens and verifies both.
 
 ## Storyboarding a clip
 
