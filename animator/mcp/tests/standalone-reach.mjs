@@ -12,7 +12,7 @@
 //      closest evaluated tip;
 //   3. malformed requests, unknown ids and non-contiguous chains fail before any
 //      write, and stale revisions carry the current revision;
-//   4. only legacy tool names reach the bridge wire, one call at a time.
+//   4. only legacy tool names reach the store, one call at a time.
 //
 // Run with: node --test animator/mcp/tests/standalone-reach.mjs
 
@@ -23,9 +23,7 @@ import { dirname, join, resolve } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { Peer, TEST_ORIGIN, TEST_SECRET } from "./bridge-peer.mjs";
-import { createBridge } from "../bridge.mjs";
-import { CHECKPOINT_TOOL_NAMES, COMPARISON_TOOL_NAMES, REACH_TOOL_NAMES, SERVER_NAME, STANDALONE_ONLY_TOOL_NAMES, STANDALONE_TOOL_NAMES, STORYBOARD_TOOL_NAMES, TARGET_TOOL_NAMES, VARIANT_TOOL_NAMES } from "../protocol.mjs";
+import { CHECKPOINT_TOOL_NAMES, COMPARISON_TOOL_NAMES, MOTION_TOOL_NAMES, PROJECT_TOOL_NAMES, REACH_TOOL_NAMES, SERVER_NAME, STANDALONE_ONLY_TOOL_NAMES, STANDALONE_TOOL_NAMES, STORYBOARD_TOOL_NAMES, TARGET_TOOL_NAMES, VARIANT_TOOL_NAMES } from "../protocol.mjs";
 import { composeTargets } from "../server.mjs";
 import { createStandalone } from "../standalone.mjs";
 
@@ -331,8 +329,11 @@ test("the real stdio process advertises reach and returns a solved target", asyn
       ...REACH_TOOL_NAMES,
       ...VARIANT_TOOL_NAMES,
       ...STANDALONE_ONLY_TOOL_NAMES,
+      ...MOTION_TOOL_NAMES,
       ...STORYBOARD_TOOL_NAMES,
       ...COMPARISON_TOOL_NAMES,
+      ...PROJECT_TOOL_NAMES,
+      "animator_assets",
     ],
   );
   const reached = JSON.parse(replies.get(4).result.content[0].text);
@@ -346,54 +347,22 @@ test("the real stdio process advertises reach and returns a solved target", asyn
   assert.equal(undone.revision, 2);
 });
 
-test("the composed reach tool runs through the loopback bridge as legacy calls", async (t) => {
+test("the composed reach tool reaches the store through legacy calls", async (t) => {
   const store = await createStandalone();
   t.after(async () => {
     await store.close();
   });
   await openStore(store);
 
-  const bridge = await createBridge({
-    config: { origin: TEST_ORIGIN, secret: TEST_SECRET, port: 0 },
-    timeouts: { handshakeMs: 2_000, authMs: 2_000, toolMs: 5_000, writeMs: 2_000 },
-    stderr: () => {},
-  });
-  t.after(async () => {
-    await bridge.close();
-  });
-
-  const peer = await Peer.connect(bridge.port);
-  peer.upgrade();
-  assert.equal(await peer.readHttpStatus(), 101);
-  peer.authenticate();
-  assert.deepEqual(await peer.nextJson(), {
-    type: "bridge_auth_ok",
-    protocol: "avengine-animator-mcp-bridge-v1",
-  });
-
   const forwarded = [];
-  let pumping = true;
-  const pump = (async () => {
-    while (pumping) {
-      let message;
-      try {
-        message = await peer.nextJson();
-      } catch {
-        return;
-      }
-      assert.equal(message.type, "tool_request");
-      forwarded.push({ id: message.id, name: message.name, arguments: message.arguments });
-      const result = await store.call(message.name, message.arguments);
-      peer.sendText({ type: "tool_result", id: message.id, result });
-    }
-  })();
-  t.after(async () => {
-    pumping = false;
-    peer.destroy();
-    await pump;
-  });
+  const owner = {
+    async call(name, args) {
+      forwarded.push({ name, arguments: args });
+      return store.call(name, args);
+    },
+  };
 
-  const composed = composeTargets(bridge);
+  const composed = composeTargets(owner);
   const reached = okBody(
     await composed.call("animator_reach", {
       base_revision: 0,
@@ -424,8 +393,8 @@ test("the composed reach tool runs through the loopback bridge as legacy calls",
   const undone = okBody(await composed.call("animator_undo", { base_revision: 1 }));
   assert.equal(undone.revision, 2);
 
-  // Only legacy names crossed the bridge, each at most once, and no composed
-  // name appeared on the wire.
+  // Only legacy names reached the store, each at most once, and no composed
+  // name appeared.
   assert.deepEqual(
     forwarded.map((entry) => entry.name),
     [

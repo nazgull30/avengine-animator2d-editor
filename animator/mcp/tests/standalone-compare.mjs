@@ -182,10 +182,10 @@ const secondsRequest = (overrides = {}) => ({
 
 describe("comparison arguments", () => {
   test("accepts two labelled sides and keeps storyboard defaults", () => {
-    const parsed = parseComparisonArgs(
-      { sides: [{ clip: "a" }, { clip: "b" }] },
-      { mode: "bridge" },
-    );
+    const parsed = parseComparisonArgs({
+      project: "orbit",
+      sides: [{ clip: "a" }, { clip: "b" }],
+    });
     assert.equal(parsed.ok, true, parsed.message);
     assert.equal(parsed.request.sides[0].label, "A");
     assert.equal(parsed.request.sides[1].label, "B");
@@ -204,7 +204,7 @@ describe("comparison arguments", () => {
       [{ sides: [{ clip: "a", label: "" }, { clip: "b" }] }, "sides\\[0\\]\\.label"],
     ];
     for (const [args, pattern] of cases) {
-      const parsed = parseComparisonArgs(args, { mode: "bridge" });
+      const parsed = parseComparisonArgs({ project: "orbit", ...args });
       assert.equal(parsed.ok, false);
       assert.match(parsed.message, new RegExp(pattern));
     }
@@ -230,19 +230,16 @@ describe("comparison arguments", () => {
       ],
     ];
     for (const [args, pattern] of cases) {
-      const parsed = parseComparisonArgs(args, { mode: "bridge" });
+      const parsed = parseComparisonArgs({ project: "orbit", ...args });
       assert.equal(parsed.ok, false, JSON.stringify(args));
       assert.match(parsed.message, new RegExp(pattern));
     }
-    const standalone = parseComparisonArgs(
-      { ...base, project: "orbit" },
-      { mode: "standalone" },
-    );
+    const standalone = parseComparisonArgs({ ...base, project: "orbit" });
     assert.equal(standalone.ok, true, standalone.message);
     assert.equal(standalone.request.project, "orbit");
-    const bridge = parseComparisonArgs({ ...base, project: "orbit" }, { mode: "bridge" });
-    assert.equal(bridge.ok, false);
-    assert.match(bridge.message, /standalone-only/);
+    const missing = parseComparisonArgs({ ...base });
+    assert.equal(missing.ok, false);
+    assert.match(missing.message, /project must be/);
   });
 });
 
@@ -421,7 +418,7 @@ describe("animator_compare tool", () => {
         { clip: "walk_fixed", duration_s: 2, looping: false },
       ],
     });
-    const tool = composeComparison(owner, { mode: "standalone" });
+    const tool = composeComparison(owner);
     const result = await tool.call(COMPARISON_TOOL, {
       project: "orbit",
       sides: [
@@ -506,7 +503,7 @@ describe("animator_compare tool", () => {
         { clip: "b", duration_s: 2, looping: false },
       ],
     });
-    const tool = composeComparison(owner, { mode: "standalone" });
+    const tool = composeComparison(owner);
     const overBudget = await tool.call(COMPARISON_TOOL, {
       project: "orbit",
       sides: [{ clip: "a" }, { clip: "b" }],
@@ -550,7 +547,7 @@ describe("animator_compare tool", () => {
         throw new Error("render should not run");
       },
     };
-    const staleTool = composeComparison(staleOwner, { mode: "standalone" });
+    const staleTool = composeComparison(staleOwner);
     const stale = await staleTool.call(COMPARISON_TOOL, {
       project: "orbit",
       sides: [{ clip: "a" }, { clip: "b" }],
@@ -568,8 +565,9 @@ describe("animator_compare tool", () => {
         { clip: "walk_fixed", duration_s: 1, looping: false },
       ],
     });
-    const tool = composeComparison(owner, { mode: "bridge" });
+    const tool = composeComparison(owner);
     const result = await tool.call(COMPARISON_TOOL, {
+      project: "orbit",
       sides: [
         { label: "café", clip: "walk" },
         { label: "after", clip: "walk_fixed" },
@@ -580,13 +578,13 @@ describe("animator_compare tool", () => {
     assert.equal(failure.error.code, "invalid_argument");
     assert.match(failure.error.message, /cannot paint/);
     // Nothing was rendered, so no blank chip can reach a caller.
-    assert.equal(calls.filter((call) => call.name === "animator_preview").length, 0);
+    assert.equal(calls.filter((call) => call.name === "animator_native_preview").length, 0);
   });
 
   test("rejects malformed arguments through the bounded envelope", async () => {
     const { owner } = stubOwner();
-    const tool = composeComparison(owner, { mode: "bridge" });
-    const result = await tool.call(COMPARISON_TOOL, { sides: [{ clip: "a" }] });
+    const tool = composeComparison(owner);
+    const result = await tool.call(COMPARISON_TOOL, { project: "orbit", sides: [{ clip: "a" }] });
     const failure = failureOf(result);
     assert.equal(failure.error.code, "invalid_argument");
     assert.match(failure.error.message, /parse arguments/);
@@ -600,13 +598,13 @@ describe("animator_compare tool", () => {
 
 test("the additive tool keeps the legacy advertised names untouched", () => {
   const tools = JSON.parse(readFileSync(new URL("../tools.json", import.meta.url), "utf8"));
-  assert.equal(tools.length, 26);
+  assert.equal(tools.length, 21);
   const names = tools.map((tool) => tool.name);
   assert.deepEqual(COMPARISON_TOOL_NAMES, ["animator_compare"]);
   assert.equal(names[names.indexOf("animator_storyboard") + 1], "animator_compare");
   assert.deepEqual(PROJECT_TOOL_NAMES, ["animator_project"]);
   assert.equal(names[names.indexOf("animator_compare") + 1], "animator_project");
-  assert.equal(names[names.indexOf("animator_project") + 1], "animator_preview");
+  assert.equal(names[names.indexOf("animator_project") + 1], "animator_assets");
   for (const name of LEGACY_TOOL_NAMES) {
     assert.ok(names.includes(name), `${name} stays advertised`);
   }

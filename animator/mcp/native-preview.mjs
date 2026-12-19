@@ -406,20 +406,17 @@ function validatePng(bytes, width, height) {
 /**
  * Compose the standalone native preview tool over one document owner.
  *
- * Bridge mode passes through unchanged: the connected editor keeps owning
- * `animator_preview`. In standalone mode the wrapper reads one snapshot, runs
- * the sidecar and returns the shared preview result shape without ever writing
- * the store.
+ * The wrapper reads one snapshot, runs the sidecar and returns the shared
+ * preview result shape without ever writing the store.
  *
  * @param {{call: Function, close?: Function}} owner Document owner.
- * @param {{mode?: 'standalone'|'bridge', env?: Record<string, string|undefined>}} [options]
+ * @param {{env?: Record<string, string|undefined>}} [options]
  * @returns {{call: Function, close?: Function}}
  */
-export function composeNativePreview(owner, { mode = "standalone", env = process.env } = {}) {
+export function composeNativePreview(owner, { env = process.env } = {}) {
   if (owner === null || typeof owner !== "object" || typeof owner.call !== "function") {
     throw new TypeError("composeNativePreview(owner) requires an owner with { call }");
   }
-  if (mode === "bridge") return owner;
   let queue = Promise.resolve();
 
   function serialize(task) {
