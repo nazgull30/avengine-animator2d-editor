@@ -55,6 +55,52 @@ adds the three updated browser tests merged from `main`; no production code and 
 `AGENTS.md` edits.
 
 
+## Version 1.1.0 preparation
+
+The release branch sets the shared version to `1.1.0` in `package.json`,
+`animator/editor/package.json` and its lockfile, `animator/Cargo.toml` (so
+`animator/Cargo.lock` follows) and the MCP server's `SERVER_VERSION`. The
+editor header reads the root manifest at build time, so the displayed version
+follows the same number. The version bump is the only Rust-side change, and it
+changes the committed JSON adapter: a crate's version is part of its build
+identity, so `animator/crates/wasm/pkg/avengine_animator_wasm_bg.wasm` was
+regenerated through `animator/crates/wasm/build.sh` from an empty target
+directory. Rebuilding the same tree reproduces byte-identical output, and
+building the same source with `1.0.1` reproduces the previous committed hash.
+The English `CHANGELOG.md` section for 1.1.0 covers everything since `v1.0.1`,
+and the release body draft lives in `runs/`, which stays untracked.
+
+Checks run on this release tree after merging `main` at `3c7b0c3`, with
+`CARGO_BUILD_JOBS=2` and `CARGO_PROFILE_TEST_DEBUG=0`:
+
+| Check | Command | Result |
+| --- | --- | --- |
+| Rust workspace | `CARGO_TARGET_DIR=$PWD/runs/animator/target cargo test --locked --manifest-path animator/Cargo.toml` | exit 0: 1441 passed, 0 failed, 0 ignored across 179 test binaries |
+| Launcher | `npm run test:launcher` | exit 0: 53 passed, 0 failed |
+| MCP protocol files | `node --test animator/mcp/tests/*.test.mjs` | exit 0: 103 passed, 0 failed |
+| Reference fixtures | `node --test reference/projects.test.mjs` | exit 0: 38 passed, 0 failed |
+| Packaging suites | `node --test scripts/portable.test.mjs scripts/pack-web.test.mjs scripts/release-sums.test.mjs scripts/verify-web.test.mjs` | exit 0: 31 passed, 2 skipped |
+| Example licences | `node --test scripts/example-licenses.test.mjs` | exit 0: 8 passed, 0 failed |
+| Clean standalone brief | `node --test animator/mcp/tests/acceptance-brief.mjs` | exit 0: 5 passed, 0 failed; authoring, diagnostics, repair, locking, undo, save and reopen stay inside the measured cost ceilings |
+| Extracted portable release gate | `ANIMATOR_RELEASE_VERIFY=1 node --test animator/mcp/tests/standalone-portable-end-to-end.mjs` | exit 0: 6 passed, 0 failed; packs this checkout, extracts below a path with spaces and renders through the documented native helper |
+| WebGPU stage acceptance | from `animator/editor`: `node tests/webgpu-stage.mjs ../../runs/webgpu-stage` | exit 0: canvas 760x397, 2545 colours, 18.2% non-uniform, 100% opaque, fallback copy, lost-surface recovery and the unrecoverable sentence |
+| WebGL2 stage acceptance | from `animator/editor`: `node tests/webgl2-stage.mjs ../../runs/webgl2-stage` | exit 0: backend webgl2, canvas 760x395, 2458 colours, playback 0.000->0.083 s, resize, restore to generation 2 and an exported unsaved edit |
+| Both packages in one browser | from `animator/editor`: `node tests/browser-renderer-compatibility.mjs ../../runs/browser-compatibility` | exit 0: default WebGPU start, remembered WebGL2, temporary fallback, device recovery, rapid remounts and the project-switch restore |
+| English and Russian Help | from `animator/editor`: `node tests/help-language.mjs ../../runs/help-language` and `node tests/help.mjs ../../runs/help` | exit 0: 31 chapters with 31 translations, both editions searched and highlighted, persistence, blocked storage, F1 and Escape |
+| Help and README figures | from `animator/editor`: `node tests/help-screenshots.mjs ../../runs/help-screenshots dist` | exit 0: all nine figures and `orbit-wave.gif` still match the production build on Chromium 160.0.8195.19 by dimension, control geometry and decoded pixels; nothing needed rewriting |
+
+Browser checks ran on Chromium 160.0.8195.19 from this machine's Playwright
+cache, served under a nested `/releases/v0.1.0/` path from the Pages build.
+
+Gates still open when this section was written: the two archives and the
+shared `SHA256SUMS` are built from the committed checkpoint but not published,
+and the release body must still name the checks that were not run: the editor
+browser suites outside the Help, stage, compatibility and acceptance checks
+above (for example `example-picker.mjs`, `reference-pixels.mjs` and the export
+suites), WebKit (no local build), the differential MCP parity suite (no
+`ANIMATOR_MCP_ORACLE`) and native mobile rendering. No Android Vulkan path is
+verified.
+
 ## Version 1.0.0 preparation
 
 The release branch sets the shared version to `1.0.0` in `package.json`,

@@ -5,7 +5,81 @@ project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) for
 the editor, the portable folder and the Rust workspace, which share one version
 number.
 
-## Unreleased
+## [1.1.0] - 2026-12-19
+
+Fourth versioned release. The editor bridge is retired, so agent work runs only
+over the standalone MCP server, which gains guarded project files, project
+assets, a file-backed motion library, parametric and editable motion
+authoring, storyboards, comparisons, bounded repair, measured review budgets
+and trusted native preview discovery. Three editor defects are corrected, and
+the release carries the JSON adapter and both renderer packages rebuilt from
+this revision.
+
+### Added
+
+- Standalone filesystem project files: `animator_project` opens, inspects and
+  saves one `animator.ron` folder when `AVENGINE_ANIMATOR_MCP_PROJECT_ROOT`
+  names an absolute existing directory. Paths stay inside one canonical root,
+  saves are atomic at a checked `base_revision`, two server processes on the
+  same root see each other's writes, and without the variable the tool answers
+  `project_unavailable` and the server starts normally.
+- `animator_assets` reads and writes the same project folder: it lists declared
+  textures with their file state, binds a project-relative PNG or WebP,
+  replaces bound bytes while holding every declared region, unbinds a
+  declaration, and converts one image attachment into an editable mesh traced
+  from its bound PNG alpha. Bound files are guarded the same way as project
+  files, and the tool keeps one standalone schema.
+- `animator_motion_library` keeps editable motion snapshots as files below the
+  same root, as an index plus one payload per entry, so listing never reads a
+  snapshot body. One entry holds the whole source document text and its clip
+  id, `read` returns the exact bytes `save` wrote, a transfer can name a node
+  subset and report `partial`, and concurrent writers are serialized.
+- `animator_motion` advertises parametric templates and pose presets: jump,
+  action and gesture motion composed from rig role hints, anticipation and
+  follow-through exposed as editable operations, and one preview/apply path
+  that writes nothing until the caller commits.
+- `animator_generate` `walk_cycle` composes a planted, role-based gait: each
+  bound two-link leg is solved from its own hip joint, the swing foot arcs by
+  the requested lift, the hip sways toward the planted foot and the arms
+  counter-swing into one looping clip with no IK target node. The walk dialog
+  exposes the same controls, and the gait is measured over the MCP surface for
+  stride, stance drift, loop seam, speed, lift and sway across proportion
+  variants.
+- `animator_storyboard` plans a bounded sheet from a clip: frame numbers,
+  timestamps and channel values are painted into each cell, a caption band is
+  reserved below the artwork, and a stored capture can be reused for a crop,
+  the anchor pose with its earlier and later neighbours, or an onion skin
+  without rendering again.
+- `animator_compare` renders two clips into one synchronized contact sheet:
+  shared camera and scale for both rows, aligned by shared seconds or by
+  normalized phase, with real label glyphs rather than placeholder boxes.
+- `animator_analyze` `mode: \"report\"` aggregates every motion check into one
+  ordered, bounded report, and the same numbers drive bounded findings and
+  correction deltas. The rig summary names role hints, contact intervals and
+  structural contact chains, clips expose their contact windows, and clip keys
+  are readable in bounded ranges whose change summaries stay truthful.
+- Bounded motion repair: a measured correction is previewed against the same
+  diagnostics, accepted only when it improves the measured defect, and
+  recoverable from a checkpoint when it is rejected.
+- A measured visual review workflow with published review cost budgets per
+  frame, per storyboard and per text inspection, scored on blinded samples of
+  real artwork, so an agent can choose a review method against a stated cost.
+- Trusted native preview discovery: the server finds the prebuilt sidecar by
+  absolute `AVENGINE_ANIMATOR_NATIVE_PREVIEW` override, this install's own
+  build directories, or `avengine-animator-native-preview` on `PATH`, and one
+  `{\"capabilities\": true}` probe reports the binary, protocol revision,
+  backend and accepted bounds. Discovery never reads a tool argument, the
+  current directory or a user project, so a project cannot make the server
+  run a binary it shipped. `animator_native_preview`, `animator_storyboard`
+  and `animator_compare` all use the one sidecar it finds.
+- A cross-rig retarget compatibility check over genuinely different
+  proportions, and an independent acceptance pair whose measured sheets, text
+  metrics and pixel metrics are committed beside the checks.
+- A release gate over an extracted portable archive that fails on a missing or
+  stand-in artifact, and an end-to-end regression that packs this checkout,
+  extracts it below a path with spaces and drives the documented native helper
+  installation without a development checkout. The portable module allowlist
+  carries every statically imported MCP module.
 
 ### Changed
 
@@ -22,8 +96,36 @@ number.
   preview covers document frames, project files cover assets, the file-backed
   motion library covers snapshots, and live view, overlays, stage capture and
   in-tab video export stay editor features.
-- `animator_assets` keeps one standalone project-file schema; ZIP transfer,
-  ghost references and chunked transfers answer `unsupported_operation`.
+- `tools/list` now advertises only the twenty-one standalone definitions; the
+  bridge transport, its protocol validators, bridge mode, secret handling and
+  the simulated peer harness are removed with their suites. The portable
+  manifest is standalone-only, and `animator_assets` keeps one project-file
+  schema, so ZIP transfer, ghost references and chunked transfers answer
+  `unsupported_operation`.
+
+### Fixed
+
+- Setup keeps the selected bone while mesh geometry is edited: clicking a
+  vertex no longer reselects a joint, Alt-drag still pans the stage over the
+  vertices, and visible joints and bones take precedence over artwork so a rig
+  under an image stays reachable.
+- Walk-cycle phase defaults and the planted-leg IK pivot are corrected, so the
+  default gait starts on the contact the clip documents and the planted foot
+  stops sliding around its own pivot.
+- Repeated contact-drift corrections keep key times strictly increasing
+  instead of writing a duplicate time that the schema refuses.
+- Motion sheets report hip-mounted arm wrists below the torso, so a composed
+  or authored walk no longer reads as an arm passing through the body.
+
+### Documentation
+
+- `docs/bridge-retirement-audit.md` records the capability migration matrix,
+  the standalone project handoff, the retired checks and what remains
+  unsupported; `docs/release-readiness.md` is reconciled with the retirement.
+- The in-app Help replaces the retired connection-panel troubleshooting with
+  standalone MCP guidance, in English and Russian, and the MCP guide documents
+  the measured motion baseline, the storyboard and review budgets and the
+  bounded repair workflow.
 
 ## [1.0.1] - 2026-12-19
 
@@ -195,6 +297,7 @@ and portable folder are all published from one revision.
 - `THIRD_PARTY_NOTICES.md` gains an example-art section with the attribution and
   the noncommercial limits of the licensed packs.
 
+[1.1.0]: https://github.com/nazgull30/avengine-animator2d-editor./releases/tag/v1.1.0
 [1.0.1]: https://github.com/nazgull30/avengine-animator2d-editor./releases/tag/v1.0.1
 [1.0.0]: https://github.com/nazgull30/avengine-animator2d-editor./releases/tag/v1.0.0
 [0.1.0]: https://github.com/nazgull30/avengine-animator2d-editor./releases/tag/v0.1.0

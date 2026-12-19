@@ -82,7 +82,7 @@
         "title": "Local drafts",
         "paragraphs": [
           "The **Autosave & recovery** history button keeps the current project as a JSON draft in this browser after accepted edits. A draft is not a saved file: **Restore** opens an unsaved copy, **Save** writes that copy and **Delete** removes it. Images, reference media, MCP settings, video jobs and undo history are never stored, and clearing site data removes drafts.",
-          "A draft can fill local storage; the panel reports a full store and asks you to delete old drafts or save a file. Restore disconnects MCP so a remote client cannot overwrite the recovered copy."
+          "A draft can fill local storage; the panel reports a full store and asks you to delete old drafts or save a file. A restored draft is an unsaved local copy: no server is attached to it, so nothing remote can overwrite it until you save a copy yourself."
         ]
       }
     ]
@@ -135,12 +135,12 @@
         ]
       },
       {
-        "title": "The local server will not connect",
+        "title": "The standalone server does not answer",
         "steps": [
-          "Confirm the server was started in bridge mode with the editor's exact origin and a loopback port.",
-          "Enter the same port and secret in the **MCP** panel and press **Connect**.",
-          "Read the status text. A failed handshake reports that the port, origin and secret should be checked.",
-          "Recreate the secret if you are unsure of it. The editor never stores or reveals it."
+          "Start it with `node animator/mcp/server.mjs` or `npm run mcp` and keep that terminal open. The server speaks stdio and opens no port, so the editor has nothing to connect to and needs no settings.",
+          "Set **AVENGINE_ANIMATOR_MCP_PROJECT_ROOT** to an absolute project folder before starting it. Without that variable the project, asset and motion-library tools answer `project_unavailable`; the document tools still work.",
+          "Native previews need the prebuilt sidecar: name it with **AVENGINE_ANIMATOR_NATIVE_PREVIEW**, put `avengine-animator-native-preview` on `PATH`, or build it into this checkout. Without one the tool answers `native_preview_unavailable` and names the paths it searched.",
+          "Run `node animator/mcp/native-preview-discovery.mjs` to print one JSON envelope with the binary, protocol revision, backend and bounds that were found, or the paths that were tried."
         ]
       },
       {

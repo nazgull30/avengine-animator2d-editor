@@ -68,7 +68,7 @@ export const DEFAULT_CELL_PX = 256;
 export const DEFAULT_MAX_PIXELS = 2_000_000;
 /** Default encoded-image budget: 1.5 MB. */
 export const DEFAULT_MAX_BYTES = 1_500_000;
-/** Base64 PNG transport ceiling: 6 MiB of base64, as the bridge and CLI bound it. */
+/** Base64 PNG transport ceiling: 4.5 MiB (4_718_592 bytes), the largest `max_bytes` a caller may request. */
 export const MAX_IMAGE_BYTES = 4_718_592;
 /** Hard pixel ceiling, matching the native preview's sheet bound. */
 export const MAX_SHEET_PIXELS = MAX_SAMPLES * MAX_CELL_PX * MAX_CELL_PX;
