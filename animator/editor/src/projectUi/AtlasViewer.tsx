@@ -22,7 +22,17 @@ import {
   useRef,
   useState,
 } from "react";
-import { Maximize2, Minimize2, Minus, Plus, ScanSearch, Search, X } from "lucide-react";
+import {
+  Lock,
+  LockOpen,
+  Maximize2,
+  Minimize2,
+  Minus,
+  Plus,
+  ScanSearch,
+  Search,
+  X,
+} from "lucide-react";
 import type { ImageAssets } from "../imageAssets";
 import type { DecodedRgba } from "../decodedImage";
 import { browserLanguage, subscribeLanguage } from "../renderer/choice";
@@ -56,6 +66,12 @@ import {
   type Rect,
   type RegionHandle,
 } from "./atlasAuthoring";
+import {
+  lockedAssetFor,
+  textureByteRefusal,
+  toggleTextureLock,
+  type TextureLockDocument,
+} from "./atlasLocks";
 import type { Command } from "../session/commands";
 import type { Vec2 } from "../session/types";
 import "./atlasViewer.css";
@@ -101,6 +117,10 @@ export type AtlasViewerEdit = {
 export type AtlasViewerDocument = {
   readonly skins: readonly AtlasSkin[];
   readonly slots: readonly AtlasSlot[];
+  /** Whole textures the document locks; every region of such a page is
+   * refused by the store, and the viewer names the lock instead of hiding
+   * the refusal. */
+  readonly locked_assets?: readonly string[];
 };
 
 function useLanguage() {
@@ -227,6 +247,17 @@ const COPY = {
   followHint: {
     en: "Select a joint, slot or attachment in the editor to highlight its regions here.",
     ru: "Выберите кость, слот или вложение в редакторе, чтобы подсветить их области здесь.",
+  },
+  lockTexture: { en: "Lock texture", ru: "Заблокировать текстуру" },
+  unlockTexture: { en: "Unlock texture", ru: "Разблокировать текстуру" },
+  lockedSuffix: { en: " · locked", ru: " · заблокировано" },
+  lockedPage: {
+    en: "This whole texture is locked: every region that samples {asset} keeps its pixels until you unlock it.",
+    ru: "Вся текстура заблокирована: все области, использующие {asset}, сохраняют свои пиксели до разблокировки.",
+  },
+  lockedThroughAlias: {
+    en: "{locked} locks the same file as {asset}; unlocking here removes that lock.",
+    ru: "{locked} блокирует тот же файл, что и {asset}; разблокировка здесь снимет этот замок.",
   },
 };
 
@@ -408,6 +439,32 @@ export function AtlasViewer({
       ? declared.filter((id): id is string => typeof id === "string")
       : [];
   }, [projectDocument]);
+  /**
+   * The document's texture side: the declared file of every asset and the
+   * whole textures it locks. A lock resolved here also covers an asset id
+   * that declares the same file, so the button and the refusal name the lock
+   * the document actually holds.
+   */
+  const lockDocument: TextureLockDocument = useMemo(
+    () => ({ textures, locked_assets: projectDocument?.locked_assets }),
+    [textures, projectDocument],
+  );
+  /** The lock that covers the page on screen, or `null` when it is free. */
+  const pageLock = useMemo(
+    () => (current ? lockedAssetFor(lockDocument, current.asset) : null),
+    [lockDocument, current],
+  );
+  /**
+   * A locked texture keeps its bytes in the browser too: the guard answers
+   * before a replacement is decoded or a binding is dropped, so a refusal
+   * leaves the image, the publish generation and the document untouched.
+   */
+  useEffect(() => {
+    images.setByteGuard((id, action) =>
+      textureByteRefusal(lockDocument, id, action),
+    );
+    return () => images.setByteGuard(null);
+  }, [images, lockDocument]);
   /** Every asset the document declares or an attachment samples. */
   const assets = useMemo(() => {
     const ids = new Set(Object.keys(textures));
@@ -850,6 +907,17 @@ export function AtlasViewer({
       setBusy(false);
     }
   }
+  /**
+   * Lock or unlock the whole page texture in one revision, through the
+   * document's own asset lock list. A lock reached through an asset id that
+   * declares the same file is removed here too, and every other lock is
+   * kept, so the control never replaces the list with one entry.
+   */
+  function lockPage() {
+    if (!current) return;
+    const next = toggleTextureLock(lockDocument, current.asset);
+    run(next.command);
+  }
 
   /** Recognize the drawn or dragged rectangle as one atomic edit. */
   function applyDraft() {
@@ -929,6 +997,7 @@ export function AtlasViewer({
         ? "yes"
         : "no";
     element.dataset.caption = selectedRegion ? rowCaption(selectedRegion) : "";
+    element.dataset.textureLock = pageLock ?? "";
 
     const size = current.size;
     if (size) {
@@ -1140,6 +1209,7 @@ export function AtlasViewer({
     labels,
     linked,
     outlines,
+    pageLock,
     pixels,
     regions,
     selected,
@@ -1230,7 +1300,7 @@ export function AtlasViewer({
             size: sizeText(current?.size ?? null),
             count: regions.length,
           },
-        );
+        ) + (pageLock ? text.lockedSuffix : "");
 
   return (
     <dialog
@@ -1297,10 +1367,27 @@ export function AtlasViewer({
                     asset: page.asset,
                     size: sizeText(page.size),
                     count: page.regions.length,
-                  })}
+                  }) + (pageLock === page.asset ? text.lockedSuffix : "")}
                 </option>
               ))}
             </select>
+            {/*
+             * A whole-texture lock is one document command, so the store, not
+             * the viewer, decides which edits of this page it protects.
+             */}
+            <button
+              type="button"
+              className="atlasViewerLockToggle"
+              aria-pressed={pageLock !== null}
+              aria-label={pageLock ? text.unlockTexture : text.lockTexture}
+              title={pageLock ? text.unlockTexture : text.lockTexture}
+              data-locked={pageLock ?? ""}
+              disabled={!edit || busy || !current}
+              onClick={lockPage}
+            >
+              {pageLock ? <Lock size={14} /> : <LockOpen size={14} />}
+              {pageLock ? text.unlockTexture : text.lockTexture}
+            </button>
             <label className="atlasViewerSearch">
               <Search size={13} aria-hidden="true" />
               <input
@@ -1536,6 +1623,16 @@ export function AtlasViewer({
               )}
             </div>
             <aside className="atlasViewerSide">
+              {pageLock && (
+                <p className="atlasViewerNote atlasViewerLock" role="status">
+                  {pageLock === current.asset
+                    ? fill(text.lockedPage, { asset: current.asset })
+                    : fill(text.lockedThroughAlias, {
+                        locked: pageLock,
+                        asset: current.asset,
+                      })}
+                </p>
+              )}
               <p className="atlasViewerCount" role="status">
                 {fill(text.count, {
                   shown: shown.length,
