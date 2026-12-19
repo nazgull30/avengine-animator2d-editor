@@ -34,7 +34,8 @@
 use std::collections::BTreeMap;
 
 use avengine_animator_schema::{
-    AnimDocument, ClipId, LockedTrack, Node, NodeId, NodeTransformTrack, PoseId, Transform2d,
+    AnimDocument, Attachment, AttachmentId, ClipId, LockedTrack, Node, NodeId, NodeTransformTrack,
+    PoseId, SlotId, Transform2d,
 };
 
 use crate::{check_node_exists, CommandError};
@@ -246,5 +247,109 @@ fn locked_bone_state(document: &AnimDocument, node: &NodeId) -> LockedBoneState 
         record,
         tracks,
         poses,
+    }
+}
+
+/// Authored state of one protected attachment.
+///
+/// The whole record is compared and the owning slot is part of it, so a region,
+/// pivot, size, asset, name, mesh vertex, UV, triangle or influence change is
+/// rejected exactly like a removed attachment. An attachment that no skin
+/// carries is captured as `None`, so deleting it or moving it to another slot
+/// differs from the captured state.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LockedAttachmentState {
+    attachment: AttachmentId,
+    state: Option<(SlotId, Attachment)>,
+}
+
+/// Whether `attachment` is currently protected by the document's lock list.
+#[must_use]
+pub fn is_locked_attachment(document: &AnimDocument, attachment: &AttachmentId) -> bool {
+    document
+        .locked_attachments
+        .iter()
+        .any(|entry| entry == attachment)
+}
+
+/// Capture the authored state of every protected attachment before a command
+/// runs.
+///
+/// An empty lock list returns an empty vector, which makes the post-command
+/// comparison a no-op for documents without attachment locks.
+#[must_use]
+pub fn snapshot_locked_attachments(document: &AnimDocument) -> Vec<LockedAttachmentState> {
+    document
+        .locked_attachments
+        .iter()
+        .map(|attachment| locked_attachment_state(document, attachment))
+        .collect()
+}
+
+/// Reject the staged command when it changed any protected attachment.
+///
+/// The error names the first changed attachment in lock-list order and is
+/// `invalid_argument`, so callers see the same wire code as other refused
+/// authoring edits. The caller discards the staged clone, which keeps the
+/// document, revision and both history stacks untouched.
+pub fn ensure_locked_attachments_unchanged(
+    document: &AnimDocument,
+    before: &[LockedAttachmentState],
+) -> Result<(), CommandError> {
+    for captured in before {
+        if locked_attachment_state(document, &captured.attachment) != *captured {
+            return Err(CommandError::invalid_argument(format!(
+                "attachment {:?} is locked; unlock it with set_locked_attachments before editing",
+                captured.attachment.as_str()
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Replace the whole attachment lock list.
+///
+/// Every id must name an existing attachment and may appear only once. An empty
+/// list unlocks every attachment. Supplied order is kept, so
+/// `set_locked_attachments` output round-trips exactly.
+pub(crate) fn set_locked_attachments(
+    document: &mut AnimDocument,
+    attachments: Vec<AttachmentId>,
+) -> Result<(), CommandError> {
+    let mut seen = Vec::with_capacity(attachments.len());
+    for attachment in &attachments {
+        if locked_attachment_state(document, attachment).state.is_none() {
+            return Err(CommandError::unknown_id("attachment", attachment.as_str()));
+        }
+        if seen.contains(&attachment) {
+            return Err(CommandError::invalid_argument(format!(
+                "set_locked_attachments repeats attachment {:?}",
+                attachment.as_str()
+            )));
+        }
+        seen.push(attachment);
+    }
+    document.locked_attachments = attachments;
+    Ok(())
+}
+
+fn locked_attachment_state(
+    document: &AnimDocument,
+    attachment: &AttachmentId,
+) -> LockedAttachmentState {
+    let found = document
+        .skins
+        .iter()
+        .flat_map(|skin| skin.slots.iter())
+        .find_map(|slot_skin| {
+            slot_skin
+                .attachments
+                .iter()
+                .find(|entry| &entry.id == attachment)
+                .map(|entry| (slot_skin.slot.clone(), entry.clone()))
+        });
+    LockedAttachmentState {
+        attachment: attachment.clone(),
+        state: found,
     }
 }

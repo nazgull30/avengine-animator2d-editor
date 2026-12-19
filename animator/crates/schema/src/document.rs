@@ -279,6 +279,24 @@ pub struct AnimDocument {
     /// keeps legacy bytes unchanged. See `animator/README.md` ("Key locks").
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub locked_color_keys: Vec<LockedColorKey>,
+    /// Optional authoring locks for individual attachments.
+    ///
+    /// Each entry names one existing attachment - by its document-wide stable
+    /// id - whose whole record is protected from document commands: `name`,
+    /// `pivot` and every member of `kind`, including the image `region`, the
+    /// displayed `size`, the sampled `asset`, mesh vertices, UVs, triangles and
+    /// bone influences. A region, pivot or size edit, a shared asset rename, a
+    /// bulk atlas import and a whole `replace_document` are all compared
+    /// against this list, so an image-side write has the same narrow protection
+    /// as a bone or a track. It is not a clip, asset or slot lock: an unlocked
+    /// attachment of the same slot, asset or sheet stays editable.
+    ///
+    /// The list is version-neutral and omitted while empty, so documents
+    /// without attachment locks keep their exact RON and JSON bytes and legacy
+    /// rigs keep validating. Validation rejects unknown or duplicate attachment
+    /// ids. See `animator/README.md` ("Attachment locks").
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub locked_attachments: Vec<AttachmentId>,
     /// Optional free-form authoring notes anchored to a clip and time.
     ///
     /// Each entry names one existing clip by its stable id and carries a time

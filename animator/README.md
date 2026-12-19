@@ -256,7 +256,7 @@ MCP server suites live in `animator/mcp/tests` and are listed in the
   empty, and an older document that keys a mask is rejected with
   `VersionRestricted { minimum_version: 9, .. }`.
 - Any further additive field change is a schema version bump; consumers reject
-  versions they do not know. There are eleven deliberate exceptions: `textures`
+  versions they do not know. There are twelve deliberate exceptions: `textures`
   (see [Texture references](#texture-references)), `Slot::blend_mode` (see
   [Slots, skins, attachments and pivots](#slots-skins-attachments-and-pivots)),
   `annotations` (see [Object annotations](#object-annotations)),
@@ -265,9 +265,10 @@ MCP server suites live in `animator/mcp/tests` and are listed in the
   `locked_bones` (see [Bone locks](#bone-locks)), `locked_tracks` (see
   [Track locks](#track-locks)), `locked_keys` (see [Key locks](#key-locks)),
   `locked_time_ranges` (see [Time range locks](#time-range-locks)),
-  `locked_color_keys` (see [Key locks](#key-locks)) and
+  `locked_color_keys` (see [Key locks](#key-locks)),
+  `locked_attachments` (see [Attachment locks](#attachment-locks)) and
   `clip_notes` (see [Clip notes](#clip-notes)).
-  All eleven are optional fields accepted at every supported version and skipped
+  All twelve are optional fields accepted at every supported version and skipped
   at their default, so older documents keep their exact bytes and a version bump
   would not prevent older consumers from rejecting them anyway.
 - Parse helpers (`AnimDocument::from_ron`, `from_json`) parse **and validate**.
@@ -1120,6 +1121,47 @@ whole list and an empty list unlocks every range.
 - The list is version-neutral, omitted while empty, and a document without
   time range locks round-trips exactly, so legacy rigs keep validating and
   keep their bytes. Bone locks, key locks and time range locks stay
+  independent authoring gates.
+
+### Attachment locks
+
+`locked_attachments` is an optional top-level list of attachment ids whose whole
+record is protected from document commands. It is a list of stable, document-wide
+`AttachmentId` references, never skin or array indices, and its order is the
+authored order: `set_locked_attachments` replaces the whole list and an empty
+list unlocks every attachment.
+
+```json
+{ "locked_attachments": ["orbit.chest", "atlas.torso.left"] }
+```
+
+- A protected attachment's authored state is its `Attachment` record as a whole:
+  `name`, `pivot` and every member of `kind`, so the image `region`, the
+  displayed `size`, the sampled `asset`, mesh vertices, UVs, triangles, bone
+  influences, weight locks and corrective shapes. The owning slot is part of the
+  captured state, so moving an attachment between slots differs from it.
+- Every command is compared against that captured state except the lock setters
+  and a `batch`, which re-guards each inner command on the same staged clone.
+  `create_image_attachment`, `crop_image_attachment_region`,
+  `set_image_attachment_region`, `rename_asset`, `import_atlas_metadata`, the
+  mesh vertex, weight and corrective commands and a whole `replace_document` are
+  therefore all refused atomically as `invalid_argument` naming the attachment
+  and pointing at `set_locked_attachments`; the document, revision and both
+  history stacks stay untouched.
+- The lock is narrow by construction. It names one attachment id, so an unlocked
+  attachment of the same slot, the same asset or the same packed sheet stays
+  editable, another asset stays renameable, and a shared rectangle sampled by
+  two attachments can be changed through the unlocked one. It is not a slot,
+  asset, clip or sheet lock.
+- Unlocking is always possible because `set_locked_attachments` is the one
+  command the attachment guard never refuses, and a batch that unlocks, edits
+  and re-locks commits as one revision while a batch that edits a still-locked
+  attachment is rejected whole.
+- Validation rejects an unknown id (`UnknownReference`) and a repeated id
+  (`DuplicateReference { kind: "locked attachment", .. }`). The list is
+  version-neutral, omitted while empty, and a document without attachment locks
+  round-trips exactly, so legacy rigs keep validating and keep their bytes.
+  Bone locks, track locks, key locks, time range locks and attachment locks stay
   independent authoring gates.
 
 ### Constraints, IK and the modifier stack

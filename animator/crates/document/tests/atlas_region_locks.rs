@@ -1,8 +1,9 @@
-//! Lock coverage for atlas region authoring: the four authoring-lock kinds never
-//! block an image-side write because they protect bone, track, key and time
-//! range state that those commands do not touch, a locked edit inside the same
-//! batch still rolls the whole import back, and every lock list, mesh weight lock
-//! and unused texture survives a save and reopen unchanged.
+//! Lock coverage for atlas region authoring: the bone, track, key and time range
+//! locks protect state those commands never touch, so they neither block nor are
+//! disturbed by an image-side write, while the dedicated attachment lock is
+//! covered in `attachment_locks.rs`. A locked edit inside the same batch still
+//! rolls the whole import back, and every lock list, mesh weight lock and unused
+//! texture survives a save and reopen unchanged.
 
 use avengine_animator_document::{
     AtlasPlacement, Command, DocumentStore, ErrorCode, ImageRegionChange, KeyValue, TransformChannel,
@@ -179,16 +180,17 @@ fn image_attachment<'a>(store: &'a DocumentStore, id: &str) -> &'a avengine_anim
 }
 
 #[test]
-fn every_authoring_lock_kind_ignores_an_image_side_write() {
+fn bone_track_key_and_range_locks_neither_block_nor_lose_an_image_write() {
     let mut store = orbit_store();
     let after_locks = lock_everything(&mut store, 0);
     let locks = locked_state(&store);
     assert_eq!(locks, (1, 1, 1, 1));
 
     // The protected bone carries no attachment state, so an image-side write is
-    // accepted while every lock stays exactly as the author left it. This is the
-    // measured shape of the gap: the lock lists protect bones, tracks, keys and
-    // time ranges, never a texture, a region, a pivot or an attachment id.
+    // accepted while every one of those locks stays exactly as the author left
+    // it. These four lists protect bones, tracks, keys and time ranges; the
+    // narrow protection for an image record is `set_locked_attachments`, which
+    // `attachment_locks.rs` measures.
     let created = store
         .apply(
             after_locks,
@@ -459,10 +461,18 @@ fn locks_regions_and_unused_metadata_survive_save_and_reopen() {
             },
         )
         .expect("import commits");
+    let revision = store
+        .apply(
+            revision,
+            Command::SetLockedAttachments {
+                attachments: vec![attachment_id("torso")],
+            },
+        )
+        .expect("the imported attachment is locked");
     // A host drops and re-adopts the document, so the reopened value is what a
     // project file really carries.
     let saved = store.snapshot().document;
-    assert_eq!(revision, after_locks + 1);
+    assert_eq!(revision, after_locks + 2);
     let ron = saved.to_ron().expect("writes ron");
     let json = saved.to_json().expect("writes json");
     let from_ron = AnimDocument::from_ron(&ron).expect("reads ron");
@@ -474,6 +484,12 @@ fn locks_regions_and_unused_metadata_survive_save_and_reopen() {
     assert_eq!(from_ron.locked_tracks.len(), 1);
     assert_eq!(from_ron.locked_keys.len(), 1);
     assert_eq!(from_ron.locked_time_ranges.len(), 1);
+    assert_eq!(
+        from_ron.locked_attachments,
+        vec![attachment_id("torso")],
+        "the attachment lock survives the reopen"
+    );
+    assert_eq!(from_json.locked_attachments, from_ron.locked_attachments);
     // Every pre-existing texture entry and the sheet entry survive the reopen,
     // including entries no attachment samples.
     assert_eq!(from_json.textures.len(), saved.textures.len());

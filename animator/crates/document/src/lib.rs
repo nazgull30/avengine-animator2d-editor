@@ -47,8 +47,9 @@ pub use key_lock::{
     ensure_locked_keys_unchanged, is_locked_key, snapshot_locked_color_keys, snapshot_locked_keys,
 };
 pub use lock::{
-    LockedBoneState, LockedTrackState, ensure_locked_bones_unchanged,
-    ensure_locked_tracks_unchanged, is_locked_bone, is_locked_track, snapshot_locked_bones,
+    LockedAttachmentState, LockedBoneState, LockedTrackState, ensure_locked_attachments_unchanged,
+    ensure_locked_bones_unchanged, ensure_locked_tracks_unchanged, is_locked_attachment,
+    is_locked_bone, is_locked_track, snapshot_locked_attachments, snapshot_locked_bones,
     snapshot_locked_tracks,
 };
 pub use mass::{
@@ -276,6 +277,27 @@ pub enum Command {
     /// of the layer defaults to light, and an empty list unlocks every slot tint
     /// key. Requires schema v7 because the key it names lives on a v7 track.
     SetLockedColorKeys { keys: Vec<LockedColorKey> },
+    /// Replace the whole list of authoring-locked attachments.
+    ///
+    /// Each entry names one existing attachment by its document-wide stable id
+    /// whose whole record - `name`, `pivot` and every member of `kind`, so the
+    /// image `region`, the displayed `size`, the sampled `asset` and mesh
+    /// geometry and weights - is protected from authored edits. This is the one
+    /// narrow lock that covers image-side state: a region, pivot or size edit, a
+    /// crop, a shared asset rename, a bulk atlas import and a whole
+    /// `replace_document` are all refused atomically while the attachment is
+    /// listed. An unlocked attachment of the same slot, asset or sheet stays
+    /// editable, so it is neither a slot, asset nor clip lock.
+    ///
+    /// Every id must name an existing attachment and may appear at most once.
+    /// An empty list unlocks every attachment, so locking never traps a
+    /// document; this command is the only path that may change the list and is
+    /// never refused by an existing lock, which keeps explicit unlocking
+    /// possible. A batch is checked command by command on the same staged clone,
+    /// so unlocking, editing and re-locking in one batch does not survive a
+    /// rejected step. The list is version-neutral and omitted from the document
+    /// while empty.
+    SetLockedAttachments { attachments: Vec<AttachmentId> },
     /// Replace the whole list of authoring-locked keyframe time ranges.
     ///
     /// Every entry must name an existing clip and an inclusive
@@ -1734,6 +1756,7 @@ fn apply_command(
             | Command::SetLockedKeys { .. }
             | Command::SetLockedColorKeys { .. }
             | Command::SetLockedTimeRanges { .. }
+            | Command::SetLockedAttachments { .. }
             | Command::Batch { .. }
     );
     let bones = guard.then(|| snapshot_locked_bones(document));
@@ -1741,6 +1764,7 @@ fn apply_command(
     let keys = guard.then(|| snapshot_locked_keys(document));
     let color_keys = guard.then(|| snapshot_locked_color_keys(document));
     let ranges = guard.then(|| snapshot_locked_time_ranges(document));
+    let attachments = guard.then(|| snapshot_locked_attachments(document));
     apply_command_unlocked(document, command, metrics)?;
     if let Some(before) = bones {
         ensure_locked_bones_unchanged(document, &before)?;
@@ -1756,6 +1780,9 @@ fn apply_command(
     }
     if let Some(before) = ranges {
         ensure_locked_time_ranges_unchanged(document, &before)?;
+    }
+    if let Some(before) = attachments {
+        ensure_locked_attachments_unchanged(document, &before)?;
     }
     Ok(())
 }
@@ -2585,6 +2612,9 @@ pub(crate) fn apply_command_unlocked(
         Command::SetLockedKeys { keys } => crate::key_lock::set_locked_keys(document, keys),
         Command::SetLockedTimeRanges { ranges } => {
             crate::time_range_lock::set_locked_time_ranges(document, ranges)
+        }
+        Command::SetLockedAttachments { attachments } => {
+            crate::lock::set_locked_attachments(document, attachments)
         }
         Command::Batch { commands } => {
             for command in commands {

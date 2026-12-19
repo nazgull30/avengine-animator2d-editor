@@ -101,6 +101,7 @@ fn rig_document() -> AnimDocument {
         locked_keys: Vec::new(),
         locked_time_ranges: Vec::new(),
         locked_color_keys: Vec::new(),
+        locked_attachments: Vec::new(),
         clip_notes: Vec::new(),
         units: Units::default(),
         skeleton: Skeleton { nodes },

@@ -144,6 +144,20 @@ RON:
   `set_locked_keys` is the explicit unlock path and is never refused by an
   existing lock, and a batch applies its commands in order on one clone, so an
   unlock, an edit and a re-lock commit as one undo step.
+- `set_locked_attachments { attachments }` — replace the whole top-level
+  `locked_attachments` list with stable attachment ids. Each id must name an
+  existing attachment in any skin and may appear at most once, and an empty list
+  unlocks every attachment. The list is version-neutral and omitted while empty.
+  It is the narrow authoring lock that covers image-side state: while an id is
+  listed, the whole `Attachment` record — `name`, `pivot`, the image `region`,
+  the displayed `size`, the sampled `asset` and mesh geometry, weights and
+  corrective shapes — is protected, so a crop, a region or pivot edit, a shared
+  asset rename, a bulk atlas import, a mesh vertex, weight or corrective write
+  and a whole `replace_document` are refused atomically as `invalid_argument`
+  naming `set_locked_attachments`. It names one attachment, never a slot, asset
+  or clip, so an unlocked attachment of the same slot, asset or sheet stays
+  editable. It is the explicit unlock path and is never refused by an existing
+  lock, and a batch unlocks, edits and re-locks as one undo step.
 - `set_locked_time_ranges { ranges }` — replace the whole top-level
   `locked_time_ranges` list with `{ clip, start_s, end_s }` entries that
   protect an inclusive per-clip interval. Every entry must name an existing
@@ -997,23 +1011,25 @@ the sheet side it is the region asset. Every one of these commands is a single
 revision and a single undo step, and a refusal leaves the document, revision and
 both history stacks untouched.
 
-No lock kind covers image-side state, so each of these writes is guarded by the
-`base_revision` check, atomic refusal and the schema's region bounds check
-instead of by an authoring lock. Its relationship to the four existing locks is
-measured rather than assumed: `locked_bones`, `locked_tracks`, `locked_keys`,
-`locked_color_keys` and `locked_time_ranges` are snapshotted before every
-command except the lock setters and a `batch`, and compared afterwards, so a
-lock refuses a change to the state it protects and never a change to a region,
-pivot, texture entry or asset id, which none of them records. Each traversal of
-a `batch` re-guards every inner command on the same staged clone, so an import
-that runs before a refused locked edit is discarded with the rest of the batch.
-A per-vertex mesh weight lock belongs to the mesh attachment and is neither read
-nor rewritten by these commands: a rename or an import that updates an
-attachment leaves every weight lock, corrective shape and mesh vertex in place.
-The gap this leaves is exactly the one the atlas audit records: a caller can
-always edit a region whose bone, track, key or time range is locked, and a
-project that needs that protection needs a texture or region lock kind, which
-this command set deliberately does not add.
+Image-side state has its own narrow lock. `set_locked_attachments` lists stable
+attachment ids whose whole record is protected, so a crop, a region, pivot or
+size edit, a shared asset rename, a bulk import, a mesh vertex, weight or
+corrective write and a whole `replace_document` are refused atomically while
+that id is listed; the refusal names the attachment and points at the unlock
+command. It is not a slot, asset or clip lock: an unlocked attachment of the
+same slot, asset or sheet stays editable, so shared rectangles stay separately
+authorable.
+
+Its relationship to the other five guards is measured rather than assumed.
+`locked_bones`, `locked_tracks`, `locked_keys`, `locked_color_keys`,
+`locked_time_ranges` and `locked_attachments` are snapshotted before every
+command except the lock setters and a `batch`, and compared afterwards, so each
+lock refuses a change to the state it protects and nothing else. Each traversal
+of a `batch` re-guards every inner command on the same staged clone, so an
+import that runs before a refused locked edit is discarded with the rest of the
+batch, while unlocking, editing and re-locking in one batch commits as a single
+revision. A per-vertex mesh weight lock lives inside the locked mesh record, so
+it is protected together with the geometry it belongs to.
 
 ### Mesh vertex and diagonal editing
 
@@ -1212,11 +1228,12 @@ and are never downgraded:
   `remove_path_key` leaves the document at v8, and undo restores the previous
   version exactly.
 - `create_image_attachment`, `crop_image_attachment_region`,
-  `set_image_attachment_region`, `rename_asset` and `import_atlas_metadata`
-  write only v1 fields (`region`, `pivot`, `size`, `textures` keys and asset
-  ids), so they never change `schema_version`. An atlas import into a v1 project
-  therefore keeps `schema_version: 1`, and undo restores the previous version and
-  bytes exactly like every other command.
+  `set_image_attachment_region`, `rename_asset`, `import_atlas_metadata` and
+  `set_locked_attachments` write only v1 fields (`region`, `pivot`, `size`,
+  `textures` keys, asset ids) and the version-neutral lock list, so they never
+  change `schema_version`. An atlas import into a v1 project therefore keeps
+  `schema_version: 1`, and undo restores the previous version and bytes exactly
+  like every other command.
 - `replace_document` never auto-upgrades: a replacement document declares its
   own version, so a v1 replacement carrying v2 or v3 content fails with
   `invalid_document` / `VersionRestricted`.

@@ -3135,6 +3135,41 @@ fn validate_locked_bones(doc: &AnimDocument) -> Result<(), ValidationError> {
     Ok(())
 }
 
+/// Validate the optional top-level `locked_attachments` list.
+///
+/// Attachment locks are version-neutral: every supported schema version may
+/// carry them, the field is skipped while empty, and a legacy rig keeps
+/// validating. Each entry must name an existing attachment in any skin, at most
+/// once; the list order is the authored order and is not normalized because the
+/// lock list is replaced as a whole by `set_locked_attachments`.
+fn validate_locked_attachments(doc: &AnimDocument) -> Result<(), ValidationError> {
+    let attachment_ids: HashSet<&str> = doc
+        .skins
+        .iter()
+        .flat_map(|skin| skin.slots.iter())
+        .flat_map(|slot_skin| slot_skin.attachments.iter())
+        .map(|attachment| attachment.id.as_str())
+        .collect();
+    let mut seen: HashSet<&str> = HashSet::new();
+    for (i, attachment) in doc.locked_attachments.iter().enumerate() {
+        let path = format!("locked_attachments[{i}]");
+        check_reference(
+            "attachment",
+            &path,
+            attachment.as_str(),
+            attachment_ids.contains(attachment.as_str()),
+        )?;
+        if !seen.insert(attachment.as_str()) {
+            return Err(ValidationError::DuplicateReference {
+                kind: "locked attachment",
+                path: "locked_attachments".to_owned(),
+                target: attachment.0.clone(),
+            });
+        }
+    }
+    Ok(())
+}
+
 /// Validate the optional top-level `locked_tracks` list.
 ///
 /// Track locks are version-neutral: every supported schema version may carry
@@ -3548,6 +3583,7 @@ pub fn validate_document(doc: &AnimDocument) -> Result<(), ValidationError> {
     validate_symmetric_pairs(doc)?;
     validate_segment_masses(doc)?;
     validate_locked_bones(doc)?;
+    validate_locked_attachments(doc)?;
     validate_locked_tracks(doc)?;
     validate_locked_keys(doc)?;
     validate_locked_time_ranges(doc)?;
