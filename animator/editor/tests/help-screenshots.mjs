@@ -25,6 +25,9 @@ const editor = dirname(here);
 const repo = dirname(dirname(editor));
 const [dir, dist = "dist", ...flags] = process.argv.slice(2);
 assert(dir, "Usage: node tests/help-screenshots.mjs <capture-dir> [dist-dir] [--write]");
+// A flag in the `dist` position would otherwise be read as a bundle directory
+// and the run would serve an empty build instead of failing on the usage line.
+assert(!dist.startsWith("--"), `pass the bundle directory before --write, got ${dist}`);
 const write = flags.includes("--write");
 await mkdir(dir, { recursive: true });
 

@@ -5,19 +5,63 @@ project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) for
 the editor, the portable folder and the Rust workspace, which share one version
 number.
 
-## [Unreleased]
+## [1.0.0] - 2026-12-19
+
+Second versioned release. The studio now renders on one Rust stage on both
+browser backends, and the same engine-neutral renderer contract is available
+to native and automation hosts.
+
+### Added
+
+- WebGL2 fallback package built from the same Rust host: a browser without
+  WebGPU keeps the stage, and a lost canvas context rebuilds and replays instead
+  of presenting a dead surface.
+- Shared stage camera for drawing and pointer hit testing, so a pick selects the
+  same joint everywhere; the automatic framing covers every clip of a captured
+  reel and survives pan, zoom, resize and device pixel ratio changes.
+- Renderer-independent editing overlays drawn on Canvas2D with measured labels:
+  skeletal, path, mesh, weight, corrective and deform accents, gizmo drag
+  previews, reference media, onion skins, pinned poses and guide layers.
+- One clean capture path for previews, stage screenshots, PNG sequences, padded
+  sprite sheets and video exports, including the secondary previews and the
+  rehearsal monitor.
+- Host-supplied RGBA8 textures with decoded atlas regions, four colour tint
+  modes including the dark end, slot range masks clipped on the CPU and texture
+  uploads that follow edits, reloads and device recreation.
+- Keyed bone shear in the schema and runtime, keyed sparse path deformation from
+  the modifier panel and the stage, and animated slot range masks; documents
+  round-trip through schema v9.
+- Example art loaded concurrently from one build-time URL map, with cancellable
+  loading progress; Orbit ships its artwork as portable project textures.
+- Engine-neutral native rendering contract with a draw-list consumer, a
+  host-owned `wgpu` pass, an indexed mesh pipeline and standalone native preview
+  capture through the MCP server.
 
 ### Changed
 
 - The editor, previews and exports share one Rust stage: WebGPU first, and the
   WebGL2 generation of the same host when WebGPU is missing. When neither
   backend starts, the stage shows the localized failure sentence with a retry.
+- The release version is shown beside the studio name in the editor header,
+  substituted from the root manifest at build time.
+- A renderer preference survives a temporary fallback, and video export runs on
+  the shared capture frame source.
+
+### Fixed
+
+- Declare the editor icon so the browser stops probing `/favicon.ico`.
+- Keep the stage surface inside the renderer texture limit.
+- Present the Rust canvas transparent so the backdrop, grid, axes and reference
+  media stay visible under the artwork.
+- Wait for resident textures before presenting a generation, so missing artwork
+  no longer traps the WASM host or shows an early partial frame.
 
 ### Removed
 
 - The PixiJS stage, its renderer option and its stored preference. A stored
   `pixi` value and a legacy `?renderer=pixi` link resolve to the Rust stage
   instead of naming a renderer this build does not carry.
+- The PixiJS frame-parity capture and replay path.
 
 ## [0.1.0] - 2026-12-18
 
@@ -80,4 +124,5 @@ and portable folder are all published from one revision.
 - `THIRD_PARTY_NOTICES.md` gains an example-art section with the attribution and
   the noncommercial limits of the licensed packs.
 
+[1.0.0]: https://github.com/nazgull30/avengine-animator2d-editor./releases/tag/v1.0.0
 [0.1.0]: https://github.com/nazgull30/avengine-animator2d-editor./releases/tag/v0.1.0

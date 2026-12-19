@@ -16,12 +16,16 @@ package registry, and neither packer builds, installs or fetches. The steps use
 
 ## 1. Bump the version
 
-Change the version in all three manifests and in `CHANGELOG.md`:
+Change the version in the manifests, the MCP server and `CHANGELOG.md`:
 
 - `package.json` -> `version`
 - `animator/editor/package.json` -> `version`, and the same `version` in
   `animator/editor/package-lock.json`
 - `animator/Cargo.toml` -> `[workspace.package] version`; the crates inherit it
+  and `animator/Cargo.lock` follows on the next Cargo command
+- `animator/mcp/protocol.mjs` -> `SERVER_VERSION`, the version the stdio server
+  reports in the `initialize` handshake; `animator/mcp/tests/protocol.test.mjs`
+  imports it, so the two never drift
 - `CHANGELOG.md` -> a new `## [x.y.z]` section with the release date and the
   link reference at the bottom
 

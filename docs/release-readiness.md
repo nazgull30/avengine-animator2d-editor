@@ -12,13 +12,49 @@ workflow, the example menu and video export. This branch changes documentation o
 adds the three updated browser tests merged from `main`; no production code and no
 `AGENTS.md` edits.
 
+
+## Version 1.0.0 preparation
+
+The release branch sets the shared version to `1.0.0` in `package.json`,
+`animator/editor/package.json` and its lockfile, `animator/Cargo.toml` (so
+`animator/Cargo.lock` follows) and the MCP server's `SERVER_VERSION`; the editor
+header reads the root manifest at build time, so the displayed version follows
+the same number. The English `CHANGELOG.md` section for 1.0.0 covers
+everything since the `v0.1.0` tag, and the release body draft lives in
+`runs/`, which stays untracked.
+
+Checks run on this release tree after merging `main` at `29b4090`:
+
+| Check | Command | Result |
+| --- | --- | --- |
+| Rust workspace (isolated) | `CARGO_TARGET_DIR=$PWD/runs/target CARGO_BUILD_JOBS=2 CARGO_INCREMENTAL=0 CARGO_PROFILE_TEST_DEBUG=0 cargo test --locked --manifest-path animator/Cargo.toml` | exit 0: 1413 passed, 0 failed, 0 ignored across 174 test binaries |
+| Launcher | `npm run test:launcher` | exit 0: 136 passed, 0 failed |
+| MCP protocol files | `node --test animator/mcp/tests/*.test.mjs` | exit 0: 105 passed, 0 failed |
+| MCP transport suites | `node --test animator/mcp/tests/protocol.test.mjs animator/mcp/tests/standalone.mjs animator/mcp/tests/standalone-checkpoint.mjs animator/mcp/tests/standalone-variants.mjs animator/mcp/tests/bridge-simulated-peer.mjs` | exit 0: 122 passed, 0 failed |
+| Reference fixtures | `node --test reference/projects.test.mjs` | exit 0: 38 passed, 0 failed |
+| Packaging suites | `node --test scripts/portable.test.mjs scripts/pack-web.test.mjs scripts/release-sums.test.mjs scripts/verify-web.test.mjs scripts/example-licenses.test.mjs` | exit 0: 37 passed, 1 skipped |
+| English and Russian Help | from `animator/editor`: `node tests/help-language.mjs ../../runs/help-language` and `node tests/help.mjs ../../runs/help` | exit 0: 31 chapters with 31 translations, both editions searched and highlighted, language persisted, blocked storage tolerated, F1 and Escape handled |
+| Help and README figures | from `animator/editor`: `node tests/help-screenshots.mjs ../../runs/help-screenshots dist --write` | exit 0: nine figures regenerated from the production build on Chromium 160.0.8195.19 and re-verified by dimension, control geometry and decoded pixels |
+| WebGPU package in the built editor | served the built bundle locally and recorded every package request, then `node tests/webgpu-stage.mjs ../../runs/webgpu-stage` from `animator/editor` | exit 0: `index.html`, `webgpu/manifest.json`, `webgl2/manifest.json`, both glue modules and the wasm module answer 200 with no failed request; the stage presents `WebGPU stage · Bgra8Unorm`, canvas 760x397, 2545 colours, 18.2% non-uniform, 100% opaque, and recovers a lost surface |
+| WebGL2 fallback | from `animator/editor`: `node tests/webgl2-fallback.mjs ../../runs/webgl2-fallback` and `node tests/webgl2-stage.mjs ../../runs/webgl2-stage` | exit 0: the built fallback package selects after a refused WebGPU adapter, restores a lost context to generation 2 with the pre-loss frame, and the real editor presents 760x395, 2485 colours, playback 0.000->0.083 s, resize and an exported unsaved edit |
+
+Remaining gates before the tag is cut: both archives are not built or
+validated here, nothing is packaged, tagged or published, and the release body
+must still state the checks that were not run: the editor browser suites
+outside the Help, stage and fallback checks above (`bridge.mjs`, `aiflow.mjs`,
+`example-picker.mjs`, `reference-pixels.mjs`, the export suites), WebKit (no
+local build), the differential MCP parity suite (no
+`ANIMATOR_MCP_ORACLE`) and native mobile rendering. No Android Vulkan path is
+verified: the committed mobile evidence covers the `wgpu` GLES path on one
+armv7 device and the host adapter baseline only.
+
 ## Delivered capabilities and limitations by phase
 
 The phases below are this audit's grouping of the delivered surface, not a tracked plan.
 
 | Phase | Delivered | Limitations |
 | --- | --- | --- |
-| Foundation: schema, document, runtime, WASM, CLI | Original RON/JSON document format with versioned schema, validation, atomic revisioned edits with bounded undo/redo, pose sampling with constraints and modifier stacks, batch CLI and one shared WebAssembly store | No Spine exchange: no Spine JSON, atlas or binary importer. Skew and tint black are absent from the schema |
+| Foundation: schema, document, runtime, WASM, CLI | Original RON/JSON document format with versioned schema, validation, atomic revisioned edits with bounded undo/redo, pose sampling with constraints and modifier stacks, batch CLI and one shared WebAssembly store | No Spine exchange: no Spine JSON, atlas or binary importer |
 | Authoring editor | Rig setup, skins, slots, layers and masks, keys and curves, poses, IK and two-bone switching, editing locks, mesh vertices/influences/deformation, motion variants, motion library, autosave and recovery, in-app Help | Loose RON/JSON files keep image references only and need rebinding; recovery drafts live in one browser profile |
 | Export and reference verification | GIF, animated WebP, MP4/WebM video with transparency, PNG sequence ZIP, sprite sheet, project folders and package ZIP; committed text pose metrics plus stage/PNG/WebM pixel metrics | Available video encoders vary by browser; `mesh` reference documents carry no texture bytes, so textured meshes are covered by `fabric` |
 | Automation surfaces | Standalone MCP server with 14 tools, bridge mode with 20 tools, targeted `animator_select`/`animator_patch`, reach, checkpoint, variants, live view, asset and motion-library transfer, stage capture, launcher `call.mjs` | The GitHub Pages build has no MCP bridge; bridge-only tools need a connected local editor |
@@ -55,7 +91,7 @@ described "the nineteen `tools/list` definitions" while `animator/mcp/tools.json
   `playwright@1.66.0` offline into `runs/node_modules` from the local npm cache, matching
   the cached `chromium-1259` revision (`chrome-headless-shell` 160.0.8195.19). A clean
   machine needs the same browser install before the browser checks are reproducible.
-- Documented functional gaps: no Spine importer, no skew or tint black, `mesh` reference
+- Documented functional gaps: no Spine importer, `mesh` reference
   documents without texture bytes, `joint_limits` compared against the absolute local
   rotation rather than rest deviation, and pixel metrics that do not cover timing, audio
   or codec metadata.

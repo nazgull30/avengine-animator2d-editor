@@ -15,7 +15,7 @@
 /** Server name reported by the MCP `initialize` handshake. */
 export const SERVER_NAME = 'avengine-animator-mcp';
 /** Server version reported by the MCP `initialize` handshake. */
-export const SERVER_VERSION = '0.1.0';
+export const SERVER_VERSION = '1.0.0';
 /** Latest MCP protocol revision understood by this server. */
 export const LATEST_PROTOCOL_VERSION = '2025-06-18';
 /** Protocol revisions this server can negotiate, newest first. */

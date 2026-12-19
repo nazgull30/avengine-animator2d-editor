@@ -36,6 +36,7 @@ import {
   STANDALONE_ONLY_TOOL_NAMES,
   createSession,
   redactSecrets,
+  SERVER_VERSION,
   SUPPORTED_PROTOCOL_VERSIONS,
 } from '../protocol.mjs';
 import { runStdio } from '../protocol-stdio.mjs';
@@ -156,7 +157,7 @@ test('initialize negotiates a supported revision and reports the server', async 
     result: {
       protocolVersion: '2025-06-18',
       capabilities: { tools: { listChanged: false } },
-      serverInfo: { name: 'avengine-animator-mcp', version: '0.1.0' },
+      serverInfo: { name: 'avengine-animator-mcp', version: SERVER_VERSION },
     },
   });
   assert.equal(latest.session.isInitialized(), true);
