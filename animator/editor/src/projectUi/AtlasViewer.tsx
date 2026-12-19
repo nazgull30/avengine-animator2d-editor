@@ -85,6 +85,10 @@ import {
   toggleTextureLock,
   type TextureLockDocument,
 } from "./atlasLocks";
+import type {
+  SavedAtlasRecord,
+  SavedDeclaration,
+} from "./atlasRecords";
 import type { Command } from "../session/commands";
 import type { Vec2 } from "../session/types";
 import "./atlasViewer.css";
@@ -298,6 +302,31 @@ const COPY = {
     en: "{locked} locks the same file as {asset}; unlock that texture to change this image.",
     ru: "{locked} блокирует тот же файл, что и {asset}; разблокируйте эту текстуру, чтобы изменить изображение.",
   },
+  savedRecords: { en: "Saved atlas records", ru: "Сохранённые записи атласа" },
+  savedNote: {
+    en: "Read-only: the project carries these records beside its document. Nothing is imported and no attachment is created until you open a record yourself.",
+    ru: "Только чтение: проект хранит эти записи рядом с документом. Ничего не импортируется и вложения не создаются, пока вы сами не откроете запись.",
+  },
+  savedPage: {
+    en: "Page: {page} ({size})",
+    ru: "Страница: {page} ({size})",
+  },
+  savedRegions: {
+    en: "{count} region(s) in the record",
+    ru: "{count} областей в записи",
+  },
+  savedUnplacedCount: {
+    en: "{count} unplaced declaration(s)",
+    ru: "{count} объявлений без области",
+  },
+  savedLocked: {
+    en: "{locked} locks this page, so the record is only read here.",
+    ru: "{locked} блокирует эту страницу, поэтому запись здесь только читается.",
+  },
+  savedUnknownPage: { en: "no matching texture", ru: "нет подходящей текстуры" },
+  savedDeclare: { en: "{asset}: {status}", ru: "{asset}: {status}" },
+  savedPlaced: { en: "placed", ru: "размещено" },
+  unplaced: { en: "unplaced", ru: "не размещено" },
 };
 
 function fill(text: string, values: Readonly<Record<string, string | number>>) {
@@ -372,6 +401,7 @@ export function AtlasViewer({
   skin,
   selectBone,
   onHighlight,
+  records = [],
 }: {
   images: ImageAssets;
   textures: Readonly<Record<string, string>>;
@@ -392,6 +422,11 @@ export function AtlasViewer({
   selectBone?: (bone: string) => void;
   /** Matching attachments and their bone, for the stage highlight. */
   onHighlight?: (highlight: AtlasHighlight | null) => void;
+  /**
+   * Saved record sidecars the project was opened with, summarised read-only.
+   * Selecting a row reveals its page and rectangle; nothing is imported.
+   */
+  records?: readonly SavedAtlasRecord[];
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const heading = useId();
@@ -1004,6 +1039,39 @@ export function AtlasViewer({
                   : "",
             });
     return found;
+  }
+
+  /**
+   * Reveal one saved declaration without writing anything: a record is a
+   * sidecar, so the page and the selected region change and the document,
+   * its revision and the record bytes stay exactly as they were opened.
+   * An unplaced declaration has no rectangle, so only its page is shown.
+   */
+  function revealSaved(
+    record: SavedAtlasRecord,
+    declaration: SavedDeclaration,
+  ) {
+    if (!record.page) return;
+    const target = pages.find((page) => page.asset === record.page);
+    if (!target) return;
+    setAsset(record.page);
+    const bounds = declaration.bounds;
+    const match =
+      bounds &&
+      target.regions.find(
+        (region) =>
+          region.explicit &&
+          region.source &&
+          region.source.x === bounds.x &&
+          region.source.y === bounds.y &&
+          region.source.width === bounds.width &&
+          region.source.height === bounds.height,
+      );
+    if (match) choose(match);
+    else {
+      setSelected(null);
+      onSelect?.(null, "");
+    }
   }
 
   /** The document's slots, in authored order, for the slot pickers. */
@@ -1947,6 +2015,88 @@ export function AtlasViewer({
               )}
             </div>
             <aside className="atlasViewerSide">
+              {records.length > 0 && (
+                <section
+                  className="atlasViewerSaved"
+                  aria-label={text.savedRecords}
+                >
+                  <h3>{text.savedRecords}</h3>
+                  <p className="atlasViewerNote">{text.savedNote}</p>
+                  {records.map((record) => (
+                    <div
+                      key={record.path}
+                      className="atlasViewerSavedRecord"
+                      data-saved-record={record.path}
+                      data-saved-page={record.page ?? ""}
+                      data-saved-locked={record.locked ?? ""}
+                    >
+                      <p className="atlasViewerSavedPath" title={record.path}>
+                        {record.path}
+                      </p>
+                      <p className="atlasViewerSavedMeta">
+                        {fill(text.savedPage, {
+                          page: record.page ?? record.image ?? text.savedUnknownPage,
+                          size: sizeText(record.size),
+                        })}
+                        {" · "}
+                        {fill(text.savedRegions, { count: record.regions })}
+                        {record.unplaced > 0
+                          ? ` · ${fill(text.savedUnplacedCount, {
+                              count: record.unplaced,
+                            })}`
+                          : ""}
+                      </p>
+                      {record.locked && (
+                        <p
+                          className="atlasViewerNote"
+                          data-saved-lock={record.locked}
+                        >
+                          {fill(text.savedLocked, { locked: record.locked })}
+                        </p>
+                      )}
+                      {record.issues.map((issue, index) => (
+                        <p className="atlasViewerNote" key={index}>
+                          {issue.message}
+                        </p>
+                      ))}
+                      {record.declarations.length > 0 && (
+                        <ul className="atlasViewerSavedList">
+                          {record.declarations.map((declaration) => (
+                            <li key={declaration.asset}>
+                              <button
+                                type="button"
+                                data-saved-asset={declaration.asset}
+                                data-saved-status={declaration.status}
+                                aria-label={fill(text.savedDeclare, {
+                                  asset: declaration.asset,
+                                  status:
+                                    declaration.status === "unplaced"
+                                      ? text.unplaced
+                                      : text.savedPlaced,
+                                })}
+                                disabled={!record.page}
+                                onClick={() => revealSaved(record, declaration)}
+                              >
+                                <span className="atlasViewerName">
+                                  {declaration.asset}
+                                </span>
+                                <span className="atlasViewerMeta">
+                                  {declaration.path ?? "—"} ·{" "}
+                                  {declaration.status === "unplaced"
+                                    ? text.unplaced
+                                    : declaration.bounds
+                                      ? `${declaration.bounds.x}, ${declaration.bounds.y}, ${declaration.bounds.width} × ${declaration.bounds.height}`
+                                      : text.savedPlaced}
+                                </span>
+                              </button>
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                    </div>
+                  ))}
+                </section>
+              )}
               {pageLock && (
                 <p className="atlasViewerNote atlasViewerLock" role="status">
                   {pageLock === current.asset

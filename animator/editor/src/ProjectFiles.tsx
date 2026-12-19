@@ -37,6 +37,11 @@ import {
   type OpenPortable,
 } from "./projectUi/transfer";
 import {
+  savedAtlasRecords,
+  type SavedAtlasRecord,
+} from "./projectUi/atlasRecords";
+import { readLockedAssets } from "./projectUi/atlasLocks";
+import {
   buildProjectZip,
   ensureWritePermission,
   isPortableIoError,
@@ -81,6 +86,13 @@ export type Project = {
    * not model, and declarations with no attachment, survive the handoff.
    */
   records?: readonly ProjectWriteFile[];
+  /**
+   * Saved atlas records summarised for the viewer, read-only. A reopened
+   * folder or package surfaces every explicit declaration here, including an
+   * entry that packs no region, without importing it or binding a dummy
+   * attachment. Nothing in this list is ever written back.
+   */
+  atlasRecords?: readonly SavedAtlasRecord[];
   /** One-off message the opened project wants shown above the workspace. */
   notice?: string;
 };
@@ -517,6 +529,16 @@ export function ProjectFiles({
       const records = portable
         ? await projectRecords(portable.source)
         : undefined;
+      // The saved records are only described: their bytes stay untouched and
+      // the document learns nothing, so reopening a folder or a package never
+      // imports a sidecar, invents a placement or asks to reimport.
+      const atlasRecords = records
+        ? savedAtlasRecords(
+            records,
+            document.textures ?? {},
+            readLockedAssets(document),
+          )
+        : undefined;
       await recovery.flush();
       // A remote replacement can remount us while the file is being read.
       if (!picker.current?.isConnected) return;
@@ -533,6 +555,7 @@ export function ProjectFiles({
         characterId,
         license,
         records,
+        atlasRecords,
         folder: portable?.folder,
         fresh: !source || !!draft || !!imported,
         initialClip,
@@ -772,6 +795,7 @@ export function ProjectFiles({
           skin={skin}
           selectBone={select}
           onHighlight={onAtlasHighlight}
+          records={project.atlasRecords ?? []}
           close={() => {
             onAtlasHighlight?.(null);
             showViewer(false);
