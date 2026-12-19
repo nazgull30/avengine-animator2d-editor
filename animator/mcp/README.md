@@ -43,7 +43,7 @@ and when it is unset or not absolute every call answers `project_unavailable`
 and no file is touched. The standalone
 [`animator_assets`](#project-assets-without-a-browser) tool reads and writes
 image bytes through the same root.
-`AVENGINE_ANIMATOR_NATIVE_PREVIEW` optionally names the absolute prebuilt native
+`AVENGINE_ANIMATOR_NATIVE_PREVIEW` optionally names the absolute locally built native
 preview sidecar and `AVENGINE_ANIMATOR_NATIVE_PREVIEW_ROOT` the absolute allowed
 project root; with that root, standalone `animator_native_preview` renders the
 current private document without a browser. When the binary variable is unset,
@@ -144,7 +144,9 @@ intact.
 `animator_assets` serves project files and needs no browser: it lists
 declared textures with their file state, binds a project-relative PNG or WebP,
 replaces bound bytes while holding every declared region, unbinds a declaration
-and converts one image attachment to a mesh from the bound PNG bytes. See
+and converts one image attachment to a mesh from the bound PNG or static WebP
+pixels (static lossy and lossless WebP where PNG pixels are accepted; animated
+WebP is refused). See
 [project assets without a browser](#project-assets-without-a-browser).
 
 All other tool results are canonical JSON envelopes serialized into a single text
@@ -3762,6 +3764,16 @@ unsaved edits, through the prebuilt Rust sidecar in
 renderer stays engine-neutral; the sidecar host owns the wgpu adapter, device,
 target, pass, readback and PNG encoding.
 
+Textures resolve under the project root as PNG or `.webp`. Static WebP (lossy VP8,
+lossless VP8L and extended VP8X with straight alpha) decodes through the shared
+bounded decoder, capped at 8192 pixels per side, 16,777,216 pixels and 32 MiB of
+encoded input. Animated, truncated, malformed or oversized WebP textures are
+refused before rendering with the decoder's stable codes (`animated`,
+`truncated`, `malformed`, `input_too_large`, `dimensions_too_large`,
+`unsupported`, `empty`); re-encode them as static PNG or static WebP within the
+limits. The sidecar is built locally with the command below; no prebuilt native
+binary is downloaded.
+
 The closed schema takes `project` (required, relative to
 `AVENGINE_ANIMATOR_NATIVE_PREVIEW_ROOT`), optional `clip` and `skin`, exactly
 one of `times_s` or `frames`, optional `cell_width`, `cell_height` and
@@ -3791,9 +3803,9 @@ sidecar found by discovery is used by all three, so one build serves a
 standalone sheet, a comparison and a storyboard without per-tool
 configuration.
 
-Build the sidecar once from the repository root (it is not built implicitly by
-the Node server, which never runs Cargo). Once it exists at
-`runs/target/debug`, no binary variable is needed:
+Build the sidecar once locally from the repository root (it is not built
+implicitly by the Node server, which never runs Cargo, and no prebuilt binary is
+downloaded). Once it exists at `runs/target/debug`, no binary variable is needed:
 
 ```sh
 export CARGO_TARGET_DIR="$PWD/runs/target" CARGO_BUILD_JOBS=2 CARGO_INCREMENTAL=0
@@ -3966,9 +3978,10 @@ before any byte is read or written.
    `asset`, its document-relative `path`, `root_path`, `bound`, byte `size`,
    `references` (attachments that name it), and, when the header is readable,
    `mime`, `width`, `height` and `native_preview`. Add `include_sha256: true` to
-   hash each file. A PNG is `native_preview: true`; a WebP entry carries a
-   `note` saying the sidecar decodes PNG only. List reads exactly one document
-   snapshot and never decodes pixels.
+   hash each file. A readable PNG or static WebP header reports dimensions and
+   `native_preview: true`; a file whose format or limits prevent decoding carries
+   a `note` naming the refusal and the conversion needed. List reads exactly one
+   document snapshot and never decodes pixels.
 2. `{"action":"bind", base_revision, asset, path}` declares an existing
    project image as that asset and commits the change as one
    `replace_document`, so it is a normal revision and one undo step. The path
@@ -3999,8 +4012,8 @@ before any byte is read or written.
    the deleted file.
 5. `{"action":"convert", base_revision, slot, attachment, threshold?,
    grid_step?}` replaces one image attachment with a textured mesh. The alpha
-   coverage is read from the declared PNG by `image-alpha.mjs` with
-   `node:zlib`, independently of the browser, and the edit is one
+   coverage is read from the declared PNG or static WebP by the standalone pixel
+   decoder, independently of the browser, and the edit is one
    `convert_image_attachment_to_mesh` command at `base_revision`, so the
    revision check, the atomic replacement and undo are the store's own. A
    failed conversion leaves the document, the history and the file bytes
@@ -4013,11 +4026,13 @@ with `unscoped_write` before any file byte or revision changes; see
 [Strict scoped editing](#strict-scoped-editing).
 
 Alpha extraction accepts 8-bit, non-interlaced PNG color types 0, 2, 3, 4 and
-6. The shared image limits apply before any allocation: 8192 pixels per side,
-16 777 216 pixels per image, and 1 048 576 pixels for the effective conversion
-region. A WebP header is measured for the listing, but conversion refuses it
-with `unsupported_format` because the sidecar and the standalone decoder read
-PNG only.
+6, and static WebP (lossy VP8, lossless VP8L and extended VP8X with alpha)
+wherever PNG pixels are accepted. The shared image limits apply before any
+allocation: 8192 pixels per side, 16,777,216 pixels per image, 32 MiB of encoded
+WebP input, and 1,048,576 pixels for the effective conversion region. Animated,
+malformed, truncated or oversized WebP is refused before conversion with an
+explicit format error; re-encode it as a still PNG or static WebP within the
+limits before retrying.
 
 ### Atlas pages without a browser
 

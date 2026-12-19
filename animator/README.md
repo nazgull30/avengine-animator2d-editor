@@ -776,6 +776,12 @@ references only.
   round trips all carry it unchanged.
 - Consumers resolve paths against the document root and must never read an
   absolute path or fetch the reference over a network.
+- Consumers that decode WebP use the shared `avengine-animator-image` decoder:
+  static lossy VP8, lossless VP8L and extended VP8X are accepted with or without
+  alpha and return straight-alpha RGBA8; animated WebP is refused. The same
+  8192 px per side, 16,777,216 pixel and 32 MiB input limits apply before
+  allocation, with stable errors `empty`, `input_too_large`,
+  `dimensions_too_large`, `animated`, `truncated`, `malformed` and `unsupported`.
 
 ### Object annotations
 

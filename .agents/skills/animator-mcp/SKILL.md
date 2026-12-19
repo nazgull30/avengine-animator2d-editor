@@ -20,7 +20,11 @@ bounded PNG through the local Rust sidecar without a browser. The sidecar binary
 is either the absolute path in `AVENGINE_ANIMATOR_NATIVE_PREVIEW` or, when that
 variable is unset, the build output this install discovers;
 `node animator/mcp/native-preview-discovery.mjs` reports which one, the root and
-the live capabilities without rendering.
+the live capabilities without rendering. Build that sidecar locally with
+`cargo build --offline --manifest-path consumers/native-preview/Cargo.toml`; no
+prebuilt binary is downloaded. It decodes PNG and static lossy or lossless WebP
+textures (straight alpha) up to 8192 px per side, 16,777,216 pixels and 32 MiB;
+animated WebP is refused.
 
 When it configures `AVENGINE_ANIMATOR_MCP_PROJECT_ROOT`, it also serves
 `animator_motion_library`, which lists, reads, saves, retargets and removes
@@ -196,8 +200,10 @@ These tools run in the same private session when the host names a project root.
 `animator_assets` lists declared textures under `AVENGINE_ANIMATOR_MCP_PROJECT_ROOT`,
 binds a project-relative PNG or WebP, replaces bytes while keeping every declared
 mesh region, unbinds a declaration and converts an image attachment to a mesh
-from the bound PNG bytes. Export, import, ghost references and chunked transfers
-answer `unsupported_operation`: there is no browser transfer channel.
+from the bound PNG or static WebP pixels (static lossy and lossless WebP where
+PNG pixels are accepted; animated WebP is refused). Export, import, ghost
+references and chunked transfers answer `unsupported_operation`: there is no
+browser transfer channel.
 
 - A bind keeps the asset id and every attachment that names it, so use it to
   refresh artwork without editing the document; a replacement image must still
@@ -318,7 +324,7 @@ Diagnostics go to stderr, so stdout stays parseable.
 
 ## Limits
 
-Every result is bounded so one request cannot flood the channel: `animator_native_preview` keeps cells at or below 512 px per side over at most 12 cells, its sidecar reply is bounded, `animator_storyboard` and `animator_compare` image budgets cannot exceed 4,718,592 bytes, an atlas region page caps `limit` at 64, `animator_project` reads at most 32 MiB per file, and `animator_psd` accepts at most 64 MiB, 512 layers, 8192 px per side and 16,777,216 pixels. `animator_inspect` in summary mode and truncated `animator_select` pages keep context small. When a call reports a bound, narrow the request rather than retrying larger; the exact figures are in the [MCP guide](../../../animator/mcp/README.md).
+Every result is bounded so one request cannot flood the channel: `animator_native_preview` keeps cells at or below 512 px per side over at most 12 cells, its sidecar reply is bounded, `animator_storyboard` and `animator_compare` image budgets cannot exceed 4,718,592 bytes, an atlas region page caps `limit` at 64, `animator_project` reads at most 32 MiB per file, and `animator_psd` accepts at most 64 MiB, 512 layers, 8192 px per side and 16,777,216 pixels. Texture decoding is bounded to 8192 px per side, 16,777,216 pixels and 32 MiB for WebP input; animated, malformed, truncated or oversized WebP must be re-encoded as static art within those limits rather than retried. `animator_inspect` in summary mode and truncated `animator_select` pages keep context small. When a call reports a bound, narrow the request rather than retrying larger; the exact figures are in the [MCP guide](../../../animator/mcp/README.md).
 
 ## Keep the session private
 

@@ -267,6 +267,12 @@ changes.
   against the document directory. Absolute paths, backslashes, `..`, query and
   percent escapes are rejected, and the map is declarative: the schema never
   opens or decodes an image.
+- Decoding stays with the host. The reference native preview and WASM adapter accept
+  static WebP through `avengine-animator-image` (lossy VP8, lossless VP8L and
+  extended VP8X with straight alpha) under the shared 8192 px per side,
+  16,777,216 pixel and 32 MiB input limits; animated WebP is rejected. Hosts
+  surface the decoder's stable error code instead of uploading an empty or
+  partial bitmap, and re-encode or resize an oversized source before retrying.
 - Ownership: the document names bytes, the host resolves them. An adapter must
   not read outside the project root and must not fetch over a network.
 - Upload contract: `Rgba8Unorm`, one mip level, linear min/mag filtering,

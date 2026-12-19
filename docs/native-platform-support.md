@@ -235,13 +235,19 @@ it. Untested.
 
 Textures resolve only under the allowed root; absolute paths, `..` and symlinks
 that resolve outside it are refused before a file is read, and the sidecar never
-opens the document. Rendering a private document succeeds only through the
-sidecar: a missing binary or root, no adapter or a render failure is one
-`native_preview_unavailable` or `native_preview_failed` envelope, with no
-Chromium fallback. `overlays`, `bones` and `node` are rejected with
-`invalid_argument` because the native renderer has no editor overlay pass, and
-the fitted camera is the editor's 16 px contain margin over the sampled poses,
-not the user's current camera. `node --test
+opens the document. PNG and static WebP textures decode through the shared
+bounded `avengine-animator-image` decoder (lossy VP8, lossless VP8L and VP8X
+with straight alpha), capped at 8192 pixels per side, 16,777,216 pixels and
+32 MiB of encoded input. Animated, truncated, malformed or oversized WebP inputs
+are refused with the decoder's stable codes before rendering; re-encode them as
+static PNG or WebP within those limits. Build the sidecar locally with the
+command above; no prebuilt native binary is downloaded. Rendering a private
+document succeeds only through the sidecar: a missing binary or root, no
+adapter or a render failure is one `native_preview_unavailable` or
+`native_preview_failed` envelope, with no Chromium fallback. `overlays`, `bones`
+and `node` are rejected with `invalid_argument` because the native renderer has
+no editor overlay pass, and the fitted camera is the editor's 16 px contain
+margin over the sampled poses, not the user's current camera. `node --test
 animator/mcp/tests/standalone-native-preview.mjs` passes 9 tests covering
 arguments, containment, failures, timeout, the unchanged revision and dispatch
 through the real stdio server.

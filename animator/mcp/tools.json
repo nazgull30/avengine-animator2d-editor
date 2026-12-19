@@ -5853,7 +5853,7 @@
   },
   {
     "name": "animator_native_preview",
-    "description": "Standalone native preview: render the current private document at requested times or frames through the configured local Rust sidecar, without a browser. Returns revision/times text and one MCP PNG image.",
+    "description": "Standalone native preview: render the current private document at requested times or frames through the configured local Rust sidecar, without a browser. Decodes PNG and static lossy or lossless WebP textures with straight alpha up to 8192 px per side, 16,777,216 pixels and 32 MiB; animated WebP is refused. Returns revision/times text and one MCP PNG image.",
     "inputSchema": {
       "type": "object",
       "additionalProperties": false,
@@ -6699,7 +6699,7 @@
   },
   {
     "name": "animator_assets",
-    "description": "Asset store for the standalone project server: lists declared project textures with their file state, binds an existing project-relative PNG or WebP path as one asset, replaces a bound asset\u2019s bytes while holding every explicit mesh or linked-mesh region, unbinds a declaration and can convert an image attachment to a mesh from the bound PNG bytes. Paths stay inside the configured project root and no browser is required.",
+    "description": "Asset store for the standalone project server: lists declared project textures with their file state, binds an existing project-relative PNG or WebP path as one asset, replaces a bound asset’s bytes while holding every explicit mesh or linked-mesh region, unbinds a declaration and can convert an image attachment to a mesh from the bound PNG or static WebP pixels (static lossy and lossless WebP where PNG pixels are accepted; animated WebP is refused). Paths stay inside the configured project root and no browser is required.",
     "inputSchema": {
       "type": "object",
       "description": "List first to see declared textures and their file state, then bind an existing project-relative PNG or WebP path, replace a bound asset from another project-relative image, unbind a declaration, or convert an image attachment to a mesh from the bound PNG bytes. Every call needs base_revision and never takes a path or URL from outside the configured project root; export, import, reference, clear_reference and the transfer actions answer unsupported_operation.",

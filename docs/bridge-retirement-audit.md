@@ -48,7 +48,7 @@ standalone project-file schema.
 | G5 Project asset store | Resolved | `animator_project` opens/saves files under a host root; `animator_assets` lists, binds, replaces, unbinds and converts project-relative PNG/WebP files. ZIP transfer, import/export, ghost references and chunked transfer answer `unsupported_operation` |
 | G6 Motion library and retarget | Resolved | `animator_motion_library` is a file-backed store under the project root with retarget transfer and joint-map suggestion. The browser catalogue is not migrated |
 | G7 Open by project path | Resolved | `animator_project { operation: "open", path }` loads RON or JSON below `AVENGINE_ANIMATOR_MCP_PROJECT_ROOT`; `save` writes atomically with revision and external-edit guards |
-| G8 Image alpha extraction | Resolved for PNG | `image-alpha.mjs` decodes PNG alpha without a browser. WebP is measured for listing but conversion refuses it as `unsupported_format` |
+| G8 Image alpha extraction | Resolved for PNG and static WebP | `image-alpha.mjs` decodes PNG alpha without a browser, and standalone pixel paths accept static lossy and lossless WebP wherever PNG pixels are accepted; animated WebP is refused with a format error |
 | G9 Checkpoint ownership move | Resolved with a documented limit | The standalone store is the only checkpoint owner. Snapshots saved in a browser tab have no migration path |
 | G10 Agent image and video files | Partly resolved | Project assets write texture bytes by path and native previews return base64 PNGs. Nothing writes PNG or video bytes to an arbitrary path |
 | G11 Browser exports retained | Accepted boundary | Portable ZIP, JSON save, PNG sheet and video export stay in the editor UI. MCP keeps JSON export, project files, assets and native previews, and offers no ZIP or video transfer |
@@ -98,8 +98,9 @@ Limits to state in a handoff:
   same file race on the external-edit guard; the loser is refused, not merged.
 - Loose RON and JSON keep asset ids, not bytes. A recipient must open the same
   folder, or rebind the images, to see the artwork.
-- Only PNG alpha is decoded offline. WebP is listed and bound but not converted
-  to a mesh.
+- PNG and static lossy or lossless WebP pixels are decoded offline within the
+  shared image limits; animated, malformed, truncated or oversized WebP is
+  refused, so re-encode it before binding or converting to a mesh.
 - The native preview sidecar is built separately and reads the document, not
   the editor stage. Overlays and live view are not available.
 - Video export and portable ZIP transfer are browser UI actions. An agent

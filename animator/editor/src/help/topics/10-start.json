@@ -237,7 +237,8 @@
         "title": "Export a video",
         "paragraphs": [
           "**Export Video** in the header opens a dialog with **Export profile**, **Clip**, **Skin**, **Preset**, **Repeats per clip**, **File limit (KB)** and **Background**. The formats are **MP4**, **WebM**, **GIF**, **WebP**, **PNG sequence** and **Sprite sheet**; the static formats add **Cell width (px)**, **Cell height (px)**, **Padding (px)** and **Columns**.",
-          "**Export** starts the encode and shows a progress bar. When it finishes, a **Download** link saves the file, and **Cancel export** stops a running job without changing the project. Profiles and their settings are stored in this browser by **Save profile**."
+          "**Export** starts the encode and shows a progress bar. When it finishes, a **Download** link saves the file, and **Cancel export** stops a running job without changing the project. Profiles and their settings are stored in this browser by **Save profile**.",
+          "Animated **WebP** export preserves transparency; use a static PNG or WebP for textures, because native texture decoding refuses animated WebP."
         ]
       }
     ]

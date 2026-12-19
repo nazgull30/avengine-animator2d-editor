@@ -496,3 +496,8 @@ refusal comes from `animator_apply`, `animator_rig` or a project save.
   `animator_rig`, and a handoff where the person edits through the editor
   instead of the file. Re-check the 64-finding page and the twist measurements
   against a real production rig.
+- Texture pixels follow the shared limits: PNG and static lossy or lossless WebP
+  with alpha are accepted where PNG pixels are, while animated WebP, files over
+  8192 px per side or 16,777,216 pixels, encoded WebP over 32 MiB and malformed
+  images are refused. Re-encode them before binding or conversion; the native
+  sidecar is built locally, not downloaded.
