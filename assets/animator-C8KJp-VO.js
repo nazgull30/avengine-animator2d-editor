@@ -509,7 +509,9 @@ const n=`(
                                 rotation_rad: 0.0,
                             ),
                             kind: (
-                                kind: "rect",
+                                kind: "image",
+                                asset: "orbit.thigh.L",
+                                region: None,
                                 size: (
                                     x: 36.0,
                                     y: 70.0,
@@ -532,7 +534,9 @@ const n=`(
                                 rotation_rad: 0.0,
                             ),
                             kind: (
-                                kind: "rect",
+                                kind: "image",
+                                asset: "orbit.thigh.R",
+                                region: None,
                                 size: (
                                     x: 36.0,
                                     y: 70.0,
@@ -555,7 +559,9 @@ const n=`(
                                 rotation_rad: 0.0,
                             ),
                             kind: (
-                                kind: "rect",
+                                kind: "image",
+                                asset: "orbit.shin.L",
+                                region: None,
                                 size: (
                                     x: 47.0,
                                     y: 85.0,
@@ -578,7 +584,9 @@ const n=`(
                                 rotation_rad: 0.0,
                             ),
                             kind: (
-                                kind: "rect",
+                                kind: "image",
+                                asset: "orbit.shin.R",
+                                region: None,
                                 size: (
                                     x: 47.0,
                                     y: 85.0,
@@ -601,7 +609,9 @@ const n=`(
                                 rotation_rad: 0.0,
                             ),
                             kind: (
-                                kind: "rect",
+                                kind: "image",
+                                asset: "orbit.upper_arm.L",
+                                region: None,
                                 size: (
                                     x: 32.0,
                                     y: 70.0,
@@ -624,7 +634,9 @@ const n=`(
                                 rotation_rad: 0.0,
                             ),
                             kind: (
-                                kind: "rect",
+                                kind: "image",
+                                asset: "orbit.forearm.L",
+                                region: None,
                                 size: (
                                     x: 39.0,
                                     y: 92.0,
@@ -647,7 +659,9 @@ const n=`(
                                 rotation_rad: 0.0,
                             ),
                             kind: (
-                                kind: "rect",
+                                kind: "image",
+                                asset: "orbit.upper_arm.R",
+                                region: None,
                                 size: (
                                     x: 32.0,
                                     y: 70.0,
@@ -670,7 +684,9 @@ const n=`(
                                 rotation_rad: 0.0,
                             ),
                             kind: (
-                                kind: "rect",
+                                kind: "image",
+                                asset: "orbit.forearm.R",
+                                region: None,
                                 size: (
                                     x: 39.0,
                                     y: 92.0,
@@ -693,7 +709,9 @@ const n=`(
                                 rotation_rad: 0.0,
                             ),
                             kind: (
-                                kind: "rect",
+                                kind: "image",
+                                asset: "orbit.pelvis",
+                                region: None,
                                 size: (
                                     x: 78.0,
                                     y: 38.0,
@@ -716,7 +734,9 @@ const n=`(
                                 rotation_rad: 0.0,
                             ),
                             kind: (
-                                kind: "rect",
+                                kind: "image",
+                                asset: "orbit.chest",
+                                region: None,
                                 size: (
                                     x: 82.0,
                                     y: 92.0,
@@ -739,7 +759,9 @@ const n=`(
                                 rotation_rad: 0.0,
                             ),
                             kind: (
-                                kind: "rect",
+                                kind: "image",
+                                asset: "orbit.head",
+                                region: None,
                                 size: (
                                     x: 145.0,
                                     y: 110.0,
@@ -2060,4 +2082,17 @@ const n=`(
         ),
     ],
     poses: [],
+    textures: {
+        "orbit.chest": "parts/orbit.chest.png",
+        "orbit.forearm.L": "parts/orbit.forearm.L.png",
+        "orbit.forearm.R": "parts/orbit.forearm.R.png",
+        "orbit.head": "parts/orbit.head.png",
+        "orbit.pelvis": "parts/orbit.pelvis.png",
+        "orbit.shin.L": "parts/orbit.shin.L.png",
+        "orbit.shin.R": "parts/orbit.shin.R.png",
+        "orbit.thigh.L": "parts/orbit.thigh.L.png",
+        "orbit.thigh.R": "parts/orbit.thigh.R.png",
+        "orbit.upper_arm.L": "parts/orbit.upper_arm.L.png",
+        "orbit.upper_arm.R": "parts/orbit.upper_arm.R.png",
+    },
 )`;export{n as default};

@@ -28,16 +28,6 @@ its own `license.txt` beside `animator.ron`.
 
 | Component | Version | License | Upstream |
 | --- | --- | --- | --- |
-| pixi.js | 8.23.0 | MIT | <https://github.com/pixijs/pixijs> |
-| @xmldom/xmldom | 0.8.15 | MIT | <https://github.com/xmldom/xmldom> |
-| colord | 2.14.1 | MIT | <https://github.com/omgovich/colord> |
-| earcut | 3.2.4 | ISC | <https://github.com/mapbox/earcut> |
-| eventemitter3 | 5.0.4 | MIT | <https://github.com/primus/eventemitter3> |
-| gifuct-js | 2.1.2 | MIT | <https://github.com/matt-way/gifuct-js> |
-| ismobilejs | 1.1.1 | MIT | <https://github.com/kaimallea/isMobile> |
-| parse-svg-path | 0.2.0 | MIT | <https://github.com/jkroso/parse-svg-path> |
-| tiny-lru | 11.4.7 | BSD-3-Clause | <https://github.com/avoidwork/tiny-lru> |
-| js-binary-schema-parser | 2.0.3 | MIT | <https://github.com/matt-way/jsBinarySchemaParser> |
 | react | 19.3.1 | MIT | <https://github.com/react/react> |
 | react-dom | 19.3.1 | MIT | <https://github.com/react/react> |
 | scheduler | 0.28.0 | MIT | <https://github.com/react/react> |
@@ -46,10 +36,7 @@ its own `license.txt` beside `animator.ron`.
 | gifenc | 1.0.3 | MIT | <https://github.com/mattdesl/gifenc> |
 | mp4-muxer | 5.2.2 | MIT | <https://github.com/Vanilagy/mp4-muxer> |
 
-`@xmldom/xmldom`, `colord`, `earcut`, `eventemitter3`, `gifuct-js`,
-`ismobilejs`, `parse-svg-path` and `tiny-lru` arrive as runtime dependencies of
-pixi.js; `js-binary-schema-parser` arrives as a runtime dependency of
-gifuct-js; scheduler arrives as a runtime dependency of react-dom.
+scheduler arrives as a runtime dependency of react-dom.
 
 Type declarations carry no distributed code and are therefore not listed above:
 `@webgpu/types` 0.1.74 (BSD-3-Clause), `@types/earcut` 3.0.0 (MIT),
@@ -124,11 +111,9 @@ license file.
 
 ### npm packages
 
-- pixi.js — Copyright (c) 2013-2023 Mathew Groves, Chad Engler
 - react, react-dom, scheduler — Copyright (c) Meta Platforms, Inc. and affiliates.
 - fflate — Copyright (c) 2023 Arjun Barrett
 - gifenc — Copyright (c) 2017 Matt DesLauriers
-- gifuct-js, js-binary-schema-parser — Copyright (c) 2015 Matt Way
 - lucide-react — Copyright (c) for portions of Lucide are held by Cole Bemis 2013-2023 as part of Feather (MIT). All other copyright (c) for Lucide are held by Lucide Contributors 2025. The Feather-derived portions are Copyright (c) 2013-2023 Cole Bemis.
 - mp4-muxer — Copyright (c) 2023 Vanilagy
 - @webgpu/types — Copyright 2022 WebGPU Developers
