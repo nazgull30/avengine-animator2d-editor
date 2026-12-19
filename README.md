@@ -2,7 +2,7 @@
 
 Turn layered artwork into an animated character in your browser. Build a skeleton, attach PNG or WebP parts, then pose the rig and fine-tune the timing of each movement. Preview the result as you work and export an animated GIF or WebP, a video or a PNG sequence to share.
 
-**[Launch Online Editor](https://nazgull30.github.io/avengine-animator2d-editor./)** — no installation needed. Use a desktop browser with WebGPU; the editor falls back to WebGL2 when WebGPU is missing.
+**[Launch Online Editor](https://nazgull30.github.io/avengine-animator2d-editor/)** — no installation needed. Use a desktop browser with WebGPU; the editor falls back to WebGL2 when WebGPU is missing.
 
 | Feature | Online (GitHub Pages) | Local |
 | --- | :---: | :---: |
@@ -23,7 +23,7 @@ For MCP, install **Git LFS** and **Node.js 22.12+** with npm. Clone the reposito
 
 ```sh
 git lfs install
-git clone https://github.com/nazgull30/avengine-animator2d-editor..git animator-editor
+git clone https://github.com/nazgull30/avengine-animator2d-editor.git animator-editor
 cd animator-editor
 git lfs pull
 npm run animator
@@ -171,11 +171,11 @@ Editing is optional. Add `avengine-animator-document` only when an engine writes
 
 ```toml
 [dependencies]
-avengine-animator-runtime = { git = "https://github.com/nazgull30/avengine-animator2d-editor..git", rev = "<commit>" }
-avengine-animator-schema = { git = "https://github.com/nazgull30/avengine-animator2d-editor..git", rev = "<commit>" }
+avengine-animator-runtime = { git = "https://github.com/nazgull30/avengine-animator2d-editor.git", rev = "<commit>" }
+avengine-animator-schema = { git = "https://github.com/nazgull30/avengine-animator2d-editor.git", rev = "<commit>" }
 ```
 
-Both entries need the same `rev`: one dependency at a different revision compiles a second copy of the schema types. Commit the resulting `Cargo.lock` so every build resolves that same commit. This project's remote name ends with a dot, so its clone URL keeps the `..git` ending as written.
+Both entries need the same `rev`: one dependency at a different revision compiles a second copy of the schema types. Commit the resulting `Cargo.lock` so every build resolves that same commit.
 
 Read the [sampling contract](animator/README.md#sampling-contract), the [runtime guide](animator/crates/runtime/README.md#api) and the [document guide](animator/crates/document/README.md#api); `cargo doc --open -p avengine-animator-runtime` builds the API reference from the checkout.
 

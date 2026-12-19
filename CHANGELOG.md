@@ -297,7 +297,7 @@ and portable folder are all published from one revision.
 - `THIRD_PARTY_NOTICES.md` gains an example-art section with the attribution and
   the noncommercial limits of the licensed packs.
 
-[1.1.0]: https://github.com/nazgull30/avengine-animator2d-editor./releases/tag/v1.1.0
-[1.0.1]: https://github.com/nazgull30/avengine-animator2d-editor./releases/tag/v1.0.1
-[1.0.0]: https://github.com/nazgull30/avengine-animator2d-editor./releases/tag/v1.0.0
-[0.1.0]: https://github.com/nazgull30/avengine-animator2d-editor./releases/tag/v0.1.0
+[1.1.0]: https://github.com/nazgull30/avengine-animator2d-editor/releases/tag/v1.1.0
+[1.0.1]: https://github.com/nazgull30/avengine-animator2d-editor/releases/tag/v1.0.1
+[1.0.0]: https://github.com/nazgull30/avengine-animator2d-editor/releases/tag/v1.0.0
+[0.1.0]: https://github.com/nazgull30/avengine-animator2d-editor/releases/tag/v0.1.0
