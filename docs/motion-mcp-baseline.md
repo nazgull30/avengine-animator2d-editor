@@ -309,6 +309,27 @@ measurements themselves are unchanged and stand as recorded.
   shape added 355 B to each advertised `tools/list` projection (legacy 40895 to
   41250 B, bridge 65257 to 65612 B), which raised both ceilings by 1 KiB.
 
+- Gap 10's remaining half, "nothing closes the loop from a finding back to a
+  bounded edit", is closed by `animator_apply { ..., motion_repair }`: one
+  candidate list is applied step by step against the same aggregated report, a
+  step that raises unaccepted errors or warnings, loses measured check coverage
+  or changes no count is undone in the same call, and the loop stops on
+  `exhausted`, `budget`, `regression`, `no_improvement`, `locked`,
+  `stale_revision` or `error`. Locks and `protected_nodes` refuse the whole
+  repair before the first write, a stale `base_revision` is refused the same
+  way, `report.exceptions` keep accepted findings out of both counts, and an
+  optional `checkpoint`/`restore` pair rolls an unexpected failure back as one
+  undoable revision. Measured on the flawed motion-quality fixture, the
+  accepted `correct_contact_drift` step turned 1 unaccepted error into 0 with
+  two new warnings and reported 1544 B before and 1833 B after bridged report
+  evidence inside a 1903 B reply (87 B without the switch); the rejected
+  `broken_loop` correction was undone inside its reply at revision 2, so the
+  document stayed byte-identical. The advertised `motion_repair` member added
+  274 B to each `tools/list` projection, which the compact description kept
+  inside the existing 42 KiB and 66 KiB ceilings. Covered by
+  `node --test animator/mcp/tests/standalone-motion-repair.mjs` and
+  `node animator/editor/tests/motion-repair-bridge.mjs` over the real Chromium
+  bridge.
 The remaining follow-ups and every measured cost still apply, except that the
 second analyze round trip above can now be folded into the correction apply.
 

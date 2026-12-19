@@ -8,6 +8,7 @@ import {
   type BridgeConnectionStatus,
   type BridgePreviewRequest,
 } from "../src/bridge/index";
+import { CheckpointStore } from "../src/bridge/checkpoint";
 
 type GuardRecord = {
   format: string;
@@ -21,6 +22,8 @@ let dirty = false;
 let guardMode: "reject-dirty" | "allow" = "reject-dirty";
 let statuses: BridgeConnectionStatus[] = [];
 let changes: BridgeChangeEvent[] = [];
+// One namespace per started session, matching the mounted editor's store.
+let checkpoints = new CheckpointStore();
 let guardRequests: GuardRecord[] = [];
 let previewRequests: BridgePreviewRequest[] = [];
 let previewMode: "ok" | "throw" | "invalid" | "nonpng" | "oversize" = "ok";
@@ -94,6 +97,7 @@ export async function start(
   guardRequests = [];
   previewRequests = [];
   previewMode = "ok";
+  checkpoints = new CheckpointStore();
 
   const active = await createAnimatorSession();
   const loadedRevision = active.loadJson(orbitText);
@@ -105,6 +109,7 @@ export async function start(
     port,
     secret,
     getSession: () => session,
+    getCheckpoints: () => checkpoints,
     onChange: (event) => {
       changes.push(event);
     },
