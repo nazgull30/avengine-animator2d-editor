@@ -106,6 +106,8 @@ Work from measurements before editing timing.
 
 Diagnostics are read-only: they never change the revision or history, so measure as often as the question needs.
 
+The judgement half — staging, timing, spacing, arcs, anticipation, squash and stretch, follow-through, overlap, easing, exaggeration and how to keep an accepted deviation — is in [worked motion principles](motion-principles.md); load it when the request is about how a motion should read.
+
 ## Repair in bounded steps
 
 When you cannot tell which correction will help, let the tools measure it: add
