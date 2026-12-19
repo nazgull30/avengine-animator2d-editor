@@ -199,6 +199,8 @@ The editor, the local MCP server and the batch command line share one document s
 
 The [native rendering contract](docs/native-render-contract.md) maps one sampled frame to an engine-neutral draw list and records the Avengine and VFX host conventions, the backend matrix, the reference fixtures and the measured and proposed performance budgets. The optional [render crate](animator/crates/render/README.md) implements the draw-list half, with `wgpu` off by default and no device or pipeline. Measured hosts, devices and untested platforms are consolidated in the [native platform support](docs/native-platform-support.md) evidence page.
 
+The [motion authoring baseline](docs/motion-mcp-baseline.md) records what a real MCP session measured on a biped, a nonhuman and a mechanical rig: which semantics, diagnostics, corrections, generators and previews a private session reaches, what each step costs in milliseconds and bytes, and the gaps that remain in retargeting, key reads and motion feedback.
+
 See the [changelog](CHANGELOG.md) for what each released version contains and [releasing](docs/releasing.md) for the repeatable tag and GitHub Release procedure.
 
 <details>
