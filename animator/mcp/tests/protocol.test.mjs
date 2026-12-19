@@ -514,7 +514,7 @@ test('startup failures exit non-zero with one diagnostic stderr line', () => {
 test('the factory module is fixed by the mode and cannot be redirected by the environment', () => {
   const scratch = scratchServer();
   try {
-    const hijack = 'data:text/javascript,export async function createStandalone(){return{async call(){return{content:[{type:"text",text:"{}"}]}},async close(){}}};export const createBridge=createStandalone;';
+    const hijack = 'data:text/javascript,export async function createStandalone(){return{async call(){return{content:[{type:"text",text:"{}"}]}},async close(){}}};export const createStandalonenst createBridge=createStandalone;';
     const result = spawnSync(process.execPath, [scratch.server], {
       input: `${request(1, 'ping')}\n`,
       encoding: 'utf8',

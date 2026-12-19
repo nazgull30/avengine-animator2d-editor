@@ -7,14 +7,14 @@ encoders. Nothing here touches the editor stage, its camera, a presented canvas
 or a DOM scene, so a seek cannot lag the pose the export asked for.
 
 [`../exportVideo.ts`](../exportVideo.ts) and [`select.ts`](select.ts) both render
-through this path, so the dialog, the CLI and the bridge share one reel plan and
+through this path, so the dialog and the selectors share one reel plan and
 one fitted camera and never read a presented canvas.
 
 | Module | Responsibility |
 | --- | --- |
 | [`source.ts`](source.ts) | One capture session, reel-to-time mapping, canvas compositing |
 | [`export.ts`](export.ts) | Video options, reel plan, one encoder pass, session cleanup |
-| [`select.ts`](select.ts) | Shared export route for the dialog and the CLI/MCP bridge |
+| [`select.ts`](select.ts) | Shared export route for the dialog and its selectors |
 
 ## Frame source
 
@@ -91,14 +91,14 @@ files byte for byte with an auto-fitted camera, decodes the first frame, and
 aborts a third run. The selector has no second renderer to fall back to and the
 harness compiles no canvas adapter, so a passing run proves the capture route
 was used.
-`tests/video-cli.mjs` covers the other end: a production build with the WebGPU
-package, the real launcher, bridge and CLI transfer, and it asserts the package
-manifest was resolved during the export.
+`tests/video-ui.mjs` covers the other end: a production build with the WebGPU
+package, the real download, and it asserts the package manifest was resolved
+during the export.
 
 ## Selection and integration
 
 `exportSelectedVideo` in [`select.ts`](select.ts) is the one route the editor
-dialog and the `animator_export_video` bridge share. It keeps the existing
+dialog uses. It keeps the existing
 `VideoOptions` request and `EncodedVideo` result and renders on this path:
 
 - **Camera fit**: an omitted camera is fitted through [`../../capture/fit.ts`](../../capture/fit.ts)
@@ -115,10 +115,10 @@ dialog and the `animator_export_video` bridge share. It keeps the existing
   the same session as the committed document without mutating it.
 - **Document by default**: without that plan a capture evaluates the
   committed RON, so an export renders that revision.
-- **CLI and MCP**: both now reach the same selector, so their envelopes, caps,
-  progress and cancellation shapes are unchanged.
+- **Browser only**: the dialog is the only entry point; there is no CLI or MCP
+  video transfer after the bridge retirement.
 
 The shared editor-to-capture source lives in [`../../capture/editor.ts`](../../capture/editor.ts),
 and the PNG sequence and sprite sheet exports in [`../../capture/export.ts`](../../capture/export.ts)
-build their sessions from it too, so the dialog, the bridge and the PNG worker
+build their sessions from it too, so the dialog and the PNG worker
 read one revision, one asset list and one texture identity.

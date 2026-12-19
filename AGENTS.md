@@ -8,9 +8,9 @@ This repository contains a local browser editor for skeletal animation, a Rust w
 | --- | --- |
 | [animator/](animator/README.md) | Cargo workspace, document format and compatibility rules |
 | [schema](animator/crates/schema/), [document](animator/crates/document/README.md), [runtime](animator/crates/runtime/README.md) | Parsing and validation, revisioned edits and history, pose sampling and constraints |
-| [wasm](animator/crates/wasm/README.md), [cli](animator/crates/cli/README.md), [mcp](animator/mcp/README.md) | Browser bindings, batch commands, the Node stdio MCP server and its loopback bridge |
+| [wasm](animator/crates/wasm/README.md), [cli](animator/crates/cli/README.md), [mcp](animator/mcp/README.md) | Browser bindings, batch commands and the standalone Node stdio MCP server |
 | [animator/editor/](animator/editor/README.md) | React and TypeScript editor on the Rust browser renderer, in-app Help and browser tests |
-| [animator/launcher/](animator/launcher/) | Node build steps, loopback server and browser bridge |
+| [animator/launcher/](animator/launcher/) | Node build steps and the loopback static server |
 | [.agents/skills/animator-mcp/](.agents/skills/animator-mcp/SKILL.md) | Skill for driving the editor through its local MCP tools |
 | [.agents/skills/codegraph/](.agents/skills/codegraph/SKILL.md) | Skill for navigating the Rust and Node source with the optional CodeGraph CLI |
 | [examples/](examples/README.md) | Orbit project folder and matching ZIP |
@@ -60,7 +60,7 @@ node --test animator/mcp/tests/standalone-checkpoint.mjs
 node --test animator/mcp/tests/standalone-motion-repair.mjs
 node --test animator/mcp/tests/parametric-motion.mjs
 node --test animator/mcp/tests/standalone-variants.mjs
-node --test animator/mcp/tests/bridge-simulated-peer.mjs
+node --test animator/mcp/tests/standalone-reach.mjs
 node --test reference/projects.test.mjs
 node --test reference/review.test.mjs
 node --test animator/mcp/tests/standalone-native-preview.mjs
@@ -96,6 +96,6 @@ scripts/with-build-slot.sh --slots "$PWD/runs/build-slots" \
 
 - Keep validation in `schema`, mutations in `document` and sampling in `runtime`. Route editor and automation changes through those shared APIs. Preserve atomic edits, revision checks and undo/redo.
 - Keep stable IDs and round-trip existing RON and JSON documents. Test format changes across consumers. Keep `animator.ron` at the root of portable projects and preserve unchanged texture bytes.
-- Keep the launcher loopback-only. Never log bridge secrets or commit session data.
+- Keep the launcher loopback-only and the MCP server stdio-only. Keep project roots narrow and never commit session data, project files or host paths.
 - Respect the [Rust toolchain](rust-toolchain.toml), workspace dependency pins and lockfiles. Update locks intentionally when dependencies change.
 - Keep `runs/`, Cargo targets, `node_modules/` and `animator/editor/dist/` out of commits. Regenerate build outputs from source. `animator/crates/wasm/pkg/` keeps five committed files so a clean clone runs the Node-only editor without a Rust toolchain: the four `wasm-bindgen` artifacts plus the hand-written `package.json` whose `"type": "module"` makes the glue an explicit ES module. Everything else the generator writes there stays ignored, and a committed artifact changes only together with the source that produced it, regenerated through `animator/crates/wasm/build.sh` rather than by hand so host paths are remapped out. Keep the tracked Orbit folder and ZIP in sync when changing the example.

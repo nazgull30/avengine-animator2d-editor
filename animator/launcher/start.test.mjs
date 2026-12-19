@@ -86,7 +86,7 @@ const FRESH_FILES = {
 };
 for (const rel of INPUTS.editor) FRESH_FILES[rel] = 100;
 
-/** Every artifact missing, but the bridge package and the WASM package supplied. */
+/** Every artifact missing, but the optional MCP package and the WASM package supplied. */
 const MISSING_ARTIFACTS = {
   [WASM_PKG]: 900,
   "mcp/package.json": 100,
@@ -148,7 +148,7 @@ test("an animator/mcp package without installed dependencies installs them first
   assert.deepEqual(steps[0].args, ["ci"]);
 });
 
-test("a bridge that declares no npm package installs nothing for it", async () => {
+test("an MCP package that declares no dependencies installs nothing", async () => {
   const files = { ...FRESH_FILES };
   delete files["mcp/package.json"];
   delete files["mcp/package-lock.json"];
@@ -174,7 +174,7 @@ test("the editor input set resolves against the animator directory", async () =>
   const root = await mkdtemp(path.join(os.tmpdir(), "animator-launch-editor-inputs-"));
   try {
     const paths = resolvePaths({ root, env: {} });
-    const source = path.join(paths.editorDir, "src", "Connection.tsx");
+    const source = path.join(paths.editorDir, "src", "main.tsx");
     const artifacts = [
       path.join(paths.wasmPkgDir, WASM_PACKAGE_FILE),
       path.join(paths.editorDir, "node_modules", ".package-lock.json"),

@@ -1,5 +1,5 @@
 // Unit checks for the storage-free parts of `scope.mjs`: the bridge resolves
-// the authorized layer from the editor's own selection, never from the caller's
+// the authorized layer from the host environment, never from the caller's
 // arguments, and the note pager is bounded and cursor-checked on its own.
 //
 // Run with: node --test animator/mcp/tests/scope.test.mjs
@@ -40,8 +40,8 @@ const selection = (clip) => ({
   selections: [{ clip, node: "root", channels: ["rotation"], start_s: 0, end_s: 1 }],
 });
 
-/** Stub owner: one document, one editor selection, recorded tool calls. */
-function stubOwner({ clip = "wave", revision = 3, failView = false, noDocument = false } = {}) {
+/** Stub owner: one document, recorded tool calls. */
+function stubOwner({ revision = 3, noDocument = false } = {}) {
   const calls = [];
   return {
     calls,
@@ -52,9 +52,6 @@ function stubOwner({ clip = "wave", revision = 3, failView = false, noDocument =
         isError: !ok,
       });
       switch (name) {
-        case "animator_view":
-          if (failView) return reply(false, { revision, error: { code: "invalid_argument", message: "no view" } });
-          return reply(true, { revision, view: { clip } });
         case "animator_inspect":
           if (noDocument && args.mode === "snapshot")
             return reply(false, { error: { code: "not_loaded", message: "no document is loaded" } });
@@ -108,22 +105,22 @@ describe("authorized layer scope", () => {
     assert.equal(scopedCommandsOf({ commands: [selection("wave")] }).length, 1);
   });
 
-  test("bridge mode resolves the selection and forwards an in-scope edit", async () => {
+  test("the host scope clip authorizes an in-scope edit", async () => {
     const owner = stubOwner();
-    const tools = composeScope(owner, { mode: "bridge", env: {} });
+    const tools = composeScope(owner, { env: { AVENGINE_ANIMATOR_MCP_SCOPE_CLIP: "wave" } });
     const applied = bodyOf(
       await tools.call("animator_apply", { base_revision: 3, command: selection("wave") }),
     );
     assert.deepEqual(applied, { ok: true, revision: 4 });
     assert.deepEqual(
       owner.calls.map(([name]) => name),
-      ["animator_view", "animator_inspect", "animator_apply"],
+      ["animator_inspect", "animator_apply"],
     );
   });
 
-  test("bridge mode refuses a caller-supplied cross-layer target", async () => {
+  test("a caller-supplied cross-layer target is refused", async () => {
     const owner = stubOwner();
-    const tools = composeScope(owner, { mode: "bridge", env: {} });
+    const tools = composeScope(owner, { env: { AVENGINE_ANIMATOR_MCP_SCOPE_CLIP: "wave" } });
     const refused = bodyOf(
       await tools.call("animator_apply", { base_revision: 3, command: selection("idle") }),
     );
@@ -137,23 +134,17 @@ describe("authorized layer scope", () => {
     );
   });
 
-  test("a missing or failing editor selection refuses a scoped edit", async () => {
-    const empty = composeScope(stubOwner({ clip: null }), { mode: "bridge", env: {} });
+  test("a missing host scope refuses a scoped edit", async () => {
+    const empty = composeScope(stubOwner(), { env: {} });
     const missing = bodyOf(
       await empty.call("animator_apply", { base_revision: 3, command: selection("wave") }),
     );
     assert.equal(missing.error.code, "scope_unavailable");
-
-    const broken = composeScope(stubOwner({ failView: true }), { mode: "bridge", env: {} });
-    const unavailable = bodyOf(
-      await broken.call("animator_apply", { base_revision: 3, command: selection("wave") }),
-    );
-    assert.equal(unavailable.error.code, "scope_unavailable");
   });
 
   test("commands outside the selected-edit path are forwarded unchanged", async () => {
     const owner = stubOwner();
-    const tools = composeScope(owner, { mode: "bridge", env: {} });
+    const tools = composeScope(owner, { env: { AVENGINE_ANIMATOR_MCP_SCOPE_CLIP: "wave" } });
     const direct = { type: "set_keyframe", clip: "idle" };
     const result = bodyOf(await tools.call("animator_apply", { base_revision: 3, command: direct }));
     assert.equal(result.ok, true);
@@ -165,7 +156,7 @@ describe("authorized layer scope", () => {
 
   test("the note read defaults to the selected clip and is bounded", async () => {
     const owner = stubOwner();
-    const tools = composeScope(owner, { mode: "bridge", env: {} });
+    const tools = composeScope(owner, { env: { AVENGINE_ANIMATOR_MCP_SCOPE_CLIP: "wave" } });
     const page = bodyOf(await tools.call("animator_inspect", { mode: "clip_notes" }));
     assert.equal(page.clip, "wave");
     assert.equal(page.total, 2);
@@ -196,7 +187,7 @@ describe("strict scoped editing", () => {
       { type: "replace_document", document: document() },
     ]) {
       const owner = stubOwner();
-      const tools = composeScope(owner, { mode: "bridge", env: strictEnv() });
+      const tools = composeScope(owner, { env: { ...strictEnv(), AVENGINE_ANIMATOR_MCP_SCOPE_CLIP: "wave" } });
       const refused = bodyOf(await tools.call("animator_apply", { base_revision: 3, command }));
       assert.equal(refused.ok, false);
       assert.equal(refused.error.code, "unscoped_write");
@@ -208,7 +199,7 @@ describe("strict scoped editing", () => {
 
   test("a mixed or multi-command batch is refused whole", async () => {
     const owner = stubOwner();
-    const tools = composeScope(owner, { mode: "bridge", env: strictEnv() });
+    const tools = composeScope(owner, { env: { ...strictEnv(), AVENGINE_ANIMATOR_MCP_SCOPE_CLIP: "wave" } });
     const mixed = bodyOf(
       await tools.call("animator_apply", {
         base_revision: 3,
@@ -230,14 +221,14 @@ describe("strict scoped editing", () => {
 
   test("history, checkpoints, patches and editor-owned writes are refused", async () => {
     const owner = stubOwner();
-    const tools = composeScope(owner, { mode: "bridge", env: strictEnv() });
+    const tools = composeScope(owner, { env: { ...strictEnv(), AVENGINE_ANIMATOR_MCP_SCOPE_CLIP: "wave" } });
     const refusals = await Promise.all([
       tools.call("animator_undo", { base_revision: 3 }),
       tools.call("animator_redo", { base_revision: 3 }),
       tools.call("animator_checkpoint", { operation: "restore", name: "saved", base_revision: 3 }),
       tools.call("animator_patch", { base_revision: 3, operations: [] }),
-      tools.call("animator_view", { clip: "idle" }),
-      tools.call("animator_library", { action: "transfer" }),
+      tools.call("animator_variants", { request: { clip: "wave" } }),
+      tools.call("animator_motion_library", { action: "transfer" }),
     ]);
     for (const result of refusals) {
       const body = bodyOf(result);
@@ -250,7 +241,7 @@ describe("strict scoped editing", () => {
 
   test("reads and one typed selected edit stay available", async () => {
     const owner = stubOwner();
-    const tools = composeScope(owner, { mode: "bridge", env: strictEnv() });
+    const tools = composeScope(owner, { env: { ...strictEnv(), AVENGINE_ANIMATOR_MCP_SCOPE_CLIP: "wave" } });
     assert.equal(bodyOf(await tools.call("animator_inspect", { mode: "summary" })).ok, true);
     assert.equal(bodyOf(await tools.call("animator_inspect", { mode: "clip_notes" })).ok, true);
     assert.equal(bodyOf(await tools.call("animator_sample", { clip: "wave" })).ok, true);
@@ -260,7 +251,7 @@ describe("strict scoped editing", () => {
     assert.deepEqual(applied, { ok: true, revision: 4 });
     assert.deepEqual(
       owner.calls.map(([name]) => name),
-      ["animator_inspect", "animator_view", "animator_inspect", "animator_sample", "animator_view", "animator_inspect", "animator_apply"],
+      ["animator_inspect", "animator_inspect", "animator_sample", "animator_inspect", "animator_apply"],
     );
     const single = bodyOf(
       await tools.call("animator_apply", { base_revision: 3, commands: [selection("wave")] }),
@@ -299,11 +290,10 @@ describe("strict scoped editing", () => {
 
   test("without the opt-in the old forwarding behaviour is unchanged", async () => {
     const owner = stubOwner();
-    const tools = composeScope(owner, { mode: "bridge", env: {} });
+    const tools = composeScope(owner, { env: { AVENGINE_ANIMATOR_MCP_SCOPE_CLIP: "wave" } });
     const direct = { type: "set_keyframe", clip: "idle" };
     assert.equal(bodyOf(await tools.call("animator_apply", { base_revision: 3, command: direct })).ok, true);
     assert.equal(bodyOf(await tools.call("animator_undo", { base_revision: 3 })).ok, true);
-    assert.equal(bodyOf(await tools.call("animator_view", { clip: "idle" })).ok, true);
   });
 });
 

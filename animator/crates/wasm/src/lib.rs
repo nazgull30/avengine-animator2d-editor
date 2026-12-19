@@ -704,6 +704,7 @@ struct WalkCycleJsonRequest {
     leg_swing_rad: f64,
     arm_swing_rad: f64,
     torso_bob_units: Vec2,
+    #[serde(default)]
     phases: WalkCyclePhases,
     easing: CubicEasing,
     #[serde(default)]

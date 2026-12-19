@@ -287,9 +287,9 @@ stay out of this page rather than appear as plausible JSON:
   as runtime requests with no generator kind yet; only `breathing`, `walk_cycle`,
   `anticipation` and `follow_through` are generator kinds;
 - **retargeting** — no standalone entry point exists; the only route is the
-  bridge-only motion library transfer;
+  file-backed motion library transfer;
 - **file and asset APIs** — `animator_assets`, `animator_library`,
-  `animator_screenshot`, `animator_preview` and video export need a connected
+  `animator_native_preview` needs a configured sidecar, and stage screenshots and video export need the
   editor tab, which this page deliberately does not depend on.
 
 Add a verified example for any of these only after a check proves it.

@@ -41,6 +41,14 @@ pub const MAX_TRANSLATION_AMPLITUDE_UNITS: f64 = 1_000_000.0;
 pub const MIN_MOTION_ARC_WAYPOINTS: usize = 2;
 /// Largest accepted squash-and-stretch amplitude (dimensionless fraction).
 pub const MAX_SQUASH_STRETCH_AMPLITUDE: f64 = 100.0;
+/// Default right-leg phase offset in clip cycles: half a cycle after the left
+/// leg, so an ordinary paired walk alternates its legs instead of hopping.
+pub const DEFAULT_LEG_PHASE_OFFSET_CYCLES: f64 = 0.5;
+/// Default arm phase offset in clip cycles relative to the same-side leg: half
+/// a cycle, so the arms swing against the legs.
+pub const DEFAULT_ARM_PHASE_OFFSET_CYCLES: f64 = 0.5;
+/// Default torso-bob phase offset in clip cycles relative to the left leg.
+pub const DEFAULT_TORSO_PHASE_OFFSET_CYCLES: f64 = 0.25;
 
 /// Explicit cubic Bezier easing applied to every authored segment.
 ///
@@ -153,14 +161,27 @@ pub struct WalkCycleBindings {
 /// The left leg defines cycle phase zero. The right leg uses
 /// `leg_phase_offset_cycles`; each arm uses `arm_phase_offset_cycles` relative
 /// to its same-side leg; the torso bob uses `torso_phase_offset_cycles`
-/// relative to the left leg. `leg = 0.5, arm = 0.5` gives alternating legs and
-/// classically opposing arms. Other values create arbitrary overlap.
+/// relative to the left leg. Omitting the whole object, or any field inside
+/// it, keeps the production default of `leg = 0.5, arm = 0.5, torso = 0.25`:
+/// alternating legs, classically opposing arms and a bob trailing the left
+/// contact by a quarter cycle. Explicit values, including `0.0`, are always
+/// used verbatim, so an in-phase hop stays a deliberate request.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, default)]
 pub struct WalkCyclePhases {
     pub leg_phase_offset_cycles: f64,
     pub arm_phase_offset_cycles: f64,
     pub torso_phase_offset_cycles: f64,
+}
+
+impl Default for WalkCyclePhases {
+    fn default() -> Self {
+        Self {
+            leg_phase_offset_cycles: DEFAULT_LEG_PHASE_OFFSET_CYCLES,
+            arm_phase_offset_cycles: DEFAULT_ARM_PHASE_OFFSET_CYCLES,
+            torso_phase_offset_cycles: DEFAULT_TORSO_PHASE_OFFSET_CYCLES,
+        }
+    }
 }
 
 /// Serializable anticipation (preparatory motion) generator request.
@@ -326,6 +347,10 @@ pub struct SquashStretchRequest {
 /// deltas are added to each bound node's document `local` rotation. The
 /// optional torso bob adds `torso_bob_units` (rig units) to the torso node's
 /// local translation at the cycle peak and subtracts it at the trough.
+///
+/// Producing an ordinary paired walk therefore needs no phase argument: an
+/// omitted `phases` object (or any omitted field in it) keeps the defaults
+/// `0.5`/`0.5`/`0.25`, and an explicit object is used verbatim.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WalkCycleRequest {
@@ -344,13 +369,17 @@ pub struct WalkCycleRequest {
     /// Torso local translation oscillation amplitude in rig units per
     /// component. Must be zero when `bindings.torso` is `None`.
     pub torso_bob_units: Vec2,
+    /// Limb phase offsets in clip cycles; omitted fields keep the ordinary
+    /// paired-walk defaults (`0.5` legs, `0.5` arms, `0.25` torso).
+    #[serde(default)]
     pub phases: WalkCyclePhases,
     /// Cubic easing for every authored segment.
     pub easing: CubicEasing,
     /// Optional forward travel per cycle in rig units. When present (or when
     /// any other composition control below is present) the generator composes
     /// a planted gait instead of independent limb oscillation. `speed_units_per_s`
-    /// takes precedence and derives the stride from the duration.
+    /// takes precedence and derives the stride from the duration. Defaults to
+    /// one bound leg length (half the combined two-leg span).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stride_units: Option<f64>,
     /// Optional forward speed in rig units per second.
@@ -361,7 +390,11 @@ pub struct WalkCycleRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub support_fraction: Option<f64>,
     /// Swing apex height above the ankle rest height, in rig units.
-    /// Defaults to one eighth of the bound leg length.
+    /// Defaults to one eighth of the combined two-leg span, a quarter of one
+    /// bound leg length. The target is only an apex while the two-link leg can
+    /// reach it: on a fully extended rest pose the IK clamps and the ankle
+    /// rides above the requested height, so pass a smaller stride or a
+    /// knee-bent rest pose for an exact lift.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lift_units: Option<f64>,
     /// Lateral hip sway amplitude towards the planted foot, in rig units.
@@ -1419,6 +1452,8 @@ struct LimbChain {
     l1: f64,
     l2: f64,
     ankle: Vec2,
+    /// World position of the thigh joint, the pivot every IK solve uses.
+    hip: Vec2,
 }
 
 fn longest_child(nodes: &[Node], worlds: &[Affine2], index: usize) -> Option<usize> {
@@ -1486,6 +1521,7 @@ fn limb_chain(
         l1,
         l2,
         ankle,
+        hip: thigh_origin,
     })
 }
 
@@ -1655,7 +1691,6 @@ fn compose_planted_walk_clip(
     let duration_s = request.duration_s;
 
     let hip_local = nodes[left_hip].local.translation;
-    let hip_world = world[left_hip];
     let hip_parent = nodes[left_hip]
         .parent
         .as_ref()
@@ -1706,7 +1741,11 @@ fn compose_planted_walk_clip(
             let phase = normalize_phase(left_phase + leg_channels[index].1);
             let offset = planted_foot_offset(phase, stride_units, support_fraction, lift_units);
             let target = Vec2::new(leg.ankle.x + offset.x, leg.ankle.y + offset.y);
-            let hip_now = Vec2::new(hip_world.tx + sway, hip_world.ty);
+            // A leg pivots at its own thigh joint, which may sit away from the
+            // shared hip node's origin. Solving around the hip node origin
+            // instead would displace the target and make the reach clamp carry
+            // the ankle above the requested lift.
+            let hip_now = Vec2::new(leg.hip.x + sway, leg.hip.y);
             let dx = target.x - hip_now.x;
             let dy = target.y - hip_now.y;
             let raw = (dx * dx + dy * dy).sqrt();

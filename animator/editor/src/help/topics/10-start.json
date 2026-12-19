@@ -145,7 +145,7 @@
         "title": "What resets on an open",
         "paragraphs": [
           "A successful open starts at frame zero with fresh undo history and no selection carry-over. A folder, package or PSD brings its own images; a loose RON or JSON does not, so the missing image count appears in the binding panel when the project references images. Clicking it opens the binding controls.",
-          "Opening a project while the connection panel shows a connected local server shares that project with the server. Read the MCP chapter before doing that with private work."
+          "The editor has no connection panel. An external agent works on a saved project folder through the standalone MCP server; save or open the same folder to hand work back and forth. See the MCP chapter."
         ]
       }
     ]
