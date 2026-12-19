@@ -453,6 +453,74 @@ test("refuses corrections that name nothing", () => {
   );
 });
 
+test("applies an explicit rectangle correction to one proposal", () => {
+  const pixels = sheet(16, 16, (paint) => {
+    fill({ x: 4, y: 4, width: 4, height: 4 }, 255, paint);
+    fill({ x: 11, y: 11, width: 2, height: 2 }, 255, paint);
+  });
+  const result = segmentAlpha(pixels);
+  const both = segmentAlpha(pixels, { minArea: 1 });
+  const tight = result.regions[0];
+  assert.deepEqual(rectOf(tight), [4, 4, 4, 4]);
+  const padded = segmentAlpha(pixels, {
+    corrections: [{ kind: "rect", ids: [tight.id], rect: { x: 3, y: 3, width: 6, height: 6 } }],
+  });
+  const widened = padded.regions.find((region) => region.manual);
+  assert.deepEqual(rectOf(widened), [3, 3, 6, 6]);
+  assert.equal(widened.pixels, 16);
+  assert.equal(widened.coverage, 0.4444);
+  assert.deepEqual(codes(widened), ["manual_rect"]);
+  assert.notEqual(widened.id, tight.id);
+  assert.equal(padded.stats.corrections, 1);
+
+  const trimmed = segmentAlpha(pixels, {
+    minArea: 1,
+    corrections: [{ kind: "rect", parts: ["c0"], rect: { x: 5, y: 5, width: 2, height: 2 } }],
+  });
+  const kept = trimmed.regions.find((region) => region.manual);
+  assert.deepEqual(rectOf(kept), [5, 5, 2, 2]);
+  assert.equal(kept.pixels, 4);
+
+  const empty = segmentAlpha(pixels, {
+    minArea: 1,
+    corrections: [{ kind: "rect", ids: [tight.id], rect: { x: 0, y: 0, width: 2, height: 2 } }],
+  });
+  assert.equal(empty.regions.length, 1);
+  assert.deepEqual(rectOf(empty.regions[0]), [11, 11, 2, 2]);
+  assert.ok(empty.dropped.some((entry) => entry.reason.code === "rect_empty"));
+
+  assert.equal(
+    rejection(() =>
+      segmentAlpha(pixels, {
+        corrections: [{ kind: "rect", ids: [tight.id], rect: { x: 14, y: 14, width: 4, height: 4 } }],
+      }),
+    ),
+    "invalid_correction",
+  );
+  assert.equal(
+    rejection(() =>
+      segmentAlpha(pixels, {
+        corrections: [
+          {
+            kind: "rect",
+            ids: both.regions.map((region) => region.id),
+            rect: { x: 4, y: 4, width: 4, height: 4 }
+          },
+        ],
+      }),
+    ),
+    "invalid_correction",
+  );
+  assert.equal(
+    rejection(() =>
+      segmentAlpha(pixels, {
+        corrections: [{ kind: "rect", parts: ["c0"], rect: { x: 4, y: 4, width: 0, height: 2 } }],
+      }),
+    ),
+    "invalid_correction",
+  );
+});
+
 test("stays free of DOM and Node imports so the browser can reuse it", () => {
   const source = readFileSync(new URL("../atlas-segmentation.mjs", import.meta.url), "utf8");
   assert.ok(!/from\s+["']node:/.test(source), "no node: import");

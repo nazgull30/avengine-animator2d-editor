@@ -37,13 +37,20 @@
 //   { kind: "merge", ids?: string[], parts?: string[] }  one proposal
 //   { kind: "split", ids?, parts?, axis: "x"|"y", at }   keeps x < at
 //   { kind: "split", ids?, parts?, rect }                keeps pixels inside
+//   { kind: "rect", ids?, parts?, rect }                 keeps pixels inside and
+//                                                       reports that rectangle
 //   { kind: "accept", ids?, parts? }                     keep below minArea
 //   { kind: "reject", ids?, parts? }                     drop with a reason
 // `ids` names a proposal in the state at that point, `parts` names any of the
 // components a proposal was built from, so a caller can address a group after
 // its geometry changed without predicting a hash. A correction that names
 // nothing throws `unknown_region`; a split side with no pixel becomes a
-// `split_empty` drop instead of a zero-area proposal.
+// `split_empty` drop instead of a zero-area proposal, and a rectangle that
+// holds no pixel becomes a `rect_empty` drop. `rect` is the explicit-geometry
+// correction: the proposal keeps only the ink inside the rectangle and reports
+// that rectangle, so an authored, padded or rotated box replaces a fitted one
+// without re-segmenting by hand. The rectangle must lie inside the sheet, which
+// keeps every reported box addressable as a source-pixel region.
 //
 // The result is plain JSON: no Map, typed array or function survives into it.
 //
@@ -61,9 +68,8 @@
 // only a correction can create), `adjacent` (rectangles within one pixel),
 // `diagonal_contact` (corner only), `fragmented` (ink below sparseCoverage),
 // `faint` (no solid pixel), `clipped` (touches the sheet edge), `hairline`
-// (one pixel wide or tall), `below_min_area` (kept by a correction) and the
-// `manual_merge` / `manual_split` pair. Confidence weights solid ink, filled
-// rectangle and size against minArea, then subtracts one penalty per
+// `manual_merge` / `manual_split` / `manual_rect` codes. Confidence weights solid
+// ink, filled rectangle and size against minArea, then subtracts one penalty per
 // ambiguity; it is deterministic and only ranks a proposal.
 //
 // `mergeProposals` sums two measured proposals without pixels and
@@ -100,7 +106,7 @@ const DEFAULTS = Object.freeze({
 });
 
 const OPTION_KEYS = new Set([...Object.keys(DEFAULTS), "corrections"]);
-const CORRECTION_KINDS = new Set(["merge", "split", "accept", "reject"]);
+const CORRECTION_KINDS = new Set(["merge", "split", "rect", "accept", "reject"]);
 const CONFIDENCE_PENALTY = Object.freeze({
   touching: 0.1,
   adjacent: 0.08,
@@ -375,6 +381,24 @@ function nearby(left, right) {
 }
 
 /**
+ * Read only the alpha plane of one decoded sheet.
+ *
+ * The same input layout and the same bounds {@link segmentAlpha} accepts,
+ * returned as one normalised 0..255 plane. An evaluation that has to look at
+ * ink again, without proposing anything, uses this instead of decoding a second
+ * time and weaving its own stride and threshold rules.
+ *
+ * @param {{width: number, height: number, data?: Uint8Array|Float32Array, alpha?: Uint8Array|Float32Array, stride?: number, alphaOffset?: number}} pixels Decoded pixels.
+ * @param {{alphaCutoff?: number, maxPixels?: number}} [options] Bounds and threshold.
+ * @returns {{width: number, height: number, area: number, alpha: Uint8Array}} The normalised plane.
+ */
+export function readAlphaPlane(pixels, options = {}) {
+  const settings = resolveOptions(options);
+  const plane = alphaPlane(pixels, settings);
+  return { width: plane.width, height: plane.height, area: plane.area, alpha: plane.alpha };
+}
+
+/**
  * Segment one decoded sheet into atlas region proposals.
  *
  * @param {{width: number, height: number, data?: Uint8Array|Uint8ClampedArray|Float32Array|Float64Array, alpha?: Uint8Array|Uint8ClampedArray|Float32Array|Float64Array, stride?: number, alphaOffset?: number}} pixels Decoded pixels.
@@ -447,8 +471,18 @@ export function segmentAlpha(pixels, options = {}) {
   let nextGroupLabel = components + 1;
   const applied = [];
 
-  function addGroup(label, indices, parts, flags) {
+  /** Measure one index list, applying an explicit rectangle when a correction set one. */
+  function measureIndices(indices, rect) {
     const measured = measure(indices, width, alpha, solidByte);
+    if (rect !== undefined && rect !== null) {
+      measured.rect = { x: rect.x, y: rect.y, width: rect.width, height: rect.height };
+      measured.coverage = measured.count / (rect.width * rect.height);
+    }
+    return measured;
+  }
+
+  function addGroup(label, indices, parts, flags) {
+    const measured = measureIndices(indices, flags.rect);
     const group = {
       label,
       indices,
@@ -474,7 +508,7 @@ export function segmentAlpha(pixels, options = {}) {
     if (correction === null || typeof correction !== "object" || Array.isArray(correction))
       fail("invalid_correction", "a correction must be an object");
     if (!CORRECTION_KINDS.has(correction.kind))
-      fail("invalid_correction", "a correction kind must be merge, split, accept or reject");
+      fail("invalid_correction", "a correction kind must be merge, split, rect, accept or reject");
     const ids = correction.ids ?? [];
     const parts = correction.parts ?? [];
     if (!Array.isArray(ids) || !Array.isArray(parts))
@@ -493,6 +527,31 @@ export function segmentAlpha(pixels, options = {}) {
       targets.add(label);
     }
     return [...targets].sort((left, right) => left - right);
+  }
+
+  /** Whether one pixel index lies inside a validated explicit rectangle. */
+  function rectHolds(rect, index) {
+    const px = index % width;
+    const py = (index - px) / width;
+    return px >= rect.x && px < rect.x + rect.width && py >= rect.y && py < rect.y + rect.height;
+  }
+
+  /** Validate the rectangle an explicit `rect` correction reports. */
+  function explicitRect(correction) {
+    const rect = correction.rect;
+    if (rect === null || typeof rect !== "object" || Array.isArray(rect))
+      fail("invalid_correction", "a rect correction needs a rectangle");
+    const { x, y, width: rectWidth, height: rectHeight } = rect;
+    if (![x, y, rectWidth, rectHeight].every((value) => Number.isInteger(value)))
+      fail("invalid_correction", "a rect needs integer x, y, width and height");
+    if (rectWidth < 1 || rectHeight < 1)
+      fail("invalid_correction", "a rect needs a positive width and height");
+    if (x < 0 || y < 0 || x + rectWidth > width || y + rectHeight > height)
+      fail(
+        "invalid_correction",
+        `a rect must lie inside the ${width} x ${height} sheet`
+      );
+    return { x, y, width: rectWidth, height: rectHeight };
   }
 
   function splitTest(correction) {
@@ -571,6 +630,50 @@ export function segmentAlpha(pixels, options = {}) {
         droppedCount += 1;
       }
       return null;
+    }
+    if (correction.kind === "rect") {
+      if (targets.length !== 1)
+        fail("invalid_correction", "a rect correction needs exactly one proposal");
+      const rect = explicitRect(correction);
+      const group = groups.get(targets[0]);
+      const inside = [];
+      for (let step = 0; step < group.indices.length; step += 1) {
+        const index = group.indices[step];
+        if (rectHolds(rect, index)) inside.push(index);
+      }
+      const keptParts = [];
+      for (const part of group.parts) {
+        const centre = partCentre.get(part);
+        const representative = Math.floor(centre.y) * width + Math.floor(centre.x);
+        if (rectHolds(rect, representative)) keptParts.push(part);
+      }
+      removeGroup(group);
+      const flags = {
+        manual: true,
+        accepted: group.flags.accepted,
+        rect,
+        ops: [...group.flags.ops, "rect"],
+      };
+      if (inside.length === 0) {
+        droppedCount += 1;
+        dropped.push({
+          id: group.id,
+          parts: group.parts,
+          rect,
+          pixels: 0,
+          reason: {
+            code: "rect_empty",
+            detail: "the explicit rectangle held no pixel and was not kept",
+          },
+        });
+        return null;
+      }
+      return addGroup(
+        group.label,
+        Int32Array.from(inside),
+        keptParts.length > 0 ? keptParts.sort() : group.parts,
+        flags,
+      );
     }
     if (targets.length !== 1)
       fail("invalid_correction", "a split correction needs exactly one proposal");
@@ -666,7 +769,7 @@ export function segmentAlpha(pixels, options = {}) {
 
   const kept = [];
   for (const group of groups.values()) {
-    const measured = measure(group.indices, width, alpha, solidByte);
+    const measured = measureIndices(group.indices, group.flags.rect);
     const belowMinArea = measured.count < settings.minArea;
     if (belowMinArea && !group.flags.accepted) {
       droppedCount += 1;
@@ -776,11 +879,18 @@ export function segmentAlpha(pixels, options = {}) {
       });
     for (const op of group.flags.ops)
       ambiguities.push({
-        code: op === "merge" ? "manual_merge" : "manual_split",
+        code:
+          op === "merge"
+            ? "manual_merge"
+            : op === "rect"
+              ? "manual_rect"
+              : "manual_split",
         detail:
           op === "merge"
             ? "assembled from several proposals by an explicit merge"
-            : "produced by an explicit split",
+            : op === "rect"
+              ? "the reported rectangle was set by an explicit correction"
+              : "produced by an explicit split",
       });
     proposals.push({
       id: group.id,

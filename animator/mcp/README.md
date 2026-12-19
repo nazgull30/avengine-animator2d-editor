@@ -81,6 +81,8 @@ host sets these; no tool argument chooses the executable or the root.
 | `image-alpha.mjs` | Independent PNG alpha coverage for standalone conversion: header bounds, row-major decoding with `node:zlib`, explicit-region checks and the conversion cap |
 | `assets.mjs` | Standalone `animator_assets`: project-relative listing, binding, byte replacement, region checks, unbinding and alpha-extracted image-to-mesh conversion over the shared project guards |
 | `atlas.mjs` | Standalone `animator_atlas`: bounded summaries, region pages, search, one labelled PNG preview over project atlas records, and a read-only bidirectional region-to-attachment join across skins, with the shared project guards, trim and quarter-turn reconstruction and measured alpha |
+| `atlas-segmentation.mjs` | Shared deterministic alpha segmentation of one atlas page: connected components, sparse and clipped proposals, a confidence per proposal, the area, region and pixel caps, and the merge, split, rectangle, accept and reject corrections the editor and an evaluation reuse |
+| `atlas-region-eval.mjs` | Evaluation-only comparison of one blind segmentation with authored rectangles: per-part ink ownership, padding and quarter-turn fits, matched, split, merge, miss and undeclared classification, a confidence aggregate and a minimum-area recovery ladder; it imports nothing outside the two atlas modules, so it never runs in the editor, the server or a build |
 | `frame-selection.mjs` | Representative frame selection for `animator_storyboard`: category mapping over summary peaks, motion-report findings and contact windows, an even-context reservation and a bounded cell budget |
 | `tools.json` | The single copy of the twenty-two `tools/list` definitions |
 | `tests/` | Node test suites, including the optional external-oracle parity check |
@@ -3684,3 +3686,35 @@ while a WebP header is still measured for `pages`. The
 [character assembly audit](../../docs/character-assembly-atlas-audit.md)
 records why a bounded page exists: the same Spineboy rig costs 1 259 214 B as
 one snapshot and 2 287 B as a five-region atlas page.
+
+### Blind suggestions against authored rectangles
+
+`atlas-segmentation.mjs` proposes regions from pixels alone and
+`atlas-region-eval.mjs` is the other side of that: a check or a receipt feeds
+it the same decoded plane `segmentAlpha` saw, plus an authored rectangle list,
+and reads numbers. Nothing is wired into a tool, the editor or a build yet,
+and no project is written. On the shipped Spineboy page the blind pass finds
+59 proposals against 40 distinct authored rectangles (78 attachments, so the
+evaluation de-duplicates them): 38 matched, 2 split, 0 missed, 0 merged, with
+a declared-ink coverage of 0.9995 and a proposal confidence from 0.05 to 0.99
+(mean 0.681, 18 proposals below 0.5). Both splits belong to the least
+confident proposals, which is the signal a caller acts on: the 68x38 and
+125x125 authored parts each break into four proposals rather than one.
+At `minArea` 16 the pass drops 42 components totalling 100 px, but the
+baseline lists only 32; the recovery helper enumerates every one, classifies
+all 42 as antialiasing fragments inside an authored part and none as
+undeclared ink, and measures the halving ladder down to one pixel, where
+nothing is dropped and coverage reaches 1.
+
+The diagnostic receipt writes sheets to disk and prints numbers only; no
+image is read back into a model:
+
+```sh
+node animator/mcp/tests/atlas-region-sheets.mjs runs/atlas-suggestions
+```
+
+It writes `spineboy-authored.png`, `spineboy-suggested.png`,
+`spineboy-coverage.png`, one sheet per deterministic fixture, and
+`summary.json` plus `summary.md` beside them. The fixtures pin the merge,
+split, missed-small-part and quarter-turn cases on hand-counted sheets, and
+`atlas-region-eval.test.mjs` asserts those same numbers.
