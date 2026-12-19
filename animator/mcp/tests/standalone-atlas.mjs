@@ -833,4 +833,394 @@ describe("animator_atlas on the Spineboy example", () => {
     assert.ok(results.sizes.get(2) < 3072, `regions reply ${results.sizes.get(2)} B`);
     assert.ok(results.sizes.get(4) < 3_000_000, `preview reply ${results.sizes.get(4)} B`);
   });
+
+  test("links the real rig's 78 attachments to its 40 packed rectangles", async () => {
+    await mkdir(join(root, "spineboy"), { recursive: true });
+    await writeFile(join(root, "spineboy/animator.ron"), await readFile(spineboyRon));
+    await writeFile(join(root, "spineboy/spineboy.png"), await readFile(spineboySheet));
+    // Reuse this test's own derived page rather than the other test's files,
+    // so the real document and the record stay one scratch fixture.
+    const opened = runStdio(root, [
+      [1, "animator_project", { operation: "open", path: "spineboy/animator.ron" }],
+      [2, "animator_inspect", { mode: "snapshot" }],
+    ]);
+    assert.equal(envelope(opened, 1).ok, true);
+    const snapshot = envelope(opened, 2);
+    const rects = new Map();
+    for (const skin of snapshot.document.skins ?? []) {
+      for (const slotSkin of skin.slots ?? []) {
+        for (const attachment of slotSkin.attachments ?? []) {
+          const region = attachment?.kind?.region;
+          if (!Array.isArray(region) || region.length !== 4) continue;
+          const key = region.join(":");
+          const entry = rects.get(key) ?? { count: 0, asset: attachment.id };
+          entry.count += 1;
+          rects.set(key, entry);
+        }
+      }
+    }
+    const regions = [...rects.entries()].map(([key, entry]) => {
+      const [x, y, width, height] = key.split(":").map(Number);
+      return {
+        asset: entry.asset,
+        path: "spineboy",
+        x,
+        y,
+        width,
+        height,
+        source: { width, height },
+      };
+    });
+    assert.equal(regions.length, 40);
+    const page = {
+      format: "avengine.texture-atlas",
+      version: 1,
+      image: "spineboy.png",
+      size: { width: 1024, height: 256 },
+      padding: 1,
+      regions,
+    };
+    await writeFile(join(root, "spineboy/spineboy.links.json"), JSON.stringify(page));
+    const first = regions[0];
+    const results = runStdio(root, [
+      [1, "animator_project", { operation: "open", path: "spineboy/animator.ron" }],
+      [2, "animator_atlas", { operation: "links", path: "spineboy/spineboy.links.json", limit: 4 }],
+      [3, "animator_atlas", { operation: "links", path: "spineboy/spineboy.links.json", regions: [`spineboy/spineboy.links.json#${first.asset}`] }],
+      [4, "animator_atlas", { operation: "links", path: "spineboy/spineboy.links.json", attachment: first.asset, limit: 3 }],
+    ]);
+    const all = envelope(results, 2);
+    assert.equal(all.ok, true, JSON.stringify(all));
+    // Every one of the 78 attachments names the one `spineboy` sheet asset,
+    // so the record's declared path is the alias that joins the two sides.
+    assert.equal(all.total, 40 * 78);
+    assert.equal(all.summary.regions, 40);
+    assert.equal(all.summary.usages, 78);
+    assert.equal(all.summary.matched_usages, 78);
+    assert.equal(all.summary.unused_regions, 0);
+    assert.equal(all.returned, 4);
+    assert.ok(results.sizes.get(2) < 3072, `links reply ${results.sizes.get(2)} B`);
+    for (const row of all.rows) {
+      assert.equal(row.match, "path");
+      assert.equal(row.usage.asset, "spineboy");
+      // One region per distinct rectangle, so no rectangle is shared here.
+      assert.equal(row.region.shared_rect, 1);
+    }
+    const filtered = envelope(results, 3);
+    assert.equal(filtered.total, 78);
+    assert.ok(filtered.rows.every((row) => row.region.id === `spineboy/spineboy.links.json#${first.asset}`));
+    assert.ok(filtered.rows.every((row) => row.usage.asset === "spineboy"));
+    const one = envelope(results, 4);
+    assert.equal(one.direction, "usages");
+    assert.equal(one.total, 40);
+    assert.equal(one.rows.every((row) => row.match === "path"), true);
+    assert.equal(one.rows.every((row) => row.usage.attachment === first.asset), true);
+    // One read-only snapshot per call: the revision never moves.
+    assert.equal(Number.isSafeInteger(all.document.revision), true);
+    assert.equal(one.document.revision, all.document.revision);
+  });
+});
+
+/** One schema-v2 document: two skins, three slots, image and geometric attachments. */
+function linksDocument() {
+  const node = (id, parent) => ({
+    id,
+    name: id,
+    parent,
+    rest: { translation: { x: 0, y: 0 }, rotation_rad: 0, scale: { x: 1, y: 1 } },
+    local: { translation: { x: 0, y: 0 }, rotation_rad: 0, scale: { x: 1, y: 1 } },
+    length: null,
+  });
+  const slot = (id, bone) => ({
+    id,
+    name: id,
+    bone,
+    layer: "base",
+    default_attachment: null,
+    draw_order: 0,
+  });
+  const pivot = { offset: { x: 0, y: 0 }, rotation_rad: 0 };
+  const image = (id, asset, region = null) => ({
+    id,
+    name: id,
+    pivot,
+    kind: { kind: "image", asset, region, size: { x: 8, y: 8 } },
+  });
+  return {
+    schema_version: 2,
+    name: "atlas_links",
+    units: { pixels_per_unit: 1 },
+    skeleton: { nodes: [node("root", null), node("arm", "root"), node("hip", "root")] },
+    slots: [slot("body", "root"), slot("arm_slot", "arm"), slot("hand_slot", "hip")],
+    layers: [{ id: "base", name: "Base", visible: true, locked: false, mask: null }],
+    textures: {
+      torso: "parts/torso.png",
+      arm: "parts/arm.png",
+      torch: "parts/torch.png",
+      crate: "parts/crate.png",
+    },
+    skins: [
+      {
+        id: "default",
+        name: "Default",
+        slots: [
+          { slot: "body", attachments: [image("torso", "torso"), {
+            id: "hitbox",
+            name: "hitbox",
+            pivot,
+            kind: { kind: "rect", size: { x: 4, y: 4 } },
+          }] },
+          { slot: "arm_slot", attachments: [image("arm", "arm", [0, 0, 16, 16])] },
+        ],
+      },
+      {
+        id: "alt",
+        name: "Alt",
+        slots: [
+          { slot: "body", attachments: [image("torso_alt", "torso")] },
+          { slot: "hand_slot", attachments: [image("torch", "torch"), image("crate", "crate", [16, 0, 8, 8])] },
+        ],
+      },
+    ],
+    default_skin: "default",
+  };
+}
+
+/** Two atlas records that share one sheet and one rectangle. */
+async function writeLinkFixtures() {
+  await mkdir(join(root, "atlas"), { recursive: true });
+  await writeFile(join(root, at("links.png")), encodePng(blank(64, 64)));
+  const record = (regions) => ({
+    format: "avengine.texture-atlas",
+    version: 1,
+    image: "links.png",
+    size: { width: 64, height: 64 },
+    padding: 1,
+    regions,
+  });
+  await writeFile(
+    join(root, at("links.json")),
+    JSON.stringify(
+      record([
+        { asset: "arm", x: 0, y: 0, width: 8, height: 8, source: { width: 8, height: 8 } },
+        { asset: "crate", x: 0, y: 8, width: 8, height: 8, source: { width: 8, height: 8 } },
+        {
+          asset: "torch_png",
+          path: "parts/torch.png",
+          x: 24,
+          y: 0,
+          width: 12,
+          height: 10,
+          source: { width: 12, height: 10 },
+        },
+        {
+          asset: "torso",
+          path: "parts/torso.png",
+          x: 8,
+          y: 0,
+          width: 16,
+          height: 16,
+          source: { width: 16, height: 16 },
+        },
+      ]),
+    ),
+  );
+  await writeFile(
+    join(root, at("shared.json")),
+    JSON.stringify(
+      record([
+        { asset: "leg", x: 32, y: 0, width: 8, height: 8, source: { width: 8, height: 8 } },
+        {
+          asset: "torso",
+          path: "parts/torso.png",
+          x: 8,
+          y: 0,
+          width: 16,
+          height: 16,
+          source: { width: 16, height: 16 },
+        },
+      ]),
+    ),
+  );
+}
+
+describe("animator_atlas links", () => {
+  const openCalls = (id = 1) => [id, "animator_open", { content: JSON.stringify(linksDocument()) }];
+  const both = [at("links.json"), at("shared.json")];
+
+  before(async () => {
+    await writeLinkFixtures();
+  });
+
+  test("joins regions to the slots, bones and attachments that draw them", () => {
+    const results = runStdio(root, [
+      openCalls(),
+      [2, "animator_atlas", { operation: "links", paths: both }],
+      [3, "animator_inspect", {}],
+    ]);
+    const body = envelope(results, 2);
+    assert.equal(body.ok, true, JSON.stringify(body));
+    assert.equal(body.direction, "regions");
+    assert.equal(body.total, 8);
+    assert.equal(body.returned, 8);
+    assert.equal(body.truncated, false);
+    assert.deepEqual(body.summary, {
+      regions: 6,
+      usages: 5,
+      matched_regions: 5,
+      matched_usages: 5,
+      unused_regions: 1,
+      unresolved_usages: 0,
+    });
+    // Stable identities on both sides, and the alias case names its match.
+    const arm = body.rows.find((row) => row.region.asset === "arm");
+    assert.equal(arm.region.id, `${at("links.json")}#arm`);
+    assert.equal(arm.region.shared_rect, 1);
+    assert.equal(arm.usage.id, "default/arm_slot#arm");
+    assert.deepEqual(
+      { skin: arm.usage.skin, slot: arm.usage.slot, bone: arm.usage.bone },
+      { skin: "default", slot: "arm_slot", bone: "arm" },
+    );
+    assert.equal(arm.usage.kind, "image");
+    assert.deepEqual(arm.usage.region, [0, 0, 16, 16]);
+    assert.equal(arm.match, "asset");
+    const torch = body.rows.find((row) => row.region.asset === "torch_png");
+    assert.equal(torch.match, "path");
+    assert.equal(torch.usage.asset, "torch");
+    assert.equal(torch.region.id, `${at("links.json")}#torch_png`);
+    // The same attachment id in two skins stays two distinct usages.
+    const torsoSkins = body.rows
+      .filter((row) => row.usage?.asset === "torso" && row.region.page === at("links.json"))
+      .map((row) => row.usage.id)
+      .sort();
+    assert.deepEqual(torsoSkins, ["alt/body#torso_alt", "default/body#torso"]);
+    // Two records may name the same rectangle: both rows stay distinct and
+    // report how many regions share that rectangle.
+    const sharedRows = body.rows.filter((row) => row.region.asset === "torso");
+    assert.deepEqual(
+      [...new Set(sharedRows.map((row) => row.region.id))].sort(),
+      [`${at("links.json")}#torso`, `${at("shared.json")}#torso`],
+    );
+    for (const row of sharedRows) assert.equal(row.region.shared_rect, 2);
+    const unused = body.rows.find((row) => row.unused === true);
+    assert.equal(unused.region.asset, "leg");
+    assert.equal(unused.usage, null);
+    assert.equal(unused.match, null);
+    // The one document read is a snapshot at the current revision, never a write.
+    assert.equal(body.document.revision, 0);
+    assert.equal(envelope(results, 3).revision, 0);
+    assert.ok(results.sizes.get(2) < 8192, `links reply ${results.sizes.get(2)} B`);
+  });
+
+  test("walks the usage side by slot, bone and attachment", () => {
+    const results = runStdio(root, [
+      openCalls(),
+      [2, "animator_atlas", { operation: "links", paths: both, bone: "arm" }],
+      [3, "animator_atlas", { operation: "links", paths: both, slot: "hand_slot" }],
+      [4, "animator_atlas", { operation: "links", paths: both, attachment: "torch" }],
+      [5, "animator_atlas", { operation: "links", paths: both, bone: "root" }],
+    ]);
+    const boneArm = envelope(results, 2);
+    assert.equal(boneArm.direction, "usages");
+    assert.equal(boneArm.total, 1);
+    assert.equal(boneArm.rows[0].usage.id, "default/arm_slot#arm");
+    assert.equal(boneArm.rows[0].region.asset, "arm");
+    const hand = envelope(results, 3);
+    assert.equal(hand.total, 2);
+    assert.deepEqual(
+      hand.rows.map((row) => [row.usage.attachment, row.match]).sort(),
+      [["crate", "asset"], ["torch", "path"]],
+    );
+    for (const row of hand.rows) assert.equal(row.usage.bone, "hip");
+    const torch = envelope(results, 4);
+    assert.equal(torch.total, 1);
+    assert.equal(torch.rows[0].usage.id, "alt/hand_slot#torch");
+    assert.match(torch.rows[0].region.id, /#torch_png$/);
+    // One bone can own two slots across two skins: both usages are reported.
+    const everyBone = envelope(results, 5);
+    assert.equal(everyBone.total, 4);
+    assert.deepEqual(
+      [...new Set(everyBone.rows.map((row) => row.usage.id))].sort(),
+      ["alt/body#torso_alt", "default/body#torso"],
+    );
+    assert.equal(everyBone.summary.usages, 2);
+  });
+
+  test("filters, counts and pages without repeating or mutating a region", () => {
+    const results = runStdio(root, [
+      openCalls(),
+      [2, "animator_atlas", { operation: "links", paths: both, cursor: 0, limit: 2 }],
+      [3, "animator_atlas", { operation: "links", paths: both, cursor: 2, limit: 2 }],
+      [4, "animator_atlas", { operation: "links", paths: both, cursor: 6, limit: 2 }],
+      [5, "animator_atlas", { operation: "links", paths: both, unused: true }],
+      [6, "animator_atlas", { operation: "links", paths: both, unused: false }],
+      [7, "animator_atlas", { operation: "links", paths: both, query: "torso" }],
+      [8, "animator_atlas", { operation: "links", paths: both, regions: [`${at("shared.json")}#leg`] }],
+      [9, "animator_inspect", {}],
+    ]);
+    const first = envelope(results, 2);
+    assert.equal(first.total, 8);
+    assert.equal(first.returned, 2);
+    assert.equal(first.next_cursor, 2);
+    assert.equal(first.truncated, true);
+    assert.ok(results.sizes.get(2) < 2048, `links page ${results.sizes.get(2)} B`);
+    const second = envelope(results, 3);
+    assert.deepEqual(second.rows.map((row) => row.region.asset), ["torch_png", "torso"]);
+    assert.equal(second.cursor, 2);
+    const last = envelope(results, 4);
+    assert.deepEqual(last.rows.map((row) => row.region.asset), ["torso", "torso"]);
+    assert.equal(last.next_cursor, null);
+    const unused = envelope(results, 5);
+    assert.equal(unused.total, 1);
+    assert.equal(unused.rows[0].unused, true);
+    assert.equal(unused.summary.unused_regions, 1);
+    const used = envelope(results, 6);
+    assert.equal(used.total, 7);
+    assert.equal(used.rows.some((row) => row.unused === true), false);
+    assert.equal(used.summary.unused_regions, 1);
+    const torso = envelope(results, 7);
+    assert.equal(torso.total, 4);
+    assert.equal(new Set(torso.rows.map((row) => row.region.id)).size, 2);
+    const named = envelope(results, 8);
+    assert.equal(named.total, 1);
+    assert.equal(named.rows[0].region.id, `${at("shared.json")}#leg`);
+    assert.equal(named.rows[0].unused, true);
+    assert.equal(envelope(results, 9).revision, 0);
+  });
+
+  test("refuses a missing document and an impossible selection", () => {
+    const results = runStdio(root, [
+      [1, "animator_atlas", { operation: "links", paths: both }],
+      openCalls(2),
+      [3, "animator_atlas", { operation: "links", paths: both, attachment: "ghost" }],
+      [4, "animator_atlas", { operation: "links", paths: both, attachment: "hitbox" }],
+      [5, "animator_atlas", { operation: "links", paths: both, unused: true, slot: "body" }],
+      [6, "animator_atlas", { operation: "links", paths: both, regions: [`${at("shared.json")}#leg`], query: "leg" }],
+      [7, "animator_atlas", { operation: "links", paths: both, limit: 33 }],
+      [8, "animator_atlas", { operation: "links", paths: both, regions: Array.from({ length: 13 }, () => `${at("shared.json")}#leg`) }],
+      [9, "animator_atlas", { operation: "links", paths: both, slot: "not an id" }],
+      [10, "animator_atlas", { operation: "links", paths: both, cursor: 99 }],
+      [11, "animator_atlas", { operation: "links", paths: both, cell_width: 128 }],
+      [12, "animator_atlas", { operation: "links", paths: both, regions: [`${at("shared.json")}#missing`] }],
+    ]);
+    const expected = [
+      [1, "not_loaded"],
+      [3, "not_found"],
+      [4, "not_found"],
+      [5, "invalid_argument"],
+      [6, "invalid_argument"],
+      [7, "invalid_argument"],
+      [8, "too_many_regions"],
+      [9, "invalid_argument"],
+      [10, "cursor_out_of_range"],
+      [11, "invalid_argument"],
+      [12, "unknown_region"],
+    ];
+    assert.equal(envelope(results, 2).ok, true);
+    for (const [id, code] of expected) {
+      const body = envelope(results, id);
+      assert.equal(body.ok, false, `call ${id} should refuse`);
+      assert.equal(body.error.code, code, `call ${id}: ${JSON.stringify(body.error)}`);
+      assert.ok(results.sizes.get(id) < 1024, `call ${id} reply ${results.sizes.get(id)} B`);
+    }
+  });
 });

@@ -80,7 +80,7 @@ host sets these; no tool argument chooses the executable or the root.
 | `image-labels.mjs` | PNG reader/writer, 5x7 label font and the caption bands a storyboard cell or a comparison sheet composes around artwork, plus the crop and onion detail renderers |
 | `image-alpha.mjs` | Independent PNG alpha coverage for standalone conversion: header bounds, row-major decoding with `node:zlib`, explicit-region checks and the conversion cap |
 | `assets.mjs` | Standalone `animator_assets`: project-relative listing, binding, byte replacement, region checks, unbinding and alpha-extracted image-to-mesh conversion over the shared project guards |
-| `atlas.mjs` | Standalone `animator_atlas`: bounded summaries, region pages, search and one labelled PNG preview over project atlas records, with the shared project guards, trim and quarter-turn reconstruction and measured alpha |
+| `atlas.mjs` | Standalone `animator_atlas`: bounded summaries, region pages, search, one labelled PNG preview over project atlas records, and a read-only bidirectional region-to-attachment join across skins, with the shared project guards, trim and quarter-turn reconstruction and measured alpha |
 | `frame-selection.mjs` | Representative frame selection for `animator_storyboard`: category mapping over summary peaks, motion-report findings and contact windows, an even-context reservation and a bounded cell budget |
 | `tools.json` | The single copy of the twenty-two `tools/list` definitions |
 | `tests/` | Node test suites, including the optional external-oracle parity check |
@@ -3582,8 +3582,10 @@ A packed atlas is a sheet plus one `avengine.texture-atlas` JSON record. The
 editor downloads that pair from the Project menu; standalone `animator_atlas`
 reads the same record from project files, under the same
 `AVENGINE_ANIMATOR_MCP_PROJECT_ROOT` guard and the same relative-path rules as
-`animator_project` and `animator_assets`. It is read-only: no document is
-opened, no revision moves, and no rig snapshot is returned.
+`animator_project` and `animator_assets`. The record actions are read-only: no
+document is opened, no revision moves, and no rig snapshot is returned. The
+`links` action is the one exception: it reads the already-open document with
+one read-only `animator_inspect` snapshot and never writes a revision either.
 
 A region is identified by its asset id inside one sheet, never by a file name,
 index or coordinate, so a region id is `<record path>#<asset>` and survives a
@@ -3615,6 +3617,31 @@ same rectangle; only the asset id tells them apart.
    `r<quarter turns>` and `t<trim w>x<h>` markers. The text envelope repeats
    those labels with each cell's chip rectangle, art size, alpha block and the
    sheet's `width`, `height`, `bytes` and `sha256`; it never carries pixels.
+4. `{"operation":"links", paths, page?, query?, asset?, regions?, slot?,
+   bone?, attachment?, unused?, cursor?, limit?}` joins the records with the
+   open document's skins in both directions. A row carries a compact `region`
+   side (`id`, `page`, `asset`, `x`, `y`, `width`, `height` and the
+   `shared_rect` count of loaded regions at exactly that rectangle) and a
+   compact `usage` side (`id`, `skin`, `slot`, `bone`, `attachment`, `kind`,
+   `asset` and the attachment's declared `region`), plus `match`. One usage id
+   is `<skin>/<slot>#<attachment>`, because an attachment id may repeat across
+   slot groups, and the record's declared `path` bridges a region whose asset
+   id differs from the rig's (`match: "path"`), after the document's own
+   `textures` declaration. Without `slot`, `bone` or `attachment` the traversal
+   starts at regions and each selected region reports every attachment that
+   draws it, or one `unused: true` row when nothing does; with one of those
+   filters it starts at usages and each selected attachment reports the
+   regions it draws, or one `unresolved: true` row when no loaded record holds
+   a match. `unused: true` keeps only unused regions and `unused: false` drops
+   them; a geometric attachment draws no region and is never a candidate. The
+   reply adds `direction`, `document.revision`, `summary` (`regions`,
+   `usages`, `matched_regions`, `matched_usages`, `unused_regions` and
+   `unresolved_usages`) and the same `total`, `returned`, `cursor`,
+   `next_cursor` and `truncated` paging fields as `regions`. `limit` defaults
+   to 12 and caps at 32 rows, and a page also stops at 16 KiB of serialized
+   rows, so a 78-attachment rig never returns its full join at once. A
+   `slot`, `bone` or `attachment` filter that selects no image attachment is
+   `not_found`, and `links` without an open document is `not_loaded`.
 
 Trim and rotation are reconstructed from the record alone: `rotated` quarter
 turns are undone counter-clockwise, then `trim` is cropped from the
@@ -3637,8 +3664,9 @@ printf '%s\n%s\n%s\n' \
 ```
 
 Bounds, all reported in `limits`: 24 records per call, 8 MiB of metadata and
-16 MiB per sheet, 512 regions per record, 64 region rows and 12 preview cells
-per reply, and a preview PNG under 4 718 592 bytes; a request over a bound is
+16 MiB per sheet, 512 regions per record, 64 region rows, 12 preview cells and
+12 named link regions per reply, 32 link rows within 16 KiB of serialized
+rows, and a preview PNG under 4 718 592 bytes; a request over a bound is
 refused rather than truncated silently. Only PNG sheets are decoded — alpha
 coverage and a preview need pixels, and there is no WebP decoder in Node —
 while a WebP header is still measured for `pages`. The

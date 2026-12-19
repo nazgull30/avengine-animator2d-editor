@@ -4,9 +4,12 @@
 // JSON record. The connected editor reaches that record through its Project
 // menu; the standalone stdio server has no browser, so this module reads the
 // same record from project files below the guarded root that
-// `animator_project` already resolves. Nothing here parses a document: the
-// atlas record is a download, not a document member, so no rig snapshot is
-// needed or returned.
+// `animator_project` already resolves. The record actions read no document at
+// all: the atlas record is a download, not a document member, so no rig
+// snapshot is needed or returned. The `links` action is the one exception: it
+// reads the already-open document through one read-only `animator_inspect`
+// snapshot to join atlas regions with the skin attachments that draw them, and
+// it never writes a revision.
 //
 // The record is the v1 shape plus the optional `trim`, `rotated`, `pivot` and
 // page `assets[]` members the format contract reserves. A region is identified
@@ -27,6 +30,15 @@
 //   labelled RGBA PNG. Each cell carries the asset name, page coordinates,
 //   original dimensions, trim and rotation markers, keeps the artwork's alpha,
 //   and the reply reports per-cell alpha as text next to the image.
+// - `links` joins the loaded atlas records with the open document's skins in
+//   both directions, one bounded page at a time: named or filtered regions to
+//   the attachments that draw them (with an `unused` marker when nothing
+//   does), and the attachments selected by `slot`, `bone` or `attachment` to
+//   the regions they draw (with an `unresolved` marker when no loaded record
+//   holds a match). A match is by asset id, or by the record's declared
+//   source path as an alias, and two regions that share one page rectangle
+//   stay distinct through their stable region ids and a shared-rectangle
+//   count.
 //
 // Paths are never guessed. Every atlas record and every sheet is resolved
 // through the shared project guards in `project.mjs` (relative paths only,
@@ -56,7 +68,7 @@ import {
 export const ATLAS_TOOL_NAME = "animator_atlas";
 
 /** Actions the standalone server implements. */
-export const ATLAS_OPERATIONS = Object.freeze(["pages", "regions", "preview"]);
+export const ATLAS_OPERATIONS = Object.freeze(["pages", "regions", "preview", "links"]);
 
 /** Metadata format this reader understands. */
 export const ATLAS_FORMAT = "avengine.texture-atlas";
@@ -77,6 +89,13 @@ export const MAX_PAGE_REGIONS = 512;
 /** Default and maximum region rows in one `regions` page. */
 export const DEFAULT_REGION_LIMIT = 16;
 export const MAX_REGION_LIMIT = 64;
+/** Default and maximum rows in one `links` page; one row is one match. */
+export const DEFAULT_LINK_LIMIT = 12;
+export const MAX_LINK_LIMIT = 32;
+/** Most regions one `links` call may name explicitly. */
+export const MAX_LINK_REGIONS = 12;
+/** Largest serialized row payload in one `links` page, in bytes. */
+export const MAX_LINK_PAGE_BYTES = 16 * 1024;
 /** Most labelled cells in one preview sheet. */
 export const MAX_PREVIEW_CELLS = 12;
 /** Cell side bounds, in pixels. */
@@ -240,6 +259,35 @@ function pathsOf(args) {
   return paths;
 }
 
+/** One bounded list of explicit region ids, deduplicated in request order. */
+function regionIdsField(value, max, label) {
+  if (!Array.isArray(value) || value.length === 0) {
+    throw new AtlasError("invalid_argument", "regions must be a non-empty array of region ids", {
+      path: "arguments.regions",
+    });
+  }
+  if (value.length > max) {
+    throw new AtlasError(
+      "too_many_regions",
+      `a ${label} holds at most ${max} regions, got ${value.length}`,
+      { path: "arguments.regions", max_cells: max },
+    );
+  }
+  const ids = [];
+  for (const entry of value) {
+    if (typeof entry !== "string" || entry.length === 0 || entry.length > 1200) {
+      throw new AtlasError(
+        "invalid_argument",
+        "each region id must be a non-empty string of at most 1200 characters",
+        { path: "arguments.regions" },
+      );
+    }
+    if (ids.includes(entry)) continue;
+    ids.push(entry);
+  }
+  return ids;
+}
+
 /**
  * Validate one `animator_atlas` argument object.
  *
@@ -294,6 +342,21 @@ export function parseAtlasArguments(args) {
       "cell_height",
       "columns",
     ],
+    links: [
+      "operation",
+      "path",
+      "paths",
+      "page",
+      "query",
+      "asset",
+      "regions",
+      "slot",
+      "bone",
+      "attachment",
+      "unused",
+      "cursor",
+      "limit",
+    ],
   }[operation];
   for (const key of Object.keys(args)) {
     if (!allowed.includes(key)) {
@@ -345,6 +408,44 @@ export function parseAtlasArguments(args) {
   if (args.cursor !== undefined) {
     request.cursor = integerField(args.cursor, "cursor", { min: 0, max: 1_000_000 });
   }
+  if (operation === "links") {
+    for (const key of ["slot", "bone", "attachment"]) {
+      if (args[key] === undefined) continue;
+      if (typeof args[key] !== "string" || !ASSET_ID_PATTERN.test(args[key])) {
+        throw new AtlasError(
+          "invalid_argument",
+          `${key} must match the document id grammar`,
+          { path: `arguments.${key}` },
+        );
+      }
+      request[key] = args[key];
+    }
+    if (args.regions !== undefined) {
+      if (request.page !== undefined || args.query !== undefined || args.asset !== undefined) {
+        throw new AtlasError(
+          "invalid_argument",
+          "name either regions or the page, query and asset filter, not both",
+          { path: "arguments.regions" },
+        );
+      }
+      request.regions = regionIdsField(args.regions, MAX_LINK_REGIONS, "links page");
+    }
+    if (args.unused !== undefined) {
+      request.unused = booleanField(args.unused, "unused");
+      if (request.slot !== undefined || request.bone !== undefined || request.attachment !== undefined) {
+        throw new AtlasError(
+          "invalid_argument",
+          "unused filters regions and cannot combine with slot, bone or attachment",
+          { path: "arguments.unused" },
+        );
+      }
+    }
+    request.limit =
+      args.limit === undefined
+        ? DEFAULT_LINK_LIMIT
+        : integerField(args.limit, "limit", { min: 1, max: MAX_LINK_LIMIT });
+    return request;
+  }
   if (operation === "regions") {
     request.limit =
       args.limit === undefined
@@ -370,30 +471,7 @@ export function parseAtlasArguments(args) {
     request.columns = integerField(args.columns, "columns", { min: 1, max: MAX_PREVIEW_COLUMNS });
   }
   if (args.regions !== undefined) {
-    if (!Array.isArray(args.regions) || args.regions.length === 0) {
-      throw new AtlasError("invalid_argument", "regions must be a non-empty array of region ids", {
-        path: "arguments.regions",
-      });
-    }
-    if (args.regions.length > MAX_PREVIEW_CELLS) {
-      throw new AtlasError(
-        "too_many_regions",
-        `a preview holds at most ${MAX_PREVIEW_CELLS} regions, got ${args.regions.length}`,
-        { path: "arguments.regions", max_cells: MAX_PREVIEW_CELLS },
-      );
-    }
-    request.regions = [];
-    for (const value of args.regions) {
-      if (typeof value !== "string" || value.length === 0 || value.length > 1200) {
-        throw new AtlasError(
-          "invalid_argument",
-          "each region id must be a non-empty string of at most 1200 characters",
-          { path: "arguments.regions" },
-        );
-      }
-      if (request.regions.includes(value)) continue;
-      request.regions.push(value);
-    }
+    request.regions = regionIdsField(args.regions, MAX_PREVIEW_CELLS, "preview");
   }
   return request;
 }
@@ -1265,6 +1343,319 @@ async function regionsCall(root, request) {
   });
 }
 
+/** Parse the JSON text envelope one owner call returned, or `null`. */
+function envelopeOf(result) {
+  if (!isPlainObject(result) || !Array.isArray(result.content)) return null;
+  const first = result.content[0];
+  if (!isPlainObject(first) || typeof first.text !== "string") return null;
+  try {
+    const parsed = JSON.parse(first.text);
+    return isPlainObject(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * One read-only document snapshot for `links`.
+ *
+ * The atlas record is not a document member, so this action reads the already
+ * open document through the ordinary `animator_inspect` snapshot instead of
+ * inventing a second notion of "the open rig". A missing document is
+ * `not_loaded`: nothing is opened and no revision moves.
+ *
+ * @param {{call: Function}} inner Document owner.
+ * @returns {Promise<{revision: number, document: object}>}
+ */
+async function documentSnapshot(inner) {
+  const result = await inner.call("animator_inspect", { mode: "snapshot" });
+  const envelope = envelopeOf(result);
+  if (result?.isError === true || envelope === null || envelope.ok !== true) {
+    const error = isPlainObject(envelope?.error) ? envelope.error : {};
+    const code = typeof error.code === "string" ? error.code : "not_loaded";
+    if (code === "not_loaded") {
+      throw new AtlasError(
+        "not_loaded",
+        "operation links needs an open document; load one with animator_open or animator_project { operation: \"open\" } first",
+        { tool: "animator_inspect" },
+      );
+    }
+    throw new AtlasError(
+      code,
+      typeof error.message === "string" ? error.message : "animator_inspect failed",
+    );
+  }
+  if (!Number.isSafeInteger(envelope.revision) || !isPlainObject(envelope.document)) {
+    throw new AtlasError("internal_error", "animator_inspect returned no document or revision");
+  }
+  return { revision: envelope.revision, document: envelope.document };
+}
+
+/** One comparable path: no leading `./`, forward slashes, no `.` segments. */
+function comparablePath(value) {
+  const normalized = posix.normalize(value.replace(/^\.\//, ""));
+  return normalized === "." ? "" : normalized;
+}
+
+/** Declared document texture paths, keyed by asset id. */
+function texturePathsOf(document) {
+  const paths = new Map();
+  if (!isPlainObject(document.textures)) return paths;
+  for (const [asset, value] of Object.entries(document.textures)) {
+    if (typeof value === "string") paths.set(asset, comparablePath(value));
+  }
+  return paths;
+}
+
+/**
+ * Every image-bearing attachment in every skin, in document order.
+ *
+ * One usage keeps the stable identity `<skin>/<slot>#<attachment>`: attachment
+ * ids repeat across slot groups and skins, so both are part of the identity
+ * rather than context. A geometric attachment carries no `asset` and draws no
+ * atlas region, so it never becomes a link candidate.
+ */
+function rigUsages(document) {
+  const slots = new Map();
+  for (const slot of Array.isArray(document.slots) ? document.slots : []) {
+    if (isPlainObject(slot) && typeof slot.id === "string") slots.set(slot.id, slot);
+  }
+  const usages = [];
+  for (const skin of Array.isArray(document.skins) ? document.skins : []) {
+    if (!isPlainObject(skin) || typeof skin.id !== "string" || !Array.isArray(skin.slots)) continue;
+    for (const group of skin.slots) {
+      if (!isPlainObject(group) || typeof group.slot !== "string") continue;
+      const slot = slots.get(group.slot);
+      const bone = isPlainObject(slot) && typeof slot.bone === "string" ? slot.bone : null;
+      for (const attachment of Array.isArray(group.attachments) ? group.attachments : []) {
+        if (!isPlainObject(attachment) || typeof attachment.id !== "string") continue;
+        const kind = isPlainObject(attachment.kind) ? attachment.kind : null;
+        const kindName = kind !== null && typeof kind.kind === "string" ? kind.kind : null;
+        const asset = kind !== null && typeof kind.asset === "string" ? kind.asset : null;
+        const region =
+          kind !== null &&
+          Array.isArray(kind.region) &&
+          kind.region.length === 4 &&
+          kind.region.every((value) => Number.isSafeInteger(value))
+            ? [...kind.region]
+            : null;
+        usages.push({
+          id: `${skin.id}/${group.slot}#${attachment.id}`,
+          skin: skin.id,
+          slot: group.slot,
+          bone,
+          attachment: attachment.id,
+          kind: kindName,
+          asset,
+          region,
+        });
+      }
+    }
+  }
+  return usages;
+}
+
+/**
+ * How one attachment refers to one atlas region: by asset id or by alias path.
+ *
+ * `asset` is the direct case. `path` is the alias case: the record names the
+ * region's original source file while the rig names an asset id, so the
+ * declared document texture path or the record's own `path` member bridges the
+ * two. An undeclared path and a geometric attachment never match.
+ */
+function regionMatch(region, usage, texturePaths) {
+  if (usage.asset === null) return null;
+  if (region.asset === usage.asset) return "asset";
+  const declared = texturePaths.get(usage.asset) ?? null;
+  const regionPath = region.path === null ? null : comparablePath(region.path);
+  if (regionPath !== null) {
+    if (regionPath === usage.asset) return "path";
+    if (declared !== null && regionPath === declared) return "path";
+  }
+  if (declared !== null && comparablePath(region.asset) === declared) return "path";
+  return null;
+}
+
+/** How many loaded regions occupy exactly one page rectangle. */
+function sharedRects(pages) {
+  const counts = new Map();
+  for (const page of pages) {
+    for (const region of page.regions) {
+      const key = `${region.x}:${region.y}:${region.width}:${region.height}`;
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+    }
+  }
+  return counts;
+}
+
+/** The compact region side of one link row. */
+function linkRegionSide(page, region, shared) {
+  return {
+    id: regionId(page, region),
+    page: page.path,
+    asset: region.asset,
+    x: region.x,
+    y: region.y,
+    width: region.width,
+    height: region.height,
+    shared_rect: shared,
+  };
+}
+
+/** The compact attachment side of one link row. */
+function linkUsageSide(usage) {
+  return {
+    id: usage.id,
+    skin: usage.skin,
+    slot: usage.slot,
+    bone: usage.bone,
+    attachment: usage.attachment,
+    kind: usage.kind,
+    asset: usage.asset,
+    region: usage.region,
+  };
+}
+
+/**
+ * One bounded page of region-to-usage matches, read in either direction.
+ *
+ * Without `slot`, `bone` or `attachment` the traversal starts at regions: each
+ * selected region reports every attachment that draws it, or one `unused` row
+ * when nothing does. With one of those filters it starts at usages: each
+ * selected attachment reports the regions it draws, or one `unresolved` row
+ * when none of the loaded records holds a match. Both directions accept the
+ * same region filters, page from the same integer `cursor`, and never write a
+ * revision.
+ */
+async function linksCall(root, request, inner) {
+  const pages = await loadPages(root, request.paths);
+  const snapshot = await documentSnapshot(inner);
+  const texturePaths = texturePathsOf(snapshot.document);
+  const usages = rigUsages(snapshot.document).filter((usage) => usage.asset !== null);
+  const shared = sharedRects(pages);
+  const rectKey = (region) => `${region.x}:${region.y}:${region.width}:${region.height}`;
+  const candidates =
+    request.regions === undefined
+      ? collectRegions(pages, request)
+      : request.regions.map((id) => regionById(pages, id));
+  const selected =
+    request.slot === undefined && request.bone === undefined && request.attachment === undefined
+      ? null
+      : usages.filter(
+          (usage) =>
+            (request.slot === undefined || usage.slot === request.slot) &&
+            (request.bone === undefined || usage.bone === request.bone) &&
+            (request.attachment === undefined || usage.attachment === request.attachment),
+        );
+  if (selected !== null && selected.length === 0) {
+    const filters = [];
+    for (const key of ["slot", "bone", "attachment"]) {
+      if (request[key] !== undefined) filters.push(`${key} ${request[key]}`);
+    }
+    throw new AtlasError(
+      "not_found",
+      `no image attachment belongs to ${filters.join(", ")}`,
+      { filters },
+    );
+  }
+  const rows = [];
+  const matchedRegions = new Set();
+  const matchedUsages = new Set();
+  let unusedRegions = 0;
+  if (selected === null) {
+    for (const { page, region } of candidates) {
+      const side = linkRegionSide(page, region, shared.get(rectKey(region)));
+      const matches = [];
+      for (const usage of usages) {
+        const match = regionMatch(region, usage, texturePaths);
+        if (match !== null) matches.push({ usage, match });
+      }
+      if (matches.length === 0) {
+        unusedRegions += 1;
+        if (request.unused !== false) {
+          rows.push({ region: side, usage: null, match: null, unused: true });
+        }
+        continue;
+      }
+      if (request.unused === true) continue;
+      matchedRegions.add(regionId(page, region));
+      for (const { usage, match } of matches) {
+        matchedUsages.add(usage.id);
+        rows.push({ region: side, usage: linkUsageSide(usage), match });
+      }
+    }
+  } else {
+    for (const usage of selected) {
+      let matched = false;
+      for (const { page, region } of candidates) {
+        const match = regionMatch(region, usage, texturePaths);
+        if (match === null) continue;
+        matched = true;
+        matchedRegions.add(regionId(page, region));
+        matchedUsages.add(usage.id);
+        rows.push({
+          region: linkRegionSide(page, region, shared.get(rectKey(region))),
+          usage: linkUsageSide(usage),
+          match,
+        });
+      }
+      if (!matched) {
+        rows.push({ region: null, usage: linkUsageSide(usage), match: null, unresolved: true });
+      }
+    }
+  }
+  const cursor = request.cursor ?? 0;
+  if (cursor > rows.length) {
+    throw new AtlasError(
+      "cursor_out_of_range",
+      `cursor ${cursor} is past the ${rows.length} matching links`,
+      { path: "arguments.cursor", total: rows.length },
+    );
+  }
+  const page = [];
+  let bytes = 2;
+  for (let index = cursor; index < rows.length; index += 1) {
+    if (page.length >= request.limit) break;
+    const row = rows[index];
+    const size = Buffer.byteLength(JSON.stringify(row), "utf8") + (page.length === 0 ? 0 : 1);
+    if (page.length > 0 && bytes + size > MAX_LINK_PAGE_BYTES) break;
+    page.push(row);
+    bytes += size;
+  }
+  const next = cursor + page.length;
+  const considered = selected === null ? usages.length : selected.length;
+  return succeed({
+    operation: "links",
+    direction: selected === null ? "regions" : "usages",
+    document: { revision: snapshot.revision },
+    pages: pages.map((entry) => ({
+      page: entry.path,
+      size: entry.size,
+      regions: entry.regions.length,
+    })),
+    rows: page,
+    total: rows.length,
+    returned: page.length,
+    cursor,
+    next_cursor: next < rows.length ? next : null,
+    truncated: next < rows.length,
+    summary: {
+      regions: candidates.length,
+      usages: considered,
+      matched_regions: matchedRegions.size,
+      matched_usages: matchedUsages.size,
+      unused_regions: selected === null ? unusedRegions : candidates.length - matchedRegions.size,
+      unresolved_usages: considered - matchedUsages.size,
+    },
+    limits: limitsOf({
+      default_link_limit: DEFAULT_LINK_LIMIT,
+      max_link_limit: MAX_LINK_LIMIT,
+      max_link_regions: MAX_LINK_REGIONS,
+      max_link_page_bytes: MAX_LINK_PAGE_BYTES,
+    }),
+  });
+}
+
 /** One labelled preview sheet from selected regions. */
 async function previewCall(root, request) {
   const pages = await loadPages(root, request.paths);
@@ -1449,6 +1840,7 @@ export function composeAtlas(owner, { env = process.env } = {}) {
     }
     if (request.operation === "pages") return pagesCall(root, request);
     if (request.operation === "regions") return regionsCall(root, request);
+    if (request.operation === "links") return linksCall(root, request, inner);
     return previewCall(root, request);
   }
 
