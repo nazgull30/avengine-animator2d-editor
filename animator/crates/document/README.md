@@ -116,9 +116,11 @@ RON:
   joint's authored fields and nothing else; an omitted field stays as it is.
   With `keep_world` every direct child is re-solved so its sampled world, and
   therefore its chain, does not move: at the base pose, at the bind pose and at
-  every reference time of a clip that does not itself animate the edited joint
-  (a clip that animates it leaves its sampled world unchanged, so it needs no
-  compensation). A frame whose compensation would need shear or a singular
+  every reference time of every clip. A clip that keys every channel the edit
+  changes, for the edited joint and its direct children, leaves those tracks
+  byte-identical; a clip that leaves a changed channel unkeyed gains keys at
+  its reference times so the child's authored fallback cannot drift. A frame
+  whose compensation would need shear or a singular
   parent frame is refused atomically, and a locked bone or track is still
   refused. One undiscovered gap: `length` can be set but not cleared, because
   an omitted field means "leave as it is".

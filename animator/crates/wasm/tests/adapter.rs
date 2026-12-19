@@ -380,17 +380,22 @@ fn dark_slot_tint_layers_and_lock_roundtrip_through_the_adapter() {
         assert_eq!(keyed["revision"], revision + 1);
     }
 
-    let sampled = parse(&animator.sample_json(
-        r#"{"clip":"wave","pose":null,"skin":"orbit","time_s":0.5}"#,
-    ));
+    let sampled =
+        parse(&animator.sample_json(r#"{"clip":"wave","pose":null,"skin":"orbit","time_s":0.5}"#));
     let chest = sampled["sample"]["slots"]
         .as_array()
         .unwrap()
         .iter()
         .find(|slot| slot["id"] == "slot.chest")
         .expect("chest slot");
-    assert_eq!(chest["tint"], serde_json::json!({"r":0.9,"g":0.4,"b":0.2,"a":1.0}));
-    assert_eq!(chest["dark_tint"], serde_json::json!({"r":0.2,"g":0.0,"b":0.4,"a":1.0}));
+    assert_eq!(
+        chest["tint"],
+        serde_json::json!({"r":0.9,"g":0.4,"b":0.2,"a":1.0})
+    );
+    assert_eq!(
+        chest["dark_tint"],
+        serde_json::json!({"r":0.2,"g":0.0,"b":0.4,"a":1.0})
+    );
 
     let lock = r#"{"base_revision":3,"command":{"type":"set_locked_color_keys","keys":[{"clip":"wave","slot":"slot.chest","layer":"dark","time_s":0.5}]}}"#;
     assert_eq!(parse(&animator.apply_command_json(lock))["revision"], 4);
@@ -400,10 +405,12 @@ fn dark_slot_tint_layers_and_lock_roundtrip_through_the_adapter() {
     ));
     assert_eq!(refused["ok"], false);
     assert_eq!(refused["error"]["code"], "invalid_argument");
-    assert!(refused["error"]["message"]
-        .as_str()
-        .unwrap()
-        .contains("set_locked_color_keys"));
+    assert!(
+        refused["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("set_locked_color_keys")
+    );
 
     // A reset refuses the locked key, so it is refused before the unlock.
     let refused_reset = parse(&animator.apply_command_json(
@@ -432,7 +439,10 @@ fn dark_slot_tint_layers_and_lock_roundtrip_through_the_adapter() {
         .as_array()
         .unwrap();
     assert_eq!(tracks.len(), 2);
-    assert_eq!(snapshot["document"]["locked_color_keys"][0]["layer"], "Dark");
+    assert_eq!(
+        snapshot["document"]["locked_color_keys"][0]["layer"],
+        "Dark"
+    );
 
     let unlock = r#"{"base_revision":4,"command":{"type":"set_locked_color_keys","keys":[]}}"#;
     assert_eq!(parse(&animator.apply_command_json(unlock))["revision"], 5);
@@ -452,9 +462,8 @@ fn dark_slot_tint_layers_and_lock_roundtrip_through_the_adapter() {
         reset_snapshot["document"]["clips"][0].get("color_tracks"),
         None
     );
-    let after_reset = parse(&animator.sample_json(
-        r#"{"clip":"wave","pose":null,"skin":"orbit","time_s":0.5}"#,
-    ));
+    let after_reset =
+        parse(&animator.sample_json(r#"{"clip":"wave","pose":null,"skin":"orbit","time_s":0.5}"#));
     let chest = after_reset["sample"]["slots"]
         .as_array()
         .unwrap()
@@ -485,7 +494,12 @@ fn shear_key_edit_lock_and_ron_reimport_preserve_the_channel() {
     ));
     assert_eq!(refused["ok"], false);
     assert_eq!(refused["error"]["code"], "invalid_argument");
-    assert!(refused["error"]["message"].as_str().unwrap().contains("Shear"));
+    assert!(
+        refused["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("Shear")
+    );
 
     let exported = parse(&animator.export_ron());
     let ron = exported["document"].as_str().unwrap();
@@ -501,7 +515,10 @@ fn shear_key_edit_lock_and_ron_reimport_preserve_the_channel() {
         .find(|track| track["node"] == "chest")
         .expect("chest track");
     assert_eq!(chest["shear"][0]["time_s"], 0.5);
-    assert_eq!(chest["shear"][0]["value"], serde_json::json!({"x":0.25,"y":-0.5}));
+    assert_eq!(
+        chest["shear"][0]["value"],
+        serde_json::json!({"x":0.25,"y":-0.5})
+    );
     assert_eq!(snapshot["document"]["locked_keys"][0]["channel"], "shear");
 }
 
@@ -3232,7 +3249,10 @@ fn balance_query_uses_evaluated_pose_and_reports_missing_data_honestly() {
         base["report"]["center_of_mass"]["center"],
         serde_json::json!({ "x": 0.0, "y": 75.0 })
     );
-    assert_eq!(base["report"]["support_points"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        base["report"]["support_points"].as_array().unwrap().len(),
+        2
+    );
     assert_eq!(
         base["report"]["support_region"],
         serde_json::json!([{ "x": -60.0, "y": -100.0 }, { "x": 60.0, "y": -100.0 }])
@@ -3256,9 +3276,8 @@ fn balance_query_uses_evaluated_pose_and_reports_missing_data_honestly() {
     let unknown_clip = parse(&animator.balance_json(r#"{"clip":"missing","time_s":0.5}"#));
     assert_eq!(unknown_clip["error"]["code"], "balance_error");
     assert_eq!(unknown_clip["error"]["kind"], "sample_error");
-    let unknown_field = parse(
-        &animator.balance_json(r#"{"clip":"sway","time_s":0.5,"node":"root"}"#),
-    );
+    let unknown_field =
+        parse(&animator.balance_json(r#"{"clip":"sway","time_s":0.5,"node":"root"}"#));
     assert_eq!(unknown_field["error"]["code"], "parse_error");
 
     // Orbit has no segment masses or support points: report the first shared
@@ -3390,10 +3409,7 @@ fn path_deformation_commands_round_trip_through_the_adapter() {
     // Stepped interpolation is carried through, and an out-of-range point is a
     // stable command error that leaves the revision untouched.
     let stepped = r#"{"base_revision":2,"command":{"type":"set_path_deform_key","clip":"idle","constraint":"chain_on_path","time_s":0.5,"offsets":[{"point":3,"offset":{"x":0.0,"y":-1.0}}],"interpolation":{"mode":"stepped"}}}"#;
-    assert_eq!(
-        parse(&animator.apply_command_json(stepped))["revision"],
-        3
-    );
+    assert_eq!(parse(&animator.apply_command_json(stepped))["revision"], 3);
     let bad = parse(&animator.apply_command_json(
         r#"{"base_revision":3,"command":{"type":"set_path_deform_key","clip":"idle","constraint":"chain_on_path","time_s":0.75,"offsets":[{"point":9,"offset":{"x":0.0,"y":0.0}}]}}"#,
     ));
@@ -3629,7 +3645,8 @@ const MOTION_REPORT_JSON: &str = r#"{
 }"#;
 
 const FLAWED_RON: &str = include_str!("../../../../reference/motion-quality/flawed/animator.ron");
-const STYLIZED_RON: &str = include_str!("../../../../reference/motion-quality/stylized/animator.ron");
+const STYLIZED_RON: &str =
+    include_str!("../../../../reference/motion-quality/stylized/animator.ron");
 
 fn check_state(report: &Value, check: &str) -> String {
     report["checks"]
@@ -3705,11 +3722,13 @@ fn motion_report_measures_flawed_fixture_and_marks_absent_checks() {
         frame,
         (ground["time_s"].as_f64().unwrap() * 24.0).round() as u64
     );
-    assert!(report["affected_frames"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|value| value.as_u64() == Some(frame)));
+    assert!(
+        report["affected_frames"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|value| value.as_u64() == Some(frame))
+    );
     assert_eq!(ground["intentional"], Value::Null);
 
     // Stylized intent is annotated, never deleted: the same evidence carries
@@ -3745,7 +3764,10 @@ fn motion_report_measures_flawed_fixture_and_marks_absent_checks() {
         .expect("annotated finding");
     assert_eq!(accepted_ground["severity"], "error");
     assert_eq!(accepted_ground["value"], ground["value"]);
-    assert_eq!(accepted_ground["intentional"]["reason"], "authored floor contact");
+    assert_eq!(
+        accepted_ground["intentional"]["reason"],
+        "authored floor contact"
+    );
     assert_eq!(accepted_ground["intentional"]["stylization"], true);
     assert_eq!(accepted["report"]["intentional_finding_count"], 1);
 
@@ -3766,13 +3788,15 @@ fn motion_report_uses_real_mesh_and_support_evidence_when_asked() {
     let before = parse(&animator.snapshot_json());
 
     let absent = parse(
-        &animator.motion_report_json(
-            r#"{"clip":"sway","pose":null,"skin":"default","sample_count":5}"#,
-        ),
+        &animator
+            .motion_report_json(r#"{"clip":"sway","pose":null,"skin":"default","sample_count":5}"#),
     );
     assert_eq!(absent["ok"], true, "{absent}");
     assert_eq!(absent["report"]["findings"].as_array().unwrap().len(), 0);
-    assert_eq!(check_state(&absent["report"], "collisions"), "not_configured");
+    assert_eq!(
+        check_state(&absent["report"], "collisions"),
+        "not_configured"
+    );
     assert_eq!(check_state(&absent["report"], "balance"), "not_configured");
 
     let measured = parse(&animator.motion_report_json(
@@ -3847,4 +3871,182 @@ fn motion_report_rejects_invalid_members_without_writing() {
 
     assert_eq!(parse(&animator.snapshot_json()), before);
     assert_eq!(animator.revision(), 0.0);
+}
+
+/// Sample one node's world through the adapter's `sample_json` envelope.
+fn sampled_world(
+    animator: &AnimatorWasm,
+    skin: &str,
+    node: &str,
+    clip: Option<&str>,
+    time_s: f64,
+) -> Value {
+    let request = match clip {
+        Some(clip) => format!(r#"{{"clip":"{clip}","skin":"{skin}","time_s":{time_s}}}"#),
+        None => format!(r#"{{"skin":"{skin}","time_s":{time_s}}}"#),
+    };
+    let sample = parse(&animator.sample_json(&request));
+    assert_eq!(sample["ok"], true, "{sample}");
+    sample["sample"]["nodes"]
+        .as_array()
+        .expect("nodes sample")
+        .iter()
+        .find(|entry| entry["id"] == node)
+        .unwrap_or_else(|| panic!("node {node} sampled"))["world"]
+        .clone()
+}
+
+/// Apply one command envelope at `base_revision` through the adapter.
+fn apply_command(animator: &mut AnimatorWasm, base_revision: f64, command: &str) -> Value {
+    parse(&animator.apply_command_json(&format!(
+        r#"{{"base_revision":{base_revision},"command":{command}}}"#
+    )))
+}
+
+/// Apply one command envelope at the adapter's current revision.
+fn apply_next(animator: &mut AnimatorWasm, command: &str) -> Value {
+    let base_revision = animator.revision();
+    apply_command(animator, base_revision, command)
+}
+
+/// Undo the last accepted edit at the adapter's current revision.
+fn undo_next(animator: &mut AnimatorWasm) -> Value {
+    let base_revision = animator.revision();
+    parse(&animator.undo(base_revision))
+}
+
+fn assert_affine_close(actual: &Value, expected: &Value, context: &str) {
+    for field in ["m11", "m12", "m21", "m22", "tx", "ty"] {
+        let a = actual[field].as_f64().expect("affine member");
+        let b = expected[field].as_f64().expect("affine member");
+        let tolerance = 1e-9 * (1.0 + a.abs().max(b.abs()));
+        assert!((a - b).abs() <= tolerance, "{context}: {field} {a} != {b}");
+    }
+}
+
+#[test]
+fn skeleton_command_contract_reaches_the_adapter_atomically() {
+    let mut animator = AnimatorWasm::new();
+    assert_eq!(parse(&animator.load_json(ORBIT_JSON))["ok"], true);
+    let empty = parse(&animator.snapshot_json())["document"].clone();
+
+    // `set_node_pose` with `keep_world` re-solves the child at the base pose
+    // and inside the clip that animates an ancestor, under a transformed parent.
+    let child_base = sampled_world(&animator, "orbit", "forearm.L", None, 0.0);
+    let child_wave = sampled_world(&animator, "orbit", "forearm.L", Some("wave"), 0.25);
+    let pose = apply_next(
+        &mut animator,
+        r#"{"type":"set_node_pose","node":"upper_arm.L","local":{"translation":{"x":-47.0,"y":60.0},"rotation_rad":-0.2,"scale":{"x":1.0,"y":1.0}},"keep_world":true}"#,
+    );
+    assert_eq!(pose["ok"], true, "{pose}");
+    assert_eq!(pose["revision"], 1);
+    assert_affine_close(
+        &sampled_world(&animator, "orbit", "forearm.L", None, 0.0),
+        &child_base,
+        "keep_world pose base",
+    );
+    assert_affine_close(
+        &sampled_world(&animator, "orbit", "forearm.L", Some("wave"), 0.25),
+        &child_wave,
+        "keep_world pose clip",
+    );
+    let undone = undo_next(&mut animator);
+    assert_eq!(undone["ok"], true, "{undone}");
+    assert_eq!(parse(&animator.snapshot_json())["document"], empty);
+
+    // `set_node_parent` with `keep_world` compensates the moved subtree under a
+    // rotated new parent at every reference frame.
+    let mover_base = sampled_world(&animator, "orbit", "forearm.L", None, 0.0);
+    let mover_wave = sampled_world(&animator, "orbit", "forearm.L", Some("wave"), 0.5);
+    let reparent = apply_next(
+        &mut animator,
+        r#"{"type":"set_node_parent","node":"forearm.L","parent":"upper_arm.R","keep_world":true}"#,
+    );
+    assert_eq!(reparent["ok"], true, "{reparent}");
+    assert_affine_close(
+        &sampled_world(&animator, "orbit", "forearm.L", None, 0.0),
+        &mover_base,
+        "keep_world reparent base",
+    );
+    assert_affine_close(
+        &sampled_world(&animator, "orbit", "forearm.L", Some("wave"), 0.5),
+        &mover_wave,
+        "keep_world reparent clip",
+    );
+    assert_eq!(undo_next(&mut animator)["ok"], true);
+    assert_eq!(parse(&animator.snapshot_json())["document"], empty);
+
+    // `add_node` places one joint under an existing parent in one revision.
+    let added = apply_next(
+        &mut animator,
+        r#"{"type":"add_node","id":"finger.L","name":"Finger","parent":"upper_arm.L","local":{"translation":{"x":0.0,"y":-40.0},"rotation_rad":0.0,"scale":{"x":1.0,"y":1.0}},"length":4.0}"#,
+    );
+    assert_eq!(added["ok"], true, "{added}");
+    let document = parse(&animator.snapshot_json())["document"].clone();
+    let finger = document["skeleton"]["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["id"] == "finger.L")
+        .expect("added joint");
+    assert_eq!(finger["parent"], "upper_arm.L");
+    assert_eq!(finger["length"], 4.0);
+    assert_eq!(undo_next(&mut animator)["ok"], true);
+    assert_eq!(parse(&animator.snapshot_json())["document"], empty);
+
+    // `set_attachment_pivot` moves only one attachment's artwork.
+    let pivot = apply_next(
+        &mut animator,
+        r#"{"type":"set_attachment_pivot","slot":"slot.upper_arm.L","attachment":"orbit.upper_arm.L","pivot":{"offset":{"x":4.0,"y":5.0},"rotation_rad":0.2}}"#,
+    );
+    assert_eq!(pivot["ok"], true, "{pivot}");
+    let document = parse(&animator.snapshot_json())["document"].clone();
+    assert_eq!(document["skeleton"], empty["skeleton"]);
+    assert_eq!(
+        document["skins"][0]["slots"][4]["attachments"][0]["pivot"],
+        serde_json::json!({"offset":{"x":4.0,"y":5.0},"rotation_rad":0.2})
+    );
+    assert_eq!(undo_next(&mut animator)["ok"], true);
+    assert_eq!(parse(&animator.snapshot_json())["document"], empty);
+
+    // A locked bone refuses the edit and leaves revision and history untouched.
+    let locked = apply_next(
+        &mut animator,
+        r#"{"type":"set_locked_bones","nodes":["upper_arm.L"]}"#,
+    );
+    assert_eq!(locked["ok"], true, "{locked}");
+    let before_refusal = parse(&animator.snapshot_json());
+    let refused = apply_next(
+        &mut animator,
+        r#"{"type":"set_node_pose","node":"upper_arm.L","local":{"translation":{"x":0.0,"y":0.0},"rotation_rad":0.0,"scale":{"x":1.0,"y":1.0}}}"#,
+    );
+    assert_eq!(refused["ok"], false);
+    assert_eq!(refused["error"]["code"], "invalid_argument");
+    assert_eq!(parse(&animator.snapshot_json()), before_refusal);
+    assert_eq!(undo_next(&mut animator)["ok"], true);
+    assert_eq!(parse(&animator.snapshot_json())["document"], empty);
+}
+
+#[test]
+fn slot_default_attachment_contract_reaches_the_adapter() {
+    let mut animator = AnimatorWasm::new();
+    assert_eq!(parse(&animator.load_json(RIG_JSON))["ok"], true);
+    let empty = parse(&animator.snapshot_json())["document"].clone();
+    let selected = apply_next(
+        &mut animator,
+        r#"{"type":"set_slot_default_attachment","slot":"arm_slot","attachment":"hand_circle"}"#,
+    );
+    assert_eq!(selected["ok"], true, "{selected}");
+    let document = parse(&animator.snapshot_json())["document"].clone();
+    let slot = document["slots"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["id"] == "arm_slot")
+        .expect("slot exists");
+    assert_eq!(slot["default_attachment"], "hand_circle");
+    assert_eq!(document["skins"], empty["skins"]);
+    assert_eq!(document["skeleton"], empty["skeleton"]);
+    assert_eq!(undo_next(&mut animator)["ok"], true);
+    assert_eq!(parse(&animator.snapshot_json())["document"], empty);
 }

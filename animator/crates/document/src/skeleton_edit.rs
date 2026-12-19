@@ -12,8 +12,9 @@
 //! - `set_node_pose` rewrites one joint's `local`, `rest` and `length` without
 //!   touching any other document byte. With `keep_world` the direct children are
 //!   re-solved so their sampled worlds, and therefore their chains, do not move:
-//!   at the base pose, at the bind pose and at every reference time of a clip
-//!   that does not itself animate the edited joint.
+//!   at the base pose, at the bind pose and at every reference time of every
+//!   clip. A clip that keys every edited channel leaves the child byte-identical;
+//!   a clip that leaves a changed channel unkeyed gains the compensation keys.
 //! - `mirror_nodes` mirrors the base-pose `local` of every selected joint exactly
 //!   like the editor's `RigSetup.mirrorRig`, with an explicit `rest` policy.
 //! - `set_attachment_pivot` rewrites only one attachment's pivot, so the drawn
@@ -129,19 +130,13 @@ pub(crate) fn set_node_pose(
         .cloned()
         .collect();
 
-    // A clip that animates the edited joint keeps its sampled world, so its key
-    // times are not reference frames; a clip that falls back to `local` does.
+    // A clip that animates the edited joint can still expose a direct child's
+    // authored fallback channel, so every clip is a reference frame. At a frame
+    // where the child's sampled local already reproduces its world nothing is
+    // written, which keeps a fully keyed track byte-identical.
     let clip_frames = if local_changed {
         let related = crate::reparent_reference_nodes(document, index, parent_index);
-        let references = crate::clip_reference_times(document, node_id, &related)
-            .into_iter()
-            .filter(|(clip, _)| {
-                !document.clips[*clip]
-                    .transform_tracks
-                    .iter()
-                    .any(|track| &track.node == node_id)
-            })
-            .collect::<Vec<_>>();
+        let references = crate::clip_reference_times(document, node_id, &related);
         let mut frames = Vec::with_capacity(references.len());
         for (clip, times) in references {
             let clip_id = document.clips[clip].id.clone();
@@ -194,15 +189,48 @@ pub(crate) fn set_node_pose(
         }
     }
 
+    // The child's authored fallback channels are now the compensated ones, so
+    // the frame comparison reads the staged nodes rather than the old clones.
+    let children_after: Vec<Node> = children
+        .iter()
+        .map(|child| document.skeleton.nodes[child_index(document, &child.id)].clone())
+        .collect();
+
     for (clip_index, frames) in clip_frames {
         for (time_s, samples) in frames {
+            // The sampled local is authoritative at a clip frame; the edited
+            // channels fall back to the new authored local only when the clip
+            // does not key them.
             let parent_world = parent_before
                 .as_ref()
                 .and_then(|parent| samples.iter().find(|sample| sample.id == parent.id))
                 .map(|sample| sample.world);
-            let node_world = compose_world(parent_world, &node, node.local);
-            for child in &children {
+            let sampled_node_local = samples
+                .iter()
+                .find(|sample| sample.id == *node_id)
+                .map(|sample| sample.local)
+                .ok_or_else(|| CommandError::unknown_id("node", node_id.as_str()))?;
+            let node_local =
+                overlay_edited_channels(document, clip_index, node_id, sampled_node_local, &node);
+            let node_world = compose_world(parent_world, &node, node_local);
+            for child in &children_after {
                 let world_before = world_of(&samples, &child.id)?;
+                let sampled_local = samples
+                    .iter()
+                    .find(|sample| sample.id == child.id)
+                    .map(|sample| sample.local)
+                    .ok_or_else(|| CommandError::unknown_id("node", child.id.as_str()))?;
+                // A clip that keys every changed channel of the edited joint
+                // and of this child leaves the child where it already is, so
+                // its track stays byte-identical instead of gaining a key.
+                let effective_child =
+                    overlay_edited_channels(document, clip_index, &child.id, sampled_local, child);
+                if affine_close(
+                    compose_world(Some(node_world), child, effective_child),
+                    world_before,
+                ) {
+                    continue;
+                }
                 let solved = solve_child(
                     child,
                     world_before,
@@ -255,7 +283,13 @@ pub(crate) fn set_node_parent(
             cursor = document.skeleton.nodes[cursor_index]
                 .parent
                 .as_ref()
-                .and_then(|id| document.skeleton.nodes.iter().position(|node| &node.id == id));
+                .and_then(|id| {
+                    document
+                        .skeleton
+                        .nodes
+                        .iter()
+                        .position(|node| &node.id == id)
+                });
         }
     }
     document.skeleton.nodes[index].parent = parent;
@@ -310,7 +344,8 @@ pub(crate) fn set_attachment_pivot(
         AttachmentKind::Image { asset, .. } | AttachmentKind::Mesh { asset, .. } => {
             Some(asset.clone())
         }
-        AttachmentKind::LinkedMesh { .. } | AttachmentKind::Rect { .. }
+        AttachmentKind::LinkedMesh { .. }
+        | AttachmentKind::Rect { .. }
         | AttachmentKind::Circle { .. }
         | AttachmentKind::Polygon { .. } => None,
     };
@@ -350,10 +385,7 @@ pub(crate) fn set_attachment_pivot(
             }
         }
     }
-    Err(CommandError::unknown_id(
-        "attachment",
-        attachment.as_str(),
-    ))
+    Err(CommandError::unknown_id("attachment", attachment.as_str()))
 }
 
 /// Select the drawn part of one slot inside one skin.
@@ -366,7 +398,9 @@ pub(crate) fn set_slot_default_attachment(
     if !document.slots.iter().any(|entry| &entry.id == slot) {
         return Err(CommandError::unknown_id("slot", slot.as_str()));
     }
-    let skin = skin.cloned().unwrap_or_else(|| document.default_skin.clone());
+    let skin = skin
+        .cloned()
+        .unwrap_or_else(|| document.default_skin.clone());
     let Some(skin_record) = document.skins.iter().find(|entry| entry.id == skin) else {
         return Err(CommandError::unknown_id("skin", skin.as_str()));
     };
@@ -424,11 +458,9 @@ fn check_transform(field: &str, transform: Transform2d) -> Result<(), CommandErr
 
 fn check_length(length: Option<f64>) -> Result<(), CommandError> {
     match length {
-        Some(length) if !length.is_finite() || !(length > 0.0) => {
-            Err(CommandError::invalid_argument(
-                "node length must be finite and positive",
-            ))
-        }
+        Some(length) if !length.is_finite() || !(length > 0.0) => Err(
+            CommandError::invalid_argument("node length must be finite and positive"),
+        ),
         _ => Ok(()),
     }
 }
@@ -500,6 +532,35 @@ fn affine_close(
         && close(actual.ty, expected.ty)
 }
 
+/// Overlay the edited `local` channels the clip does not animate onto the
+/// clip's sampled local, so an unkeyed channel still uses the new value.
+fn overlay_edited_channels(
+    document: &AnimDocument,
+    clip_index: usize,
+    node_id: &NodeId,
+    sampled: Transform2d,
+    edited: &Node,
+) -> Transform2d {
+    let Some(track) = document.clips[clip_index]
+        .transform_tracks
+        .iter()
+        .find(|track| &track.node == node_id)
+    else {
+        return edited.local;
+    };
+    let mut local = sampled;
+    if track.translation.is_empty() {
+        local.translation = edited.local.translation;
+    }
+    if track.rotation.is_empty() {
+        local.rotation_rad = edited.local.rotation_rad;
+    }
+    if track.scale.is_empty() {
+        local.scale = edited.local.scale;
+    }
+    local
+}
+
 fn write_clip_local(
     document: &mut AnimDocument,
     clip_index: usize,
@@ -560,11 +621,7 @@ fn write_clip_local(
 /// handedness flip on scale Y (scale only) or the full reflection. A parent
 /// whose sampled world has no X basis collapses to a scale/translation frame, so
 /// its children are mirrored as if they were root joints.
-fn mirror_local(
-    node: &Node,
-    axis: MirrorAxis,
-    collapsed: &[NodeId],
-) -> Option<Transform2d> {
+fn mirror_local(node: &Node, axis: MirrorAxis, collapsed: &[NodeId]) -> Option<Transform2d> {
     let parent = node.parent.as_ref()?;
     if node.inherit_rotation && node.inherit_scale {
         return None;

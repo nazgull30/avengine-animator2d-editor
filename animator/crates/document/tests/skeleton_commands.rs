@@ -9,7 +9,7 @@
 use avengine_animator_document::{Command, DocumentStore, ErrorCode, MirrorAxis, MirrorRest};
 use avengine_animator_runtime::{Affine2, rest_skeleton, sample_skeleton};
 use avengine_animator_schema::{
-    AnimDocument, AttachmentId, NodeId, Pivot, SlotId, Transform2d, Vec2,
+    AnimDocument, AttachmentId, ClipId, NodeId, Pivot, SlotId, Transform2d, Vec2,
 };
 
 const RON: &str = r#"(
@@ -368,7 +368,9 @@ fn set_node_pose_keep_world_preserves_the_child_at_every_reference_frame() {
         .find(|track| track.node == node("hand.L"))
         .expect("child track exists");
     assert!(track.translation.iter().any(|key| key.time_s == 0.5));
-    store.undo(1).expect("one undo reverts the pose and its keys");
+    store
+        .undo(1)
+        .expect("one undo reverts the pose and its keys");
     assert_eq!(store.document(), &before.document);
 }
 
@@ -738,4 +740,93 @@ fn set_slot_default_attachment_selects_one_part_and_refuses_unknown_parts() {
     }
     store.undo(1).expect("one undo reverts the selection");
     assert_eq!(store.document(), &before.document);
+}
+
+const PARTIAL_CLIP_RON: &str = r#"(
+    schema_version: 1,
+    name: "partial_clip",
+    units: (pixels_per_unit: 1.0),
+    skeleton: (nodes: [
+        (id: "root", name: "Root", parent: None,
+         rest: (translation: (x: 0.0, y: 0.0), rotation_rad: 0.0, scale: (x: 1.0, y: 1.0)),
+         local: (translation: (x: 0.0, y: 0.0), rotation_rad: 0.0, scale: (x: 1.0, y: 1.0)),
+         length: None),
+        (id: "upper", name: "Upper", parent: Some("root"),
+         rest: (translation: (x: 10.0, y: 0.0), rotation_rad: 0.5, scale: (x: 1.0, y: 1.0)),
+         local: (translation: (x: 10.0, y: 0.0), rotation_rad: 0.5, scale: (x: 1.0, y: 1.0)),
+         length: Some(8.0)),
+        (id: "hand", name: "Hand", parent: Some("upper"),
+         rest: (translation: (x: 5.0, y: 0.0), rotation_rad: 0.0, scale: (x: 1.0, y: 1.0)),
+         local: (translation: (x: 5.0, y: 0.0), rotation_rad: 0.0, scale: (x: 1.0, y: 1.0)),
+         length: Some(3.0)),
+    ]),
+    slots: [(id: "body", name: "Body", bone: "hand", layer: "base",
+        default_attachment: Some("part"), draw_order: 0)],
+    skins: [(id: "default", name: "Default", slots: [(
+        slot: "body",
+        attachments: [(id: "part", name: "Part",
+            pivot: (offset: (x: 0.0, y: 0.0), rotation_rad: 0.0),
+            kind: (kind: "rect", size: (x: 2.0, y: 2.0)))],
+    )])],
+    default_skin: "default",
+    layers: [(id: "base", name: "Base", visible: true, locked: false, mask: None)],
+    clips: [(id: "swing", name: "Swing", duration_s: 1.0, looping: true, mask: None,
+        transform_tracks: [(
+            node: "upper",
+            translation: [],
+            rotation: [(time_s: 0.0, value: 0.5), (time_s: 1.0, value: 0.8)],
+            scale: [],
+        )],
+    )],
+)"#;
+
+/// A clip that keys only the edited joint's rotation still leaves the child's
+/// authored translation channel live, so keep_world must compensate there too.
+#[test]
+fn set_node_pose_keep_world_survives_a_partially_keyed_clip() {
+    let document = AnimDocument::from_ron(PARTIAL_CLIP_RON).expect("fixture parses");
+    let before = document.clone();
+    let hand_at = |document: &AnimDocument, clip: Option<&ClipId>, time_s: f64| {
+        sample_skeleton(document, clip, time_s)
+            .expect("samples")
+            .into_iter()
+            .find(|sample| sample.id == NodeId::from("hand"))
+            .expect("hand samples")
+            .world
+    };
+    let swing_clip = ClipId::from("swing");
+    let base = hand_at(&document, None, 0.0);
+    let swing = hand_at(&document, Some(&swing_clip), 0.5);
+    let mut store = DocumentStore::new(document.clone()).expect("valid store");
+    store
+        .apply(
+            0,
+            Command::SetNodePose {
+                node: NodeId::from("upper"),
+                local: Some(Transform2d {
+                    translation: Vec2::new(10.0, 0.0),
+                    rotation_rad: 0.2,
+                    scale: Vec2::new(1.0, 1.0),
+                    ..Transform2d::IDENTITY
+                }),
+                rest: None,
+                length: None,
+                keep_world: true,
+            },
+        )
+        .expect("keep-world pose edit commits");
+    assert_close(hand_at(store.document(), None, 0.0), base);
+    assert_close(hand_at(store.document(), Some(&swing_clip), 0.5), swing);
+    // The compensation lands as a hand key at a clip reference time, and one
+    // undo reverts the pose together with those keys.
+    assert!(
+        store.document().clips[0]
+            .transform_tracks
+            .iter()
+            .any(|track| { track.node == NodeId::from("hand") && !track.translation.is_empty() })
+    );
+    store
+        .undo(1)
+        .expect("one undo reverts the pose and its keys");
+    assert_eq!(store.document(), &before);
 }
