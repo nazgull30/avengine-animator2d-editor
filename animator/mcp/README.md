@@ -3004,6 +3004,10 @@ binary, it keeps the advertised definitions byte-for-byte identical to the
 previous server. The end-to-end editor
 clients live in [`../editor/tests`](../editor/README.md#local-mcp-connection).
 
+A measured audit of one private stdio session on a biped, a nonhuman and a
+mechanical rig — step timings, response bytes, token estimates and the gaps it
+found — is in [the motion authoring baseline](../../docs/motion-mcp-baseline.md).
+
 ## Rebuilding the Rust reference
 
 The editor, the launcher and this server are Node-only; no user task needs Rust.
