@@ -37,6 +37,11 @@
 // a ZIP transfer and are answered with `unsupported_operation` naming the
 // standalone reason. WebP bytes are a valid declaration and replacement, but
 // `convert` and the native preview need PNG; both report that explicitly.
+//
+// Under strict scoped editing only `list` stays available: `bind`, `replace`,
+// `unbind` and `convert` are refused with `unscoped_write` before any file byte
+// or revision changes, because a texture replacement writes the file directly
+// and no revision check can pin it to the authorized layer.
 
 import { createHash, randomBytes } from "node:crypto";
 import { open as openFile, readFile, rename, unlink } from "node:fs/promises";
@@ -51,6 +56,7 @@ import {
   readAlphaMask,
 } from "./image-alpha.mjs";
 import { ProjectError, parseProjectPath, resolveProjectFile, resolveProjectTarget } from "./project.mjs";
+import { scopedEditingFromEnv } from "./scope.mjs";
 
 /** The tool this module implements; the connected editor keeps its own handler. */
 export const ASSETS_TOOL_NAME = "animator_assets";
@@ -506,6 +512,7 @@ export function composeAssets(owner, { mode = "standalone", env = process.env } 
   }
   if (mode === "bridge") return owner;
   const inner = owner;
+  const strict = scopedEditingFromEnv(env);
 
   /** Current project context from the shared project tool. */
   async function projectContext() {
@@ -956,6 +963,19 @@ export function composeAssets(owner, { mode = "standalone", env = process.env } 
       try {
         const request = parseArguments(args ?? {});
         revision = Number.isSafeInteger(request.base_revision) ? request.base_revision : 0;
+        // Strict scoped editing authorizes only the typed selected edit. `list`
+        // stays available because it only reads headers; every other action
+        // either writes texture bytes or commits a declaration no revision
+        // check can pin to the authorized clip, so it is refused before the
+        // file or the store is touched.
+        if (strict && request.action !== "list") {
+          return fail(
+            undefined,
+            "unscoped_write",
+            `strict scoped editing refuses animator_assets ${request.action}; a texture byte or declaration write cannot be proven to stay inside the authorized layer clip and mask`,
+            { tool: ASSETS_TOOL_NAME, action: request.action, path: "action", mode: "standalone" },
+          );
+        }
         if (request.action === "list") return await listCall(request);
         if (request.action === "bind") return await bindCall(request);
         if (request.action === "replace") return await replaceCall(request);

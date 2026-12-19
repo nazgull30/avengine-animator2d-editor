@@ -1,9 +1,10 @@
 //! Advertised tool surface for the Node stdio server.
 //!
-//! `tools.json` is the single copy of the twenty-four `tools/list` definitions:
+//! `tools.json` is the single copy of the twenty-five `tools/list` definitions:
 //! the nine legacy standalone tools, the two additive target tools, the
-//! checkpoint, IK reach, motion variant, standalone native preview, storyboard,
-//! comparison and filesystem project tools, then the bridge-only entries last
+//! checkpoint, IK reach, motion variant, standalone native preview, parametric
+//! motion, storyboard, comparison and filesystem project tools, then the
+//! bridge-only entries last
 //! (the previous transport tools and the additive live-view tool). These checks keep
 //! it structurally valid, keep the shared `$defs` reference block resolvable and
 //! bounded, and — when `AVENGINE_ANIMATOR_MCP_BIN` points at a server binary —
@@ -19,7 +20,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-import { createSession, ADDITIVE_BRIDGE_TOOL_NAMES, BRIDGE_ONLY_TOOL_NAMES, LEGACY_TOOL_NAMES, CHECKPOINT_TOOL_NAMES, REACH_TOOL_NAMES, STANDALONE_ONLY_TOOL_NAMES, STANDALONE_TOOL_NAMES, STORYBOARD_TOOL_NAMES, COMPARISON_TOOL_NAMES, PROJECT_TOOL_NAMES, TARGET_TOOL_NAMES, VARIANT_TOOL_NAMES } from '../protocol.mjs';
+import { createSession, ADDITIVE_BRIDGE_TOOL_NAMES, BRIDGE_ONLY_TOOL_NAMES, LEGACY_TOOL_NAMES, CHECKPOINT_TOOL_NAMES, MOTION_TOOL_NAMES, REACH_TOOL_NAMES, STANDALONE_ONLY_TOOL_NAMES, STANDALONE_TOOL_NAMES, STORYBOARD_TOOL_NAMES, COMPARISON_TOOL_NAMES, PROJECT_TOOL_NAMES, TARGET_TOOL_NAMES, VARIANT_TOOL_NAMES } from '../protocol.mjs';
 import { previewTimesIfValid, validPreviewSuccessText } from '../bridge-validators.mjs';
 
 const tools = JSON.parse(readFileSync(new URL('../tools.json', import.meta.url), 'utf8'));
@@ -40,6 +41,7 @@ const legacyTools = tools.filter(
     !REACH_TOOL_NAMES.includes(tool.name) &&
     !VARIANT_TOOL_NAMES.includes(tool.name) &&
     !STANDALONE_ONLY_TOOL_NAMES.includes(tool.name) &&
+    !MOTION_TOOL_NAMES.includes(tool.name) &&
     !STORYBOARD_TOOL_NAMES.includes(tool.name) &&
     !COMPARISON_TOOL_NAMES.includes(tool.name) &&
     !SHARED_TOOL_NAMES.includes(tool.name) &&
@@ -105,9 +107,9 @@ function initializeRequest(id) {
   };
 }
 
-test('declares twenty-four tools: nine legacy, two additive, one checkpoint, one reach, one variant, one standalone-only, one storyboard, one comparison, one project, one shared asset and five bridge-only last', () => {
+test('declares the advertised tools in stable mode order: nine legacy, two additive, one checkpoint, one reach, one variant, one standalone-only, one parametric motion, one storyboard, one comparison, one project, one shared asset and five bridge-only last', () => {
   assert.ok(Array.isArray(tools), 'tools.json must be a JSON array');
-  assert.equal(tools.length, 24);
+  assert.equal(tools.length, 25);
   const names = tools.map((tool) => tool.name);
   assert.deepEqual(names, [
     ...STANDALONE_TOOL_NAMES,
@@ -116,6 +118,7 @@ test('declares twenty-four tools: nine legacy, two additive, one checkpoint, one
     ...REACH_TOOL_NAMES,
     ...VARIANT_TOOL_NAMES,
     ...STANDALONE_ONLY_TOOL_NAMES,
+    ...MOTION_TOOL_NAMES,
     ...STORYBOARD_TOOL_NAMES,
     ...COMPARISON_TOOL_NAMES,
     ...PROJECT_TOOL_NAMES,
@@ -1356,6 +1359,7 @@ test('the advertised list stays inside its size budget', () => {
   const reachCount = REACH_TOOL_NAMES.length;
   const variantCount = VARIANT_TOOL_NAMES.length;
   const nativeCount = STANDALONE_ONLY_TOOL_NAMES.length;
+  const motionCount = MOTION_TOOL_NAMES.length;
   const standalone = JSON.stringify(tools.slice(0, legacyCount));
   const additive = JSON.stringify(tools.slice(legacyCount, legacyCount + additiveCount));
   const checkpoint = JSON.stringify(
@@ -1377,6 +1381,14 @@ test('the advertised list stays inside its size budget', () => {
     tools.slice(
       legacyCount + additiveCount + checkpointCount + reachCount + variantCount,
       legacyCount + additiveCount + checkpointCount + reachCount + variantCount + nativeCount,
+    ),
+  );
+  // The parametric motion tool is advertised alone in standalone mode and is
+  // budgeted on its own 2 KiB increment like the other additive owners.
+  const motion = JSON.stringify(
+    tools.slice(
+      legacyCount + additiveCount + checkpointCount + reachCount + variantCount + nativeCount,
+      legacyCount + additiveCount + checkpointCount + reachCount + variantCount + nativeCount + motionCount,
     ),
   );
   // The nine legacy tools keep one compact shared `$defs` block with every
@@ -1477,10 +1489,13 @@ test('the advertised list stays inside its size budget', () => {
   const storyboardKiB = 4; // 4096 B, the storyboard planner is a compact closed schema
   const comparisonKiB = 4; // 4096 B, the comparison planner is a compact closed schema
   const nativeKiB = 2; // 2048 B, the native preview is a compact closed schema
-  const bridgeKiB = 78; // 79872 B; the shared asset branches and project tool widen it
+  const bridgeKiB = 78; // 79872 B; the shared asset branches, project and motion tools widen it
+  const motionKiB = 2; // 2048 B, the parametric motion tool is a compact closed schema
   const bridgeSurface = tools.filter(
     (tool) =>
-      !STANDALONE_ONLY_TOOL_NAMES.includes(tool.name) && !PROJECT_TOOL_NAMES.includes(tool.name),
+      !STANDALONE_ONLY_TOOL_NAMES.includes(tool.name) &&
+      !MOTION_TOOL_NAMES.includes(tool.name) &&
+      !PROJECT_TOOL_NAMES.includes(tool.name),
   );
   const bridgeTools = bridgeSurface.filter(
     (tool) =>
@@ -1543,6 +1558,7 @@ test('the advertised list stays inside its size budget', () => {
     native.length < nativeKiB * 1024,
     `the standalone native preview tool grew to ${native.length} B`,
   );
+  assert.ok(motion.length < motionKiB * 1024, `the parametric motion tool grew to ${motion.length} B`);
   assert.ok(
     project.length < 3 * 1024,
     `the standalone project tool grew to ${project.length} B`,
@@ -1665,6 +1681,31 @@ test('animator_native_preview is standalone-only, compact and bounded', () => {
   );
 });
 
+test('animator_motion is standalone-only with a closed bounded schema', () => {
+  const motion = tools.find((tool) => tool.name === 'animator_motion');
+  assert.ok(motion, 'tools.json is missing animator_motion');
+  assert.deepEqual(motion.inputSchema.required, ['operation']);
+  assert.equal(motion.inputSchema.additionalProperties, false);
+  assert.deepEqual(motion.inputSchema.properties.operation.enum, ['catalogue', 'preview', 'apply']);
+  assert.deepEqual(Object.keys(motion.inputSchema.properties.controls.properties), [
+    'clip',
+    'name',
+    'looping',
+    'style',
+    'amplitude',
+    'bend',
+    'travel',
+    'timing',
+    'phases',
+  ]);
+  assert.equal(Object.hasOwn(motion.inputSchema, '$defs'), false, 'the motion tool must not grow the shared defs budget');
+  // Standalone only: the parametric layer needs the private store, so bridge
+  // mode keeps forwarding `animator_generate` and never sees this name.
+  assert.deepEqual(MOTION_TOOL_NAMES, ['animator_motion']);
+  assert.ok(!BRIDGE_ONLY_TOOL_NAMES.includes('animator_motion'));
+  assert.ok(!STANDALONE_ONLY_TOOL_NAMES.includes('animator_motion'), 'the motion tool keeps its own family');
+});
+
 test('animator_project is standalone-only and closed', () => {
   const project = tools.find((tool) => tool.name === 'animator_project');
   assert.ok(project, 'tools.json is missing animator_project');
@@ -1690,7 +1731,7 @@ test('animator_project is standalone-only and closed', () => {
 test('session tool names follow the mode and reject the hidden bridge tools', async () => {
   const call = async () => ({ content: [{ type: 'text', text: '{}' }] });
   const standalone = createSession({ tools, call, bridge: false });
-  assert.deepEqual(standalone.toolNames(), [...STANDALONE_TOOL_NAMES, ...TARGET_TOOL_NAMES, ...CHECKPOINT_TOOL_NAMES, ...REACH_TOOL_NAMES, ...VARIANT_TOOL_NAMES, ...STANDALONE_ONLY_TOOL_NAMES, ...STORYBOARD_TOOL_NAMES, ...COMPARISON_TOOL_NAMES, ...PROJECT_TOOL_NAMES, ...SHARED_TOOL_NAMES]);
+  assert.deepEqual(standalone.toolNames(), [...STANDALONE_TOOL_NAMES, ...TARGET_TOOL_NAMES, ...CHECKPOINT_TOOL_NAMES, ...REACH_TOOL_NAMES, ...VARIANT_TOOL_NAMES, ...STANDALONE_ONLY_TOOL_NAMES, ...MOTION_TOOL_NAMES, ...STORYBOARD_TOOL_NAMES, ...COMPARISON_TOOL_NAMES, ...PROJECT_TOOL_NAMES, ...SHARED_TOOL_NAMES]);
   const bridge = createSession({ tools, call, bridge: true });
   assert.deepEqual(bridge.toolNames(), [...STANDALONE_TOOL_NAMES, ...TARGET_TOOL_NAMES, ...CHECKPOINT_TOOL_NAMES, ...REACH_TOOL_NAMES, ...VARIANT_TOOL_NAMES, ...STORYBOARD_TOOL_NAMES, ...COMPARISON_TOOL_NAMES, ...BRIDGE_ONLY_TOOL_NAMES.slice(0, 3), ...SHARED_TOOL_NAMES, ...BRIDGE_ONLY_TOOL_NAMES.slice(3)]);
 

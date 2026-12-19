@@ -70,6 +70,7 @@ host sets these; no tool argument chooses the executable or the root.
 | `reach.mjs` | Closed argument, document and sample helpers for the additive `animator_reach` tool |
 | `preview.mjs` | Bounded document diff for `animator_apply { preview: true }` and the two-proposal sample comparison |
 | `native-preview.mjs` | Standalone-only `animator_native_preview`: strict arguments, allowed-root containment and the prebuilt Rust sidecar |
+| `parametric-motion.mjs` | Rig role resolution, the eight parametric templates, the 26 pose presets and the payload builders behind the standalone-only `animator_motion` |
 | `native-preview-discovery.mjs` | Sidecar discovery, the explicit override and the `{"capabilities": true}` probe: `resolveSidecar`, `describeNativePreview` and the diagnostics CLI |
 | `storyboard.mjs` | `animator_storyboard`: pure frame-map planning, image budget and the revision-bound handle over either preview owner |
 | `comparison.mjs` | `animator_compare`: synchronized two-row planning, header/footer labelling and the bounded sheet over either preview owner |
@@ -81,7 +82,7 @@ host sets these; no tool argument chooses the executable or the root.
 | `frame-selection.mjs` | Representative frame selection for `animator_storyboard`: category mapping over summary peaks, motion-report findings and contact windows, an even-context reservation and a bounded cell budget |
 | `bridge.mjs` | Loopback WebSocket client transport; `createBridge()` |
 | `bridge-protocol.mjs`, `bridge-validators.mjs` | Bridge wire types, framing, auth and argument/result validation |
-| `tools.json` | The single copy of the twenty-four `tools/list` definitions, mode-only tools last |
+| `tools.json` | The single copy of the twenty-five `tools/list` definitions, mode-only tools last |
 | `tests/` | Node test suites, including the optional external-oracle parity check |
 
 Both owner factories resolve to `{ call(name, args), close() }`, where
@@ -98,24 +99,25 @@ must be pure JavaScript with no native addon, and is shipped from
 
 ## Tools
 
-`tools/list` advertises all twenty-four definitions. Standalone mode filters
-the five bridge-only names and advertises the nineteen tools it can actually
-serve, including `animator_native_preview`, `animator_project` and the shared
-`animator_assets`; bridge mode filters the two standalone-only names and
-advertises the other twenty-two, including `animator_preview`,
-`animator_export_video`, `animator_view`, `animator_library` and
-`animator_screenshot`. The nine standalone tools keep their names, arguments,
-results and error codes; the additive names, `animator_checkpoint`,
-`animator_reach`, `animator_variants`, `animator_native_preview`,
-`animator_storyboard`, `animator_compare`, `animator_project` and the shared
-`animator_assets` are the additions, with no protocol revision change.
-`animator_native_preview` and `animator_project` are standalone-only names
-because a connected editor already serves `animator_preview` from its live
-stage and owns its own project files; `animator_assets` is live in both modes
-through one compatible schema whose `oneOf` branches dispatch by session:
-bridge branches carry `revision` and the connection `state`, standalone
-branches carry `base_revision` and project-relative paths. The one additive
-argument is
+`tools/list` advertises all twenty-five definitions. Standalone mode filters
+the five bridge-only names and advertises the twenty tools it can actually
+serve, including `animator_native_preview`, `animator_motion`,
+`animator_project` and the shared `animator_assets`; bridge mode filters the
+three standalone-only names and advertises the other twenty-two, including
+`animator_preview`, `animator_export_video`, `animator_view`,
+`animator_library` and `animator_screenshot`. The nine standalone tools keep
+their names, arguments, results and error codes; the additive names,
+`animator_checkpoint`, `animator_reach`, `animator_variants`,
+`animator_native_preview`, `animator_motion`, `animator_storyboard`,
+`animator_compare`, `animator_project` and the shared `animator_assets` are the
+additions, with no protocol revision change. `animator_native_preview`,
+`animator_motion` and `animator_project` are standalone-only names because a
+connected editor already serves `animator_preview` from its live stage, the
+parametric layer needs the private document store, and the editor owns its own
+project files; `animator_assets` is live in both modes through one compatible
+schema whose `oneOf` branches dispatch by session: bridge branches carry
+`revision` and the connection `state`, standalone branches carry
+`base_revision` and project-relative paths. The one additive argument is
 `animator_apply`'s optional `preview` switch, together with the `variants` and
 `sample` members that compare two proposals; each changes nothing when it is
 omitted. See [Previewing a batch](#previewing-a-batch) and
@@ -1659,7 +1661,8 @@ instead of being folded into either mode's ceiling, and the shared
 1095 B alone, 1094 B appended, 953 B of headroom) and the shared
 `animator_variants` tool on a third 2 KiB increment (measured 1667 B alone,
 1666 B appended, 381 B of headroom) rather than growing the legacy, additive or
-bridge ceilings. The closed motion-variant request, its channel and support
+bridge ceilings, and the standalone-only `animator_motion` tool on a fourth
+2 KiB increment (measured 1953 B alone). The closed motion-variant request, its channel and support
 shapes and the `bake_motion_variant`/`bake_procedural_motion` commands add
 1690 B to the shared apply schema, moving the legacy list to 32776 B, so the
 legacy ceiling took one 1 KiB step from 31 to 33 KiB (33792 B, 1016 B of
@@ -2598,14 +2601,25 @@ neither document, revision nor history:
   more than one command and a command mixed with a selected edit are refused.
 - `animator_undo`, `animator_redo`, `animator_checkpoint` (including every
   restore), `animator_patch`, `animator_reach`, `animator_generate`,
-  `animator_variants`, `animator_assets`, `animator_library` and `animator_view`
-  are refused as a whole. `animator_view` is refused because it can move the
-  editor selection that authorizes the scope, so the caller cannot widen it.
-- `animator_open` may load a document only into an empty store, where no
-  authorization exists yet; replacing a loaded document is refused.
+  `animator_variants` and `animator_library` are refused as a whole.
+  `animator_view` is refused because it can move the editor selection that
+  authorizes the scope, so the caller cannot widen it. The gate is name-based,
+  so `animator_motion` is refused as a whole with its read-only `catalogue` and
+  `preview` operations too: use `animator_inspect` and `animator_select` for
+  reads.
+- `animator_project` keeps `context` available because it only reports the
+  configured root and the open file, and refuses `save` with `unscoped_write`
+  before the file is touched. A second `open` that would replace the loaded
+  document is refused by the gate below; only the first load into an empty
+  store passes.
+- `animator_assets` keeps `list` available because it only reads headers, and
+  refuses `bind`, `replace`, `unbind` and `convert` with `unscoped_write`
+  before any file byte, declaration or revision changes. A byte replacement
+  writes no document, so it needs this check in the asset owner itself.
 - Reads stay available: `animator_inspect` (including `clip_notes`),
   `animator_select`, `animator_sample`, `animator_analyze`, `animator_export`,
-  `animator_preview`, `animator_screenshot` and `animator_export_video`.
+  `animator_preview`, `animator_native_preview`, `animator_storyboard`,
+  `animator_compare`, `animator_screenshot` and `animator_export_video`.
 - A clip that the editor's mixer stack lists in several layers is still
   authorized by the selected clip and that clip's own document mask. The stack's
   layer masks are editor-local and can neither widen nor replace it.
@@ -3118,6 +3132,112 @@ samples, a locked key and a locked contact window refusal, the pin drift
 before and after, the mirrored pair swap, bad generator requests, and one
 undo per committed revision.
 
+### `animator_motion`: parametric discovery, preview and apply
+
+`animator_motion` is the advertised operation for a rig that carries no clip
+catalogue. One closed argument object takes `operation`:
+
+- `catalogue` performs bounded discovery and never writes. It returns
+  `format`, the closed `kinds` and `styles` lists, the eight templates with
+  `id`, `kind`, `name`, `summary`, `base_duration_s`, `looping`, `requires`
+  and `controls`, the 26 pose presets with their summaries, and - with a
+  document loaded - the `rig` the resolver measured (`roles`, `lengths`,
+  `proportions`, `capabilities`, `missing`, `warnings`) plus a per-template
+  `supported` flag and the roles that template would still need.
+- `preview` returns the resolved plan and never writes. It reports the clip
+  identity, the `controls` it applied, the `phases` (`fraction`, absolute
+  `time_s`, `preset`, `grounded`), the keyed `channels`, `track_count`,
+  `key_count` and the real `key_times`, at an unchanged revision.
+- `apply` writes one revision and one undo step. `template` inserts one new
+  clip with its keys and one annotation tagging it (`roles: [kind]`,
+  `tags: ["parametric", "template:<id>", "style:<style>"]`); `preset` writes
+  the complete `local` transform of every bone the preset moves. Both are a
+  single `replace_document` at `base_revision`, so a refusal leaves the
+  document, the revision and the undo history untouched.
+
+Exactly one of `template` or `preset` is required. A template takes `controls`
+(`clip`, `name`, `looping`, `style`, `amplitude`, `bend`, `travel`,
+`timing.tempo`, `timing.duration_s`, `timing.offset_s`, `phases`); a preset
+takes `amplitude` and `bend`. `apply` requires `base_revision` and refuses a
+clip id that already exists, so a generated clip never repoints another kind's
+tracks and the four procedural generators keep their own kinds in
+`animator_generate`.
+
+A bone lock refuses the whole clip atomically, because the replaced document
+is checked like any other edit; a track, key or time-range lock names an
+existing clip and this operation never writes one. A rig without the roles a
+template needs is refused as `missing_roles` with `details.missing`, and
+`catalogue` reports that before any `apply`. The tool is standalone-only: it
+needs the private document store, so bridge mode keeps `animator_generate`
+and never advertises it, which leaves the bridge `tools/list` unchanged.
+
+```json
+{
+  "operation": "preview",
+  "template": "action_chop"
+}
+```
+
+answers with the authored phrasing, so a caller can name the impact without
+deriving it from a fraction: the chop strikes at `0.4598 s` and follows
+through at `0.55955 s`, while `jump_in_place` lands at `0.9801 s` and absorbs
+at `1.05975 s` and `jump_forward` lands at `1.1205 s` and absorbs at
+`1.2195 s`.
+
+The engine is [`parametric-motion.mjs`](parametric-motion.mjs), which the same
+operation uses in-process. A client that wants the payloads rather than a
+write can still import it:
+
+- `resolveRigRoles(document)` reads the node role annotations first (the
+  stored `target.node` reference, and the `target.id` spelling a composed
+  document may carry) and falls back to a side-aware name grammar, then
+  measures thigh, shin, leg and arm lengths from the rest pose. It returns
+  `roles`, `lengths`, `proportions`, `capabilities` and the `missing` roles
+  instead of guessing a substitute.
+- `buildMotion(document, { template, controls })` returns `patch.operations`
+  (one `create` clip plus its annotations) and `commands` (one `set_keyframe`
+  batch). The eight templates cover jumps, actions and gestures as phase
+  tables of the 26 pose presets, so a rig with other proportions, another
+  naming scheme or an extra spine joint still receives keys at the same
+  phrasing. An unknown template, role, style or control is refused before any
+  write.
+- `clipOf(built)` turns those commands into the schema clip object the
+  one-revision `apply` inserts, so the two paths cannot disagree about the
+  phrasing, the key times or the easing.
+- `buildPose(document, { preset, amplitude, bend })` returns complete `local`
+  node updates for one revision and one undo step.
+- `applyMotion(server, base_revision, request)` drives `animator_patch` then
+  `animator_apply` and reports which stage failed, so a refused key batch is
+  never mistaken for an applied clip; that path is two revisions and leaves
+  the created clip keyless when the batch is refused.
+
+```js
+const rig = resolveRigRoles(document);
+const clip = buildMotion(document, {
+  template: "jump_forward",
+  controls: { timing: { tempo: 1.2 }, amplitude: 1.15, style: "snappy" },
+});
+await server.call("animator_patch", { base_revision, operations: clip.patch.operations });
+await server.call("animator_apply", { base_revision: next, commands: clip.commands });
+```
+
+[`tests/standalone-motion.mjs`](tests/standalone-motion.mjs) is the check for
+the advertised surface: it spawns the real stdio server and speaks JSON-RPC
+itself, importing neither this layer, a helper client, a browser nor the
+bridge. It covers `tools/list` discovery, the bounded catalogue, a preview
+that leaves the revision and the document bytes unchanged, the measured key
+times above, one-revision apply with one undo, stale and missing revisions, an
+existing clip id, a bone lock, a rig that misses roles, the two-stage
+`applyMotion` path including its `keys` stage failure, and measured reference
+poses. `tests/parametric-motion.mjs` additionally drives the
+`reference/humanoid`, marionette and chain rigs through the module APIs, and
+`reference/parametric-previews.mjs` renders one sheet per template and per
+selected pose through `animator_native_preview` under
+`runs/parametric-motion/previews`, recording the key times, byte count and
+SHA-256 of every capture. Template sheets sample every authored key in order,
+including chop impact and follow-through, push extension and hold, and both
+touchdown and absorption for each jump.
+
 ### Limitations
 
 - Mirroring is a pose swap, not a reflection across an axis or a rewrite of
@@ -3627,6 +3747,11 @@ before any byte is read or written.
    untouched. The reply reports the mask size, the source region, the new
    `revision` and the stored `vertices` and `triangles` counts.
 
+Under strict scoped editing (`AVENGINE_ANIMATOR_MCP_SCOPED_EDITING=1`) the
+asset tool keeps `list` and refuses `bind`, `replace`, `unbind` and `convert`
+with `unscoped_write` before any file byte or revision changes; see
+[Strict scoped editing](#strict-scoped-editing).
+
 Alpha extraction accepts 8-bit, non-interlaced PNG color types 0, 2, 3, 4 and
 6. The shared image limits apply before any allocation: 8192 pixels per side,
 16 777 216 pixels per image, and 1 048 576 pixels for the effective conversion
@@ -3639,6 +3764,28 @@ The bridge `revision`/`state` transfer actions stay bridge-only and answer
 `import`, `reference`, `clear_reference`, `read`, `write`, `finish` and
 `cancel`. A ZIP import or export, a ghost reference image and one chunked
 transfer all need the connected editor's browser session.
+
+### WebP, reference media and bridge retirement
+
+Standalone asset support is the durable path once the browser bridge is
+retired, so its limits are explicit rather than implied:
+
+- `bind` and `replace` accept a document-relative `.png` or `.webp` file.
+  `list` measures a WebP `VP8X` header for width and height and reports
+  `native_preview: false` with a note. `convert` and the native preview need
+  PNG bytes, so a WebP declaration keeps the existing image attachment and
+  reports `unsupported_format` instead of writing an approximate mesh.
+- A WebP texture is preserved byte for byte by `replace` and by a project save;
+  converting it to PNG is a file step the host performs outside the tool.
+- `reference` and `clear_reference` (ghost reference media held in the editor
+  registry), ZIP `import`/`export` and the chunked `read`/`write`/`finish`
+  transfer have no standalone owner: they are refused with
+  `unsupported_operation`, and they will disappear with the bridge rather than
+  move into the filesystem tool. A host that needs to import or export an asset
+  writes the image file itself and then calls `bind` or `replace`.
+- The portable package ships `project.mjs`, `assets.mjs` and `image-alpha.mjs`
+  with the other MCP modules, so a freshly extracted folder can open a project,
+  bind or replace a texture and reopen the saved file in a later process.
 
 `node --test animator/mcp/tests/standalone-assets.mjs` covers the tool,
 including one actual native preview render before and after a byte

@@ -17,15 +17,18 @@
 
 import assert from "node:assert/strict";
 import { deflateSync, crc32 } from "node:zlib";
+import { spawnSync } from "node:child_process";
 import { mkdtemp, readFile, rm, writeFile, mkdir } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { after, afterEach, before, beforeEach, describe, test } from "node:test";
 
 import { composeAssets } from "../assets.mjs";
 import { decodePng } from "../image-labels.mjs";
 import { composeNativePreview } from "../native-preview.mjs";
+import { composeScope } from "../scope.mjs";
 import { composeProject } from "../project.mjs";
 import { createStandalone } from "../standalone.mjs";
 
@@ -611,6 +614,109 @@ describe("standalone project assets", () => {
     );
     assert.equal(listed.assets[0].bound, true);
     assert.equal(listed.assets[1].bound, true);
+  });
+  test("a fresh stdio process reopens the saved project and lists the same assets", async () => {
+    // One process binds and saves; a second, independent server process reads the
+    // same files. Nothing crosses them in memory, so this is the reopen a user
+    // gets after a restart.
+    const server = join(dirname(fileURLToPath(import.meta.url)), "..", "server.mjs");
+    const run = (calls) => {
+      const lines = [
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: 0,
+          method: "initialize",
+          params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "assets-reopen", version: "1" } },
+        }),
+        ...calls.map(([id, name, args]) =>
+          JSON.stringify({ jsonrpc: "2.0", id, method: "tools/call", params: { name, arguments: args } }),
+        ),
+      ].join("\n");
+      const env = { ...process.env, AVENGINE_ANIMATOR_MCP_PROJECT_ROOT: root };
+      delete env.AVENGINE_ANIMATOR_MCP_BRIDGE;
+      const result = spawnSync(process.execPath, [server], {
+        input: `${lines}\n`,
+        encoding: "utf8",
+        env,
+        timeout: 60_000,
+      });
+      assert.equal(result.status, 0, result.stderr);
+      const bodies = new Map();
+      for (const line of result.stdout.trim().split("\n")) {
+        const message = JSON.parse(line);
+        if (message.id === 0) continue;
+        bodies.set(message.id, JSON.parse(message.result.content[0].text));
+      }
+      return bodies;
+    };
+
+    const first = run([
+      [1, "animator_project", { operation: "open", path: "animator.json" }],
+      [2, "animator_assets", { action: "bind", base_revision: 0, asset: "alt", path: "textures/alt.png" }],
+      [3, "animator_project", { operation: "save", base_revision: 1, path: "animator.json" }],
+    ]);
+    assert.equal(first.get(1).ok, true, JSON.stringify(first.get(1)));
+    assert.equal(first.get(2).ok, true, JSON.stringify(first.get(2)));
+    assert.equal(first.get(3).ok, true, JSON.stringify(first.get(3)));
+
+    const saved = JSON.parse(await readFile(join(root, "animator.json"), "utf8"));
+    assert.deepEqual(saved.textures, { hero: "textures/hero.png", alt: "textures/alt.png" });
+    const altBytes = await readFile(join(root, "textures/alt.png"));
+
+    const second = run([
+      [1, "animator_project", { operation: "open", path: "animator.json" }],
+      [2, "animator_assets", { action: "list", include_sha256: true }],
+    ]);
+    assert.equal(second.get(1).revision, 0);
+    const listed = second.get(2);
+    assert.equal(listed.ok, true, JSON.stringify(listed));
+    assert.deepEqual(listed.assets.map((asset) => asset.asset), ["alt", "hero"]);
+    assert.equal(listed.assets[0].bound, true);
+    assert.equal(listed.assets[0].bytes, altBytes.length);
+    assert.equal(listed.assets[0].sha256, createHash("sha256").update(altBytes).digest("hex"));
+    assert.equal(listed.assets[1].native_preview, true);
+  });
+
+  test("strict scoped editing refuses asset writes and lists without touching bytes", async () => {
+    const strictEnv = { ...env, AVENGINE_ANIMATOR_MCP_SCOPED_EDITING: "1" };
+    const store = await createStandalone();
+    const strictTools = composeAssets(
+      composeProject(composeScope(store, { mode: "standalone", env: strictEnv }), {
+        mode: "standalone",
+        env: strictEnv,
+      }),
+      { mode: "standalone", env: strictEnv },
+    );
+    try {
+      const opened = envelope(
+        await strictTools.call("animator_project", { operation: "open", path: "animator.json" }),
+      );
+      assert.equal(opened.ok, true, JSON.stringify(opened));
+      const heroBytes = await readFile(join(root, "textures/hero.png"));
+      const listed = envelope(await strictTools.call("animator_assets", { action: "list" }));
+      assert.equal(listed.ok, true, JSON.stringify(listed));
+
+      for (const args of [
+        { action: "bind", base_revision: 0, asset: "alt", path: "textures/alt.png" },
+        { action: "replace", base_revision: 0, asset: "hero", source: "textures/alt.png" },
+        { action: "unbind", base_revision: 0, asset: "hero", remove_file: true },
+        { action: "convert", base_revision: 0, slot: "body", attachment: "body_image" },
+      ]) {
+        const refused = envelope(await strictTools.call("animator_assets", args));
+        assert.equal(refused.ok, false, `${args.action} must be refused`);
+        assert.equal(refused.error.code, "unscoped_write");
+        assert.equal(refused.error.action, args.action);
+        assert.equal(refused.revision, undefined, "a strict refusal precedes any snapshot");
+      }
+      // The refusal changed neither the file nor the declaration nor the revision.
+      assert.deepEqual(await readFile(join(root, "textures/hero.png")), heroBytes);
+      assert.equal((await readFile(join(root, "textures/alt.png"))).length > 0, true);
+      const snapshot = envelope(await strictTools.call("animator_inspect", { mode: "snapshot" }));
+      assert.deepEqual(snapshot.document.textures, { hero: "textures/hero.png" });
+      assert.equal(snapshot.revision, 0);
+    } finally {
+      await strictTools.close();
+    }
   });
 });
 

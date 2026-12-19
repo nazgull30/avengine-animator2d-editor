@@ -12,8 +12,9 @@
 
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { deflateSync } from "node:zlib";
 import { cp, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -32,6 +33,7 @@ import {
   portablePackageJson,
 } from "./portable-layout.mjs";
 import { main as packMain, parseArgs } from "./pack-editor.mjs";
+import { resolveSidecar } from "../animator/mcp/native-preview-discovery.mjs";
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const TMP_ROOT = process.env.TMPDIR || os.tmpdir();
@@ -43,6 +45,37 @@ const LICENSED_PACKS = ["mix-and-match", "owl", "raptor", "spineboy", "stretchym
 const GPU_JS = "export default async () => {};\n";
 const GPU_WASM = Buffer.from([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]);
 const GPU_MARKER = '{ "type": "module" }\n';
+
+/** One 8-bit RGBA PNG chunk with its CRC, as the asset fixture needs. */
+function pngChunk(type, data) {
+  const head = Buffer.alloc(8);
+  head.writeUInt32BE(data.length, 0);
+  head.write(type, 4, "latin1");
+  const body = Buffer.concat([head.subarray(4), data]);
+  const crc = Buffer.alloc(4);
+  crc.writeUInt32BE(crc32(body) >>> 0, 0);
+  return Buffer.concat([head, data, crc]);
+}
+
+/** One solid RGBA PNG the standalone asset tool can bind and preview. */
+function solidPng(width, height, [r, g, b, a]) {
+  const header = Buffer.alloc(13);
+  header.writeUInt32BE(width, 0);
+  header.writeUInt32BE(height, 4);
+  header[8] = 8;
+  header[9] = 6;
+  const raw = [];
+  for (let y = 0; y < height; y += 1) {
+    raw.push(Buffer.from([0]));
+    for (let x = 0; x < width; x += 1) raw.push(Buffer.from([r, g, b, a]));
+  }
+  return Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    pngChunk("IHDR", header),
+    pngChunk("IDAT", deflateSync(Buffer.concat(raw))),
+    pngChunk("IEND", Buffer.alloc(0)),
+  ]);
+}
 
 function sha256Bytes(data) {
   return createHash("sha256").update(data).digest("hex");
@@ -213,6 +246,10 @@ test("collects only the allowlisted runtime set", async () => {
       "animator/mcp/targets.mjs",
       "animator/mcp/tools.json",
       "animator/mcp/bridge.mjs",
+      "animator/mcp/parametric-motion.mjs",
+      "animator/mcp/project.mjs",
+      "animator/mcp/assets.mjs",
+      "animator/mcp/image-alpha.mjs",
       "animator/crates/wasm/pkg/avengine_animator_wasm.js",
       "animator/crates/wasm/pkg/avengine_animator_wasm_bg.wasm",
       "animator/crates/wasm/pkg/package.json",
@@ -248,6 +285,29 @@ test("collects only the allowlisted runtime set", async () => {
   } finally {
     await rm(root, { recursive: true, force: true });
   }
+});
+
+test("ships every MCP module the shipped entry points import", async () => {
+  // `server.mjs` imports the project and asset owners by name, so a module that
+  // is missing from the allowlist turns the portable folder into a server that
+  // exits on its first import. Walk the real graph instead of trusting the list.
+  const shipped = new Set(MCP_FILES);
+  const seen = new Set();
+  const queue = ["server.mjs"];
+  while (queue.length > 0) {
+    const name = queue.shift();
+    if (seen.has(name)) continue;
+    seen.add(name);
+    const source = await readFile(path.join(REPO_ROOT, "animator/mcp", name), "utf8");
+    for (const match of source.matchAll(/from\s+["']\.\/([A-Za-z0-9._-]+\.mjs)["']/g)) {
+      const target = match[1];
+      assert.ok(shipped.has(target), `animator/mcp/${name} imports ${target}, which MCP_FILES does not ship`);
+      queue.push(target);
+    }
+  }
+  assert.ok(seen.has("project.mjs"), "the project owner must stay reachable from server.mjs");
+  assert.ok(seen.has("assets.mjs"), "the standalone asset owner must stay reachable from server.mjs");
+  assert.ok(seen.has("image-alpha.mjs"), "the asset owner needs its PNG alpha reader");
 });
 
 test("generated package.json carries launch entry points only", () => {
@@ -502,14 +562,226 @@ test("archive extracts under a path with spaces and the standalone MCP answers",
         { jsonrpc: "2.0", id: 2, method: "tools/list", params: {} },
       ]);
       assert.equal(answer[0].result.serverInfo.name, "avengine-animator-mcp");
-      // Standalone mode advertises the nine document tools, the two additive
-      // target tools, the three shared checkpoint, reach and variant tools, the
-      // standalone native preview and the storyboard and comparison tools; the
-      // six bridge-only tools belong to the live-browser transport.
-      assert.equal(answer[1].result.tools.length, 17);
+      // Standalone mode advertises the document, target, checkpoint, reach and
+      // variant tools, the standalone-only native preview, parametric motion and
+      // project file tools, the shared asset tool, and the storyboard and
+      // comparison tools; the bridge-only names belong to the live-browser
+      // transport. Assert by name instead of by count so a new tool does not
+      // need this fixture updated.
+      const discovered = answer[1].result.tools.map((tool) => tool.name);
+      assert.ok(discovered.includes("animator_motion"));
+      assert.ok(discovered.includes("animator_native_preview"));
+      assert.ok(discovered.includes("animator_project"));
+      assert.ok(discovered.includes("animator_assets"));
+      assert.ok(discovered.includes("animator_storyboard"));
+      assert.ok(discovered.includes("animator_compare"));
+      for (const bridgeOnly of ["animator_view", "animator_library", "animator_screenshot"]) {
+        assert.ok(!discovered.includes(bridgeOnly));
+      }
+      assert.equal(new Set(discovered).size, discovered.length, "tool names must be unique");
     } finally {
       await rm(plainParent, { recursive: true, force: true });
     }
+  } finally {
+    await rm(root, { recursive: true, force: true });
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
+test("the extracted package saves a project asset that a fresh process reopens", async () => {
+  // The portability path a user takes: one extracted folder, a project folder
+  // beside it, one process that binds and saves, then a second process that
+  // opens the same files. No file is shared through memory between them.
+  const root = await makeFixture();
+  const workspace = await tempDir("portable-handoff-");
+  const folder = path.join(workspace, "handed off");
+  const projectDir = path.join(workspace, "project");
+  try {
+    const { buffer } = await buildPortableArchive({ root });
+    for (const entry of readZip(buffer)) {
+      const target = path.join(folder, ...entry.name.split("/"));
+      await mkdir(path.dirname(target), { recursive: true });
+      await writeFile(target, entry.data);
+    }
+    const serverPath = path.join(folder, PORTABLE_FOLDER, "animator/mcp/server.mjs");
+    await mkdir(path.join(projectDir, "textures"), { recursive: true });
+    // The tracked Orbit folder is the one example project a portable package
+    // documents, so the handoff copies exactly those committed files.
+    await cp(path.join(REPO_ROOT, "examples/orbit"), projectDir, { recursive: true });
+    const probePng = solidPng(4, 4, [220, 30, 40, 255]);
+    await writeFile(path.join(projectDir, "textures/probe.png"), probePng);
+    const env = { ...process.env, AVENGINE_ANIMATOR_MCP_PROJECT_ROOT: projectDir };
+    delete env.AVENGINE_ANIMATOR_MCP_BRIDGE;
+
+    const initialize = {
+      jsonrpc: "2.0",
+      id: 0,
+      method: "initialize",
+      params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "portable-handoff", version: "1" } },
+    };
+    const call = (id, name, args) => ({
+      jsonrpc: "2.0",
+      id,
+      method: "tools/call",
+      params: { name, arguments: args },
+    });
+
+    const first = await callStdio(
+      serverPath,
+      [
+        initialize,
+        call(1, "animator_project", { operation: "open", path: "animator.ron" }),
+        call(2, "animator_assets", { action: "bind", base_revision: 0, asset: "probe", path: "textures/probe.png" }),
+        call(3, "animator_project", { operation: "save", base_revision: 1, path: "animator.ron" }),
+      ],
+      env,
+    );
+    const firstBody = (index) => JSON.parse(first[index].result.content[0].text);
+    assert.equal(firstBody(1).ok, true, JSON.stringify(firstBody(1)));
+    assert.equal(firstBody(1).format, "ron");
+    assert.equal(firstBody(2).ok, true, JSON.stringify(firstBody(2)));
+    assert.equal(firstBody(2).revision, 1);
+    assert.equal(firstBody(3).ok, true, JSON.stringify(firstBody(3)));
+    assert.match(await readFile(path.join(projectDir, "animator.ron"), "utf8"), /textures/);
+
+    const second = await callStdio(
+      serverPath,
+      [
+        initialize,
+        call(1, "animator_project", { operation: "open", path: "animator.ron" }),
+        call(2, "animator_assets", { action: "list", include_sha256: true }),
+      ],
+      env,
+    );
+    assert.equal(JSON.parse(second[1].result.content[0].text).revision, 0);
+    const listed = JSON.parse(second[2].result.content[0].text);
+    assert.equal(listed.ok, true, JSON.stringify(listed));
+    const probe = listed.assets.find((asset) => asset.asset === "probe");
+    assert.ok(probe, "the bound probe asset must survive the handoff");
+    assert.equal(probe.path, "textures/probe.png");
+    assert.equal(probe.bound, true);
+    assert.equal(probe.native_preview, true);
+    assert.equal(probe.sha256, sha256Bytes(probePng));
+    assert.ok(listed.assets.some((asset) => asset.asset === "orbit.chest"), "the orbit textures stay declared");
+
+    // With a built sidecar the handed-off folder also renders that project, so
+    // the native preview reads the same files the second process just listed.
+    const sidecar = await resolveSidecar({ roots: [REPO_ROOT] });
+    if (sidecar.ok) {
+      const rendered = await callStdio(
+        serverPath,
+        [
+          initialize,
+          call(1, "animator_project", { operation: "open", path: "animator.ron" }),
+          call(2, "animator_native_preview", {
+            project: ".",
+            times_s: [0],
+            cell_width: 128,
+            cell_height: 128,
+            columns: 1,
+            framing: "document",
+          }),
+        ],
+        {
+          ...env,
+          AVENGINE_ANIMATOR_NATIVE_PREVIEW: sidecar.binary,
+          AVENGINE_ANIMATOR_NATIVE_PREVIEW_ROOT: projectDir,
+        },
+      );
+      assert.equal(JSON.parse(rendered[1].result.content[0].text).ok, true, "the fresh process opens the handed-off project");
+      assert.notEqual(rendered[2].result.isError, true, JSON.stringify(rendered[2].result));
+      const image = rendered[2].result.content.find((part) => part.type === "image");
+      assert.ok(image, "native preview returns a PNG block");
+      assert.deepEqual(
+        [...Buffer.from(image.data, "base64").subarray(0, 8)],
+        [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a],
+      );
+    }
+  } finally {
+    await rm(root, { recursive: true, force: true });
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
+test("extracted portable package generates a pose preset, previews it natively and undoes without a browser", async (t) => {
+  const sidecar = await resolveSidecar({ env: {}, roots: [REPO_ROOT] });
+  if (!sidecar.ok) {
+    t.skip(`native preview sidecar not built: ${sidecar.message}`);
+    return;
+  }
+  const root = await makeFixture();
+  const workspace = await tempDir("portable-native-");
+  const folder = path.join(workspace, "extracted package");
+  try {
+    const { buffer } = await buildPortableArchive({ root });
+    for (const entry of readZip(buffer)) {
+      const target = path.join(folder, ...entry.name.split("/"));
+      await mkdir(path.dirname(target), { recursive: true });
+      await writeFile(target, entry.data);
+    }
+    const portableRoot = path.join(folder, PORTABLE_FOLDER);
+    const serverPath = path.join(portableRoot, "animator/mcp/server.mjs");
+    const rigText = await readFile(path.join(REPO_ROOT, "reference/humanoid/animator.ron"), "utf8");
+    const env = {
+      ...process.env,
+      AVENGINE_ANIMATOR_NATIVE_PREVIEW: sidecar.binary,
+      AVENGINE_ANIMATOR_NATIVE_PREVIEW_ROOT: REPO_ROOT,
+    };
+
+    const discovery = spawnSync(
+      process.execPath,
+      [path.join(portableRoot, "animator/mcp/native-preview-discovery.mjs")],
+      { env, encoding: "utf8" },
+    );
+    assert.equal(discovery.status, 0, discovery.stderr);
+    const report = JSON.parse(discovery.stdout);
+    assert.equal(report.ok, true, "the extracted package finds its configured sidecar");
+    assert.equal(report.sidecar.source, "override");
+    assert.equal(report.capabilities.protocol, 1);
+
+    const answer = await callStdio(
+      serverPath,
+      [
+        {
+          jsonrpc: "2.0",
+          id: 1,
+          method: "initialize",
+          params: { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "portable-native", version: "1" } },
+        },
+        { jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "animator_open", arguments: { content: rigText } } },
+        { jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "animator_motion", arguments: { operation: "catalogue" } } },
+        {
+          jsonrpc: "2.0",
+          id: 4,
+          method: "tools/call",
+          params: { name: "animator_motion", arguments: { operation: "apply", base_revision: 0, preset: "neutral" } },
+        },
+        {
+          jsonrpc: "2.0",
+          id: 5,
+          method: "tools/call",
+          params: {
+            name: "animator_native_preview",
+            arguments: { project: "reference/humanoid", times_s: [0], cell_width: 128, cell_height: 128, columns: 1, framing: "document" },
+          },
+        },
+        { jsonrpc: "2.0", id: 6, method: "tools/call", params: { name: "animator_undo", arguments: { base_revision: 1 } } },
+      ],
+      env,
+    );
+
+    const body = (index) => JSON.parse(answer[index].result.content[0].text);
+    assert.equal(body(1).ok, true, JSON.stringify(body(1)));
+    assert.equal(body(1).revision, 0, "opening the rig starts at revision zero");
+    assert.ok(Array.isArray(body(2).templates) && body(2).templates.length > 0);
+    assert.equal(body(3).ok, true, JSON.stringify(body(3)));
+    assert.equal(body(3).revision, 1, "one pose preset writes one revision");
+    assert.notEqual(answer[4].result.isError, true, JSON.stringify(answer[4].result));
+    const image = answer[4].result.content.find((part) => part.type === "image");
+    assert.ok(image, "native preview returns a PNG block");
+    assert.deepEqual([...Buffer.from(image.data, "base64").subarray(0, 8)], [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    assert.equal(body(5).ok, true, JSON.stringify(body(5)));
+    assert.equal(body(5).revision, 2, "undo restores the pre-preset document");
   } finally {
     await rm(root, { recursive: true, force: true });
     await rm(workspace, { recursive: true, force: true });
@@ -683,8 +955,8 @@ test(
 );
 
 /** Send JSON-RPC lines to a stdio MCP server and collect the answers. */
-async function callStdio(serverPath, requests) {
-  const child = spawn(process.execPath, [serverPath], { stdio: ["pipe", "pipe", "pipe"] });
+async function callStdio(serverPath, requests, env = process.env) {
+  const child = spawn(process.execPath, [serverPath], { stdio: ["pipe", "pipe", "pipe"], env });
   let stdout = "";
   let stderr = "";
   child.stdout.setEncoding("utf8");
