@@ -3,7 +3,7 @@
 An isolated host that turns one animator document revision into a bounded PNG
 grid through the production `avengine-animator-render` draw list, without React,
 Node rendering, a browser or a window. The standalone MCP server spawns this
-prebuilt binary for `animator_native_preview` and keeps the document itself.
+locally built binary for `animator_native_preview` and keeps the document itself.
 
 ## Contract
 
@@ -34,8 +34,15 @@ project root. Absolute paths, `..` escapes and symlinks that resolve outside the
 root are refused before any file is read. PNG decoding accepts 8-bit RGB/RGBA
 and expands palette, alpha and 16-bit inputs like the parity host. `.webp`
 textures decode through the shared `avengine-animator-image` bounded static
-decoder (lossy VP8, lossless VP8L and extended VP8X with alpha), refusing
-animated, malformed, truncated and oversized files with its stable codes.
+decoder (lossy VP8, lossless VP8L and extended VP8X with straight alpha), limited
+to 8192 pixels per side, 16,777,216 pixels and 32 MiB of encoded input. The
+renderer then uploads textures only up to `MAX_TEXTURE_DIMENSION` 2048 pixels per
+side, so a decoded PNG or WebP wider or taller than 2048 px fails with
+`native_preview_failed`. Animated, malformed, truncated and oversized files are
+refused before rendering as `unsafe_asset` with the decoder's stable code
+(`animated`, `truncated`, `malformed`, `input_too_large`,
+`dimensions_too_large`, `unsupported`, `empty`) in the message; re-encode or
+resize them as static PNG or WebP within those limits before retrying.
 
 The camera is fitted over the requested samples by default. `framing: "document"`
 fits one camera over the phase grid of every clip instead (five phases per clip,
@@ -49,7 +56,7 @@ no adapter, device, target, pass or submission.
 ## Commands
 
 Run from the repository root. The sidecar is not built implicitly by the Node
-server, which never runs Cargo.
+server, which never runs Cargo, and nothing downloads a prebuilt native binary.
 
 ```sh
 export CARGO_TARGET_DIR="$PWD/runs/target" CARGO_BUILD_JOBS=2 CARGO_INCREMENTAL=0

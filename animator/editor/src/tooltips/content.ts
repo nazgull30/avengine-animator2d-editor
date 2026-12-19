@@ -284,8 +284,8 @@ const hints: Record<string, Hint> = {
     "Создать копию выбранного skin.",
   ],
   "Choose image": [
-    "Bind local PNG or WebP images; several bind in selection order.",
-    "Привязать локальные изображения PNG или WebP; несколько файлов привязываются в порядке выбора.",
+    "Bind local PNG or static WebP images (up to 8192 px per side; renderer uploads up to 2048 px); several bind in selection order.",
+    "Привязать локальные изображения PNG или статический WebP (до 8192 px по стороне; рендерер загружает до 2048 px); несколько файлов привязываются в порядке выбора.",
   ],
   Cancel: [
     "Discard this draft and go back.",

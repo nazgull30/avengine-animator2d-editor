@@ -15,7 +15,7 @@
 // Actions:
 //
 // - `list` reports every declared asset, its file state, header dimensions and
-//   whether the native preview sidecar can render it (PNG only).
+//   whether the native preview sidecar can render it (PNG or static WebP).
 // - `bind` declares an existing project image as one asset, or re-points an
 //   asset when `rebind` is set. The declaration is one atomic
 //   `replace_document`, so it is a normal revision and undo step.
@@ -31,7 +31,7 @@
 //   path.
 // - `convert` replaces one image attachment with a textured mesh traced from the
 //   bound artwork. Alpha coverage is extracted by `image-alpha.mjs` from the
-//   declared PNG bytes and committed with the existing
+//   declared PNG or static WebP bytes and committed with the existing
 //   `convert_image_attachment_to_mesh` command, so the revision check, the
 //   atomic edit and undo are the document store's own.
 //
@@ -39,8 +39,8 @@
 // `clear_reference`, `read`, `write`, `finish`, `cancel`) need a browser tab or
 // a ZIP transfer and are answered with `unsupported_operation` naming the
 // standalone reason. WebP bytes are a valid declaration, replacement and
-// contour source; the native preview sidecar still needs PNG and reports that
-// explicitly.
+// contour source, and the native preview sidecar renders PNG and static WebP
+// textures.
 //
 // Under strict scoped editing only `list` stays available: `bind`, `replace`,
 // `unbind` and `convert` are refused with `unscoped_write` before any file byte
@@ -162,6 +162,11 @@ function sha256(bytes) {
 /** MIME label of one validated header format. */
 function mimeOf(format) {
   return format === "webp" ? "image/webp" : "image/png";
+}
+
+/** Whether the native preview sidecar can render one validated header format. */
+function nativePreviewFormat(format) {
+  return format === "png" || format === "webp";
 }
 
 /** Document directory relative to the project root, or "" for the root. */
@@ -639,10 +644,7 @@ export function composeAssets(owner, { env = process.env } = {}) {
       entry.mime = mimeOf(header.format);
       entry.width = header.width;
       entry.height = header.height;
-      entry.native_preview = header.format === "png";
-      if (header.format === "webp") {
-        entry.note = "the native preview sidecar decodes PNG only; convert this asset to PNG to render it";
-      }
+      entry.native_preview = nativePreviewFormat(header.format);
     } catch (error) {
       Object.assign(entry, { error: error.message });
     }
@@ -716,7 +718,7 @@ export function composeAssets(owner, { env = process.env } = {}) {
           mime: mimeOf(source.header.format),
           width: source.header.width,
           height: source.header.height,
-          native_preview: source.header.format === "png",
+          native_preview: nativePreviewFormat(source.header.format),
         });
       }
       if (request.rebind !== true) {
@@ -748,12 +750,7 @@ export function composeAssets(owner, { env = process.env } = {}) {
       mime: mimeOf(source.header.format),
       width: source.header.width,
       height: source.header.height,
-      native_preview: source.header.format === "png",
-      ...(source.header.format === "webp"
-        ? {
-            note: "the native preview sidecar decodes PNG only; convert this asset to PNG to render it",
-          }
-        : {}),
+      native_preview: nativePreviewFormat(source.header.format),
     });
   }
 
@@ -809,7 +806,7 @@ export function composeAssets(owner, { env = process.env } = {}) {
         mime: mimeOf(source.header.format),
         width: source.header.width,
         height: source.header.height,
-        native_preview: source.header.format === "png",
+        native_preview: nativePreviewFormat(source.header.format),
       });
     }
     await writeImage(target, source.bytes);
@@ -823,12 +820,7 @@ export function composeAssets(owner, { env = process.env } = {}) {
       mime: mimeOf(source.header.format),
       width: source.header.width,
       height: source.header.height,
-      native_preview: source.header.format === "png",
-      ...(source.header.format === "webp"
-        ? {
-            note: "the native preview sidecar decodes PNG only; convert this asset to PNG to render it",
-          }
-        : {}),
+      native_preview: nativePreviewFormat(source.header.format),
     });
   }
 

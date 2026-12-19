@@ -525,13 +525,13 @@ describe("standalone project assets", () => {
     assert.equal(replaced.ok, true, JSON.stringify(replaced));
     assert.equal(replaced.mime, "image/webp");
     assert.deepEqual({ width: replaced.width, height: replaced.height }, { width: 4, height: 3 });
-    assert.equal(replaced.native_preview, false);
-    assert.match(replaced.note, /PNG only/);
+    assert.equal(replaced.native_preview, true);
+    assert.equal(replaced.note, undefined);
     const listed = envelope(await tools.call("animator_assets", { action: "list" }));
-    assert.equal(listed.assets[0].native_preview, false);
+    assert.equal(listed.assets[0].native_preview, true);
     assert.equal(listed.assets[0].mime, "image/webp");
     assert.deepEqual([listed.assets[0].width, listed.assets[0].height], [4, 3]);
-    assert.match(listed.assets[0].note, /PNG only/);
+    assert.equal(listed.assets[0].note, undefined);
 
     const bound = envelope(
       await tools.call("animator_assets", {
@@ -543,7 +543,7 @@ describe("standalone project assets", () => {
     );
     assert.equal(bound.ok, true, JSON.stringify(bound));
     assert.equal(bound.mime, "image/webp");
-    assert.equal(bound.native_preview, false);
+    assert.equal(bound.native_preview, true);
 
     const converted = envelope(
       await tools.call("animator_assets", {
@@ -631,6 +631,15 @@ describe("standalone project assets", () => {
       }),
     );
     assert.equal(missing.error.code, "file_not_found");
+    const unsupported = envelope(
+      await tools.call("animator_assets", {
+        action: "bind",
+        base_revision: 0,
+        asset: "alt",
+        path: "source/hero.gif",
+      }),
+    );
+    assert.equal(unsupported.error.code, "unsupported_format");
   });
 
   test("unbinds without and with the file, refusing a shared path", async () => {
@@ -766,7 +775,7 @@ describe("standalone project assets", () => {
     assert.equal(first.get(1).ok, true, JSON.stringify(first.get(1)));
     assert.equal(first.get(2).ok, true, JSON.stringify(first.get(2)));
     assert.equal(first.get(2).mime, "image/webp");
-    assert.equal(first.get(2).native_preview, false);
+    assert.equal(first.get(2).native_preview, true);
     assert.equal(first.get(3).ok, true, JSON.stringify(first.get(3)));
 
     const saved = JSON.parse(await readFile(join(root, "animator.json"), "utf8"));
@@ -785,8 +794,8 @@ describe("standalone project assets", () => {
     assert.equal(listed.assets[0].bytes, altBytes.length);
     assert.equal(listed.assets[0].mime, "image/webp");
     assert.deepEqual([listed.assets[0].width, listed.assets[0].height], [8, 8]);
-    assert.equal(listed.assets[0].native_preview, false);
-    assert.match(listed.assets[0].note, /PNG only/);
+    assert.equal(listed.assets[0].native_preview, true);
+    assert.equal(listed.assets[0].note, undefined);
     assert.equal(listed.assets[0].sha256, createHash("sha256").update(altBytes).digest("hex"));
     assert.equal(listed.assets[1].native_preview, true);
   });
