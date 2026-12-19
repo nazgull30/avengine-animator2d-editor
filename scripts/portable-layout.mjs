@@ -80,10 +80,11 @@ export const LAUNCHER_FILES = [
  * builds the standalone parametric motion and pose-preset payloads, and
  * `storyboard.mjs` with `storyboard-detail.mjs` plans and details one bounded
  * contact sheet over `frame-selection.mjs`, `image-labels.mjs` and the
- * `comparison.mjs` report. `bridge.mjs`
- * with its two helper modules is the live-browser transport the launcher
- * starts in bridge mode; `server.mjs` imports it by name, so it is required,
- * not optional.
+ * `comparison.mjs` report. `bridge.mjs` with its two helper modules is the
+ * live-browser transport the launcher starts in bridge mode; `server.mjs`
+ * imports it by name, so it is required, not optional. Every `.mjs` a shipped
+ * module imports statically must be listed below: the packer reads this list
+ * and refuses a folder that is missing one.
  */
 export const MCP_FILES = [
   "server.mjs",
