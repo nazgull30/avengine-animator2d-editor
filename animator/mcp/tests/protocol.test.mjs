@@ -33,6 +33,8 @@ import {
   BRIDGE_ONLY_TOOL_NAMES,
   LATEST_PROTOCOL_VERSION,
   CHECKPOINT_TOOL_NAMES,
+  MOTION_TOOL_NAMES,
+  PROJECT_TOOL_NAMES,
   STANDALONE_ONLY_TOOL_NAMES,
   createSession,
   redactSecrets,
@@ -107,7 +109,7 @@ function spawnFixture({ env = {}, requests, scenario = 'default' }) {
   });
 }
 
-const MODULE_FILES = ['server.mjs', 'protocol.mjs', 'protocol-stdio.mjs', 'native-preview.mjs', 'storyboard.mjs', 'storyboard-detail.mjs', 'frame-selection.mjs', 'comparison.mjs', 'image-labels.mjs', 'reach.mjs', 'scope.mjs', 'targets.mjs', 'tools.json'];
+const MODULE_FILES = ['server.mjs', 'protocol.mjs', 'protocol-stdio.mjs', 'native-preview.mjs', 'native-preview-discovery.mjs', 'storyboard.mjs', 'storyboard-detail.mjs', 'frame-selection.mjs', 'comparison.mjs', 'motion-library.mjs', 'project.mjs', 'assets.mjs', 'image-alpha.mjs', 'image-labels.mjs', 'reach.mjs', 'scope.mjs', 'targets.mjs', 'tools.json'];
 
 /**
  * Copy the server modules into a scratch tree whose path contains spaces.
@@ -242,7 +244,12 @@ test('tools/list advertises the mode list including the shared checkpoint tool a
   const bridge = await run({ parts: [request(2, 'tools/list')], bridge: true });
   assert.deepEqual(
     bridge.messages[0].result.tools.map((tool) => tool.name),
-    TOOLS.filter((tool) => !STANDALONE_ONLY_TOOL_NAMES.includes(tool.name)).map((tool) => tool.name),
+    TOOLS.filter(
+      (tool) =>
+        !STANDALONE_ONLY_TOOL_NAMES.includes(tool.name) &&
+        !MOTION_TOOL_NAMES.includes(tool.name) &&
+        !PROJECT_TOOL_NAMES.includes(tool.name),
+    ).map((tool) => tool.name),
   );
 
   const select = standalone.messages[0].result.tools.find((tool) => tool.name === 'animator_select');
@@ -583,7 +590,7 @@ test('the request ceiling rejects an oversized request end to end at stdin EOF',
   assert.deepEqual(messages[1].result, {});
 });
 
-test('bridge mode advertises twenty-one tools and returns image content items', () => {
+test('bridge mode advertises twenty-two tools and returns image content items', () => {
   const result = spawnFixture({
     scenario: 'bridge',
     env: { AVENGINE_ANIMATOR_MCP_BRIDGE: '1' },
@@ -600,7 +607,12 @@ test('bridge mode advertises twenty-one tools and returns image content items', 
     .map((line) => JSON.parse(line));
   assert.deepEqual(
     messages[0].result.tools.map((tool) => tool.name),
-    TOOLS.filter((tool) => !STANDALONE_ONLY_TOOL_NAMES.includes(tool.name)).map((tool) => tool.name),
+    TOOLS.filter(
+      (tool) =>
+        !STANDALONE_ONLY_TOOL_NAMES.includes(tool.name) &&
+        !MOTION_TOOL_NAMES.includes(tool.name) &&
+        !PROJECT_TOOL_NAMES.includes(tool.name),
+    ).map((tool) => tool.name),
   );
   assert.ok(
     CHECKPOINT_TOOL_NAMES.every((name) =>

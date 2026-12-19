@@ -24,15 +24,22 @@ import { spawn } from "node:child_process";
 import { realpath, stat } from "node:fs/promises";
 import path from "node:path";
 
+import {
+  DEFAULT_NATIVE_PREVIEW_TIMEOUT_MS,
+  MAX_NATIVE_PREVIEW_TIMEOUT_MS,
+  NATIVE_PREVIEW_BIN_ENV,
+  NATIVE_PREVIEW_ROOT_ENV,
+  NATIVE_PREVIEW_TIMEOUT_ENV,
+  resolveSidecar,
+} from "./native-preview-discovery.mjs";
+
 /** The additive standalone tool this module implements. */
 export const NATIVE_PREVIEW_TOOL = "animator_native_preview";
 
-/** Binary path configuration key. */
-export const NATIVE_PREVIEW_BIN_ENV = "AVENGINE_ANIMATOR_NATIVE_PREVIEW";
-/** Allowed asset root configuration key. */
-export const NATIVE_PREVIEW_ROOT_ENV = "AVENGINE_ANIMATOR_NATIVE_PREVIEW_ROOT";
-/** Optional render timeout configuration key. */
-export const NATIVE_PREVIEW_TIMEOUT_ENV = "AVENGINE_ANIMATOR_NATIVE_PREVIEW_TIMEOUT_MS";
+// The host configuration keys live with discovery, which owns both the
+// explicit override and the search order; they are re-exported here for
+// callers that already import them from this module.
+export { NATIVE_PREVIEW_BIN_ENV, NATIVE_PREVIEW_ROOT_ENV, NATIVE_PREVIEW_TIMEOUT_ENV };
 
 /** Smallest accepted cell side in pixels. */
 export const MIN_CELL_PX = 64;
@@ -50,10 +57,10 @@ export const MAX_SHEET_PIXELS = 12 * 512 * 512;
 export const MAX_PNG_BYTES = 32 * 1024 * 1024;
 /** Largest accepted sidecar error body. */
 const MAX_ERROR_BYTES = 8192;
-/** Default render timeout. */
-const DEFAULT_TIMEOUT_MS = 20_000;
+/** Default render timeout, owned by the discovery module. */
+const DEFAULT_TIMEOUT_MS = DEFAULT_NATIVE_PREVIEW_TIMEOUT_MS;
 /** Upper bound a host configuration may raise the timeout to. */
-const MAX_TIMEOUT_MS = 120_000;
+const MAX_TIMEOUT_MS = MAX_NATIVE_PREVIEW_TIMEOUT_MS;
 /** The exact PNG signature every success must start with. */
 const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
@@ -218,12 +225,9 @@ export function parseNativePreviewArgs(args) {
 
 /** Resolve the trusted sidecar and allowed root once per call. */
 async function configured(env) {
-  const bin = env[NATIVE_PREVIEW_BIN_ENV];
-  if (typeof bin !== "string" || bin.length === 0 || !path.isAbsolute(bin)) {
-    throw new NativePreviewError(
-      "native_preview_unavailable",
-      `${NATIVE_PREVIEW_BIN_ENV} must name an absolute prebuilt sidecar path`,
-    );
+  const found = await resolveSidecar({ env });
+  if (!found.ok) {
+    throw new NativePreviewError(found.code, found.message);
   }
   const rootValue = env[NATIVE_PREVIEW_ROOT_ENV];
   if (typeof rootValue !== "string" || rootValue.length === 0 || !path.isAbsolute(rootValue)) {
@@ -254,7 +258,7 @@ async function configured(env) {
     }
     timeoutMs = parsed;
   }
-  return { bin, root, timeoutMs };
+  return { bin: found.binary, source: found.source, root, timeoutMs };
 }
 
 /** Resolve one relative project folder inside the canonical allowed root. */

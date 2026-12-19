@@ -3825,6 +3825,12 @@
                 "easing": {
                   "$ref": "#/$defs/easing"
                 },
+                "arm_counter_swing": {
+                  "type": "boolean"
+                },
+                "lift_units": {
+                  "type": "number"
+                },
                 "leg_swing_rad": {
                   "type": "number"
                 },
@@ -3854,6 +3860,18 @@
                 },
                 "torso_bob_units": {
                   "$ref": "#/$defs/vec2"
+                },
+                "speed_units_per_s": {
+                  "type": "number"
+                },
+                "stride_units": {
+                  "type": "number"
+                },
+                "support_fraction": {
+                  "type": "number"
+                },
+                "weight_shift_units": {
+                  "type": "number"
                 }
               },
               "required": [
@@ -5511,6 +5529,415 @@
     }
   },
   {
+    "name": "animator_motion_library",
+    "description": "Standalone-only file-backed motion library over saved editable clip snapshots: context, bounded list, read with provenance, save at a revision, retarget an entry into a new clip as one undoable edit, or remove an entry.",
+    "inputSchema": {
+      "type": "object",
+      "description": "Saved motion snapshots below the configured project root. Save and apply need the current base_revision; a transfer keeps the source document text and its clip id, so a later retarget resolves the same rig. Never lists clip bodies and never touches a path from an argument.",
+      "additionalProperties": false,
+      "required": [
+        "action"
+      ],
+      "properties": {
+        "action": {
+          "enum": [
+            "context",
+            "list",
+            "read",
+            "remove",
+            "save",
+            "apply"
+          ]
+        },
+        "source": {
+          "enum": [
+            "saved"
+          ],
+          "description": "Only the saved store exists in a private session; there is no bundled catalog."
+        },
+        "query": {
+          "type": "string",
+          "maxLength": 200,
+          "description": "Case-insensitive substring in label, clip ID, entry ID or category."
+        },
+        "category": {
+          "enum": [
+            "idle",
+            "walk",
+            "run",
+            "attack",
+            "hit",
+            "death",
+            "jump",
+            "other"
+          ]
+        },
+        "offset": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 50,
+          "default": 20
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-z0-9][a-z0-9_-]{0,127}$",
+          "description": "Entry ID; save generates one when it is omitted."
+        },
+        "updated_at": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Pin the stored entry's timestamp from list or save."
+        },
+        "expected_updated_at": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Refuse a save or remove when the stored entry changed since it was listed."
+        },
+        "include_document": {
+          "type": "boolean",
+          "default": false,
+          "description": "Return the stored RON text; a read without it returns metadata and provenance only."
+        },
+        "base_revision": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "clip": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "Existing clip ID to save from the open document."
+        },
+        "file_name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512,
+          "description": "Provenance text recorded with the entry; never a path."
+        },
+        "overwrite": {
+          "type": "boolean",
+          "description": "Replace the entry that already owns this label instead of failing."
+        },
+        "target_clip": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "New clip ID in the open document."
+        },
+        "node_map": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string",
+            "minLength": 1
+          },
+          "description": "Source joint ID to target joint ID overrides for the suggested map. Distinct targets required."
+        },
+        "included_nodes": {
+          "type": "array",
+          "maxItems": 512,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "description": "Source joint IDs for a partial transfer; only these transform tracks move, ancestors are mapped for hierarchy and source tracks outside the selection may stay unmapped."
+        },
+        "bake_fps": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 120,
+          "description": "Required when the stored clip has active modifiers. Applies to a scratch copy only."
+        },
+        "target_stack": {
+          "enum": [
+            "live",
+            "suppress"
+          ],
+          "description": "Required for active target modifiers. Keep live or suppress on the new clip only."
+        }
+      },
+      "oneOf": [
+        {
+          "properties": {
+            "action": {
+              "const": "context"
+            },
+            "source": false,
+            "query": false,
+            "category": false,
+            "offset": false,
+            "limit": false,
+            "id": false,
+            "updated_at": false,
+            "expected_updated_at": false,
+            "include_document": false,
+            "base_revision": false,
+            "label": false,
+            "clip": false,
+            "file_name": false,
+            "overwrite": false,
+            "target_clip": false,
+            "included_nodes": false,
+            "node_map": false,
+            "bake_fps": false,
+            "target_stack": false
+          }
+        },
+        {
+          "properties": {
+            "action": {
+              "const": "list"
+            },
+            "id": false,
+            "updated_at": false,
+            "expected_updated_at": false,
+            "include_document": false,
+            "base_revision": false,
+            "label": false,
+            "clip": false,
+            "file_name": false,
+            "overwrite": false,
+            "target_clip": false,
+            "included_nodes": false,
+            "node_map": false,
+            "bake_fps": false,
+            "target_stack": false
+          }
+        },
+        {
+          "properties": {
+            "action": {
+              "const": "read"
+            },
+            "source": false,
+            "query": false,
+            "category": false,
+            "offset": false,
+            "limit": false,
+            "expected_updated_at": false,
+            "base_revision": false,
+            "label": false,
+            "clip": false,
+            "file_name": false,
+            "overwrite": false,
+            "target_clip": false,
+            "included_nodes": false,
+            "node_map": false,
+            "bake_fps": false,
+            "target_stack": false
+          },
+          "required": [
+            "id"
+          ]
+        },
+        {
+          "properties": {
+            "action": {
+              "const": "remove"
+            },
+            "source": false,
+            "query": false,
+            "category": false,
+            "offset": false,
+            "limit": false,
+            "updated_at": false,
+            "include_document": false,
+            "base_revision": false,
+            "label": false,
+            "clip": false,
+            "file_name": false,
+            "overwrite": false,
+            "target_clip": false,
+            "included_nodes": false,
+            "node_map": false,
+            "bake_fps": false,
+            "target_stack": false
+          },
+          "required": [
+            "id"
+          ]
+        },
+        {
+          "properties": {
+            "action": {
+              "const": "save"
+            },
+            "source": false,
+            "query": false,
+            "offset": false,
+            "limit": false,
+            "updated_at": false,
+            "include_document": false,
+            "target_clip": false,
+            "included_nodes": false,
+            "node_map": false,
+            "bake_fps": false,
+            "target_stack": false
+          },
+          "required": [
+            "base_revision",
+            "label",
+            "clip"
+          ]
+        },
+        {
+          "properties": {
+            "action": {
+              "const": "apply"
+            },
+            "source": false,
+            "query": false,
+            "category": false,
+            "offset": false,
+            "limit": false,
+            "expected_updated_at": false,
+            "include_document": false,
+            "label": false,
+            "clip": false,
+            "file_name": false,
+            "overwrite": false
+          },
+          "required": [
+            "base_revision",
+            "id",
+            "target_clip"
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "name": "animator_motion",
+    "description": "Discover, preview or apply one parametric motion template or expressive pose preset on the loaded rig. catalogue lists the closed template and preset tables plus which templates this rig supports; preview returns the resolved clip identity, every absolute key time and the channels it would key without writing; apply writes one new tagged clip, or one full pose, as a single revision and one undo step, and refuses an existing clip id.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "operation"
+      ],
+      "properties": {
+        "operation": {
+          "type": "string",
+          "enum": [
+            "catalogue",
+            "preview",
+            "apply"
+          ],
+          "description": "catalogue writes nothing, preview returns the plan, apply writes it."
+        },
+        "base_revision": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Required by apply; a stale revision is refused before any write."
+        },
+        "template": {
+          "type": "string",
+          "description": "Parametric template id such as action_chop; mutually exclusive with preset."
+        },
+        "preset": {
+          "type": "string",
+          "description": "Expressive pose preset id such as strike_deep; mutually exclusive with template."
+        },
+        "amplitude": {
+          "type": "number",
+          "minimum": 0.25,
+          "maximum": 2
+        },
+        "bend": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 2
+        },
+        "controls": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "clip": {
+              "type": "string"
+            },
+            "name": {
+              "type": "string"
+            },
+            "looping": {
+              "type": "boolean"
+            },
+            "style": {
+              "type": "string",
+              "enum": [
+                "soft",
+                "snappy",
+                "heavy"
+              ]
+            },
+            "amplitude": {
+              "type": "number",
+              "minimum": 0.25,
+              "maximum": 2
+            },
+            "bend": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 2
+            },
+            "travel": {
+              "type": "number"
+            },
+            "timing": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "duration_s": {
+                  "type": "number",
+                  "exclusiveMinimum": 0
+                },
+                "tempo": {
+                  "type": "number",
+                  "exclusiveMinimum": 0
+                },
+                "offset_s": {
+                  "type": "number"
+                }
+              }
+            },
+            "phases": {
+              "type": "array",
+              "minItems": 2,
+              "maxItems": 32,
+              "items": {
+                "type": "object",
+                "required": [
+                  "at",
+                  "preset"
+                ],
+                "properties": {
+                  "at": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 1
+                  },
+                  "preset": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  {
     "name": "animator_storyboard",
     "description": "Plan one clip's storyboard: a range sampled at equal intervals, explicit times, clip events, motion issue peaks or representative motion frames, returned as one bounded contact sheet whose cells carry painted frame-number and timestamp labels, with a compact revision-bound frame map. Representative sampling keeps evenly timed context and spends the rest of the cell budget on extreme poses, timing breaks, contact transitions, the loop seam and motion-report findings. Reuses the live preview renderer, waits inside a configurable image budget and never writes the document. Pass handle with detail to crop, strip or ghost captured cells without rendering again.",
     "inputSchema": {
@@ -5810,6 +6237,49 @@
           "type": "object"
         }
       }
+    }
+  },
+  {
+    "name": "animator_project",
+    "description": "Open, save or report one RON or JSON project file by relative path below the absolute allowed root in AVENGINE_ANIMATOR_MCP_PROJECT_ROOT. Standalone only; with the variable unset every call answers project_unavailable and no file is read or written. operation context returns {ok,root,operations,formats,loaded,revision,path,format,saved_revision,dirty,bytes,sha256,changed_on_disk,limits} as the stable project context. operation open reads one existing relative path and loads its text through animator_open, so parsing, validation, revision 0, history reset and checkpoints stay the store's behaviour; the file's UTF-8 bytes and SHA-256 are recorded. operation save requires base_revision and writes the current animator_export text atomically: a temporary file in the target directory, fsync and rename, so the target is the old file or the complete new one. A save never touches the document, revision, authoring locks or the undo stacks. Paths must stay below the root: absolute paths, drive prefixes, backslashes and .. segments answer path_escape, an existing path is canonicalized with realpath and must stay inside the root, a new path is canonicalized through its existing parent and may not be a symbolic link. A target this session did not open needs overwrite true to be replaced and create true to be created, an existing file the session did not open answers target_exists, and a target whose SHA-256 no longer matches the recorded fingerprint answers external_edit; a stale base_revision answers revision_conflict. Unknown arguments, a bad operation and a missing path answer invalid_argument or path_required, unreadable input answers file_not_found, read_failed or not_text, and a failed write answers write_failed with the previous file intact.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "base_revision": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "create": {
+          "type": "boolean"
+        },
+        "format": {
+          "enum": [
+            "ron",
+            "json"
+          ],
+          "type": "string"
+        },
+        "operation": {
+          "enum": [
+            "context",
+            "open",
+            "save"
+          ],
+          "type": "string"
+        },
+        "overwrite": {
+          "type": "boolean"
+        },
+        "path": {
+          "maxLength": 1024,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "operation"
+      ],
+      "type": "object"
     }
   },
   {
@@ -6158,10 +6628,10 @@
   },
   {
     "name": "animator_assets",
-    "description": "Bridge-only project asset store for the connected editor: list assets with their revision and state, export or import a ZIP, bind a texture, set or clear a ghost reference, convert an image attachment to a mesh from its bound pixels, and stream one transfer in sequential base64 chunks. No paths, URLs or standalone mode.",
+    "description": "Asset store for the connected editor and the standalone project server: bridge mode lists with its revision and state, exports or imports a ZIP, binds a texture, sets or clears a ghost reference, can convert an image attachment to a mesh from its bound pixels and streams one transfer in sequential base64 chunks. Standalone mode lists declared project textures with their file state, binds an existing project-relative PNG or WebP path as one asset, replaces a bound asset's bytes while holding every explicit mesh or linked-mesh region, unbinds a declaration and can convert an image attachment to a mesh from the bound PNG bytes; paths stay inside the configured project root and no browser is required.",
     "inputSchema": {
       "type": "object",
-      "description": "Browser only. list first for revision and state. export then read sequentially until done. import (ZIP), bind (texture) or reference (ghost) then write sequential canonical base64 chunks and finish. One transfer, 120 seconds, offsets in decoded bytes. cancel releases it. List again after mutations. No paths or URLs.",
+      "description": "Bridge mode: list first for revision and state. export then read sequentially until done. import (ZIP), bind (texture) or reference (ghost) then write sequential canonical base64 chunks and finish. One transfer, 120 seconds, offsets in decoded bytes. cancel releases it. List again after mutations. No paths or URLs. Standalone mode binds project files instead: list reports declared textures and their file state, bind declares an existing project-relative PNG or WebP path as one asset, replace swaps the bytes of a bound asset from another project-relative image, unbind removes the declaration, and convert traces an image attachment to a mesh from the bound PNG bytes. Standalone calls need base_revision and never take a path or URL from outside the configured project root; export, import, reference, clear_reference and the transfer actions answer unsupported_operation.",
       "additionalProperties": false,
       "properties": {
         "action": {
@@ -6171,6 +6641,7 @@
             "export",
             "import",
             "bind",
+            "replace",
             "unbind",
             "reference",
             "clear_reference",
@@ -6188,6 +6659,10 @@
           "type": "string",
           "format": "uuid"
         },
+        "base_revision": {
+          "type": "integer",
+          "minimum": 0
+        },
         "asset": {
           "type": "string",
           "pattern": "^[A-Za-z_][A-Za-z0-9_.:-]{0,127}$"
@@ -6199,6 +6674,25 @@
         "attachment": {
           "type": "string",
           "pattern": "^[A-Za-z_][A-Za-z0-9_.:-]{0,127}$"
+        },
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024
+        },
+        "source": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024
+        },
+        "rebind": {
+          "type": "boolean"
+        },
+        "remove_file": {
+          "type": "boolean"
+        },
+        "include_sha256": {
+          "type": "boolean"
         },
         "threshold": {
           "type": "number",
@@ -6249,6 +6743,86 @@
             }
           },
           "maxProperties": 1
+        },
+        {
+          "properties": {
+            "action": {
+              "const": "list"
+            },
+            "include_sha256": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "action",
+            "include_sha256"
+          ],
+          "maxProperties": 2
+        },
+        {
+          "properties": {
+            "action": {
+              "const": "bind"
+            }
+          },
+          "required": [
+            "action",
+            "base_revision",
+            "asset",
+            "path"
+          ],
+          "maxProperties": 5
+        },
+        {
+          "properties": {
+            "action": {
+              "const": "replace"
+            }
+          },
+          "required": [
+            "action",
+            "base_revision",
+            "asset",
+            "source"
+          ],
+          "maxProperties": 4
+        },
+        {
+          "properties": {
+            "action": {
+              "const": "unbind"
+            }
+          },
+          "required": [
+            "action",
+            "base_revision",
+            "asset"
+          ],
+          "maxProperties": 4
+        },
+        {
+          "properties": {
+            "action": {
+              "const": "convert"
+            },
+            "threshold": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1
+            },
+            "grid_step": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 65535
+            }
+          },
+          "required": [
+            "action",
+            "base_revision",
+            "slot",
+            "attachment"
+          ],
+          "maxProperties": 6
         },
         {
           "properties": {

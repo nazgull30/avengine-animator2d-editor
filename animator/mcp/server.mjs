@@ -46,6 +46,9 @@ import { composeScope } from './scope.mjs';
 import { composeNativePreview } from './native-preview.mjs';
 import { composeStoryboard } from './storyboard.mjs';
 import { composeComparison } from './comparison.mjs';
+import { composeAssets } from './assets.mjs';
+import { composeMotionLibrary } from './motion-library.mjs';
+import { composeProject } from './project.mjs';
 
 /** Advertised tool definitions, with mode-only entries last. */
 export const tools = JSON.parse(readFileSync(new URL('./tools.json', import.meta.url), 'utf8'));
@@ -525,6 +528,12 @@ export async function main({
     // The standalone native preview is composed above the private store: bridge
     // mode passes through so the connected editor keeps `animator_preview`.
     owner = composeNativePreview(owner, { mode, env });
+    // The standalone motion library is composed above the same document tools:
+    // a save exports the RON text at the caller's revision and a transfer
+    // inserts the retargeted clip as one `replace_document` at that same
+    // revision, so the store and its undo history are the only writers. Bridge
+    // mode passes through and keeps the editor's `animator_library`.
+    owner = composeMotionLibrary(owner, { mode, env });
     // The storyboard planner sits above both preview owners: it reads clip
     // metadata through the tools underneath, then forwards the resolved times
     // and layout to whichever preview tool this mode already owns.
@@ -533,6 +542,13 @@ export async function main({
     // side's clip timeline through the tools underneath, then forwards one
     // synchronized plan per row to whichever preview tool this mode owns.
     owner = composeComparison(owner, { mode });
+    // The opt-in filesystem project tool reads and writes one file below the
+    // host-configured allowed root and delegates every document operation to the
+    // owner below. The standalone asset tool sits above it so it can read that
+    // project context through `animator_project`. Both pass through in bridge
+    // mode, where the connected editor owns its project and image registry.
+    owner = composeProject(owner, { mode, env });
+    owner = composeAssets(owner, { mode });
     const session = createSession({
       tools,
       call: (name, args) => owner.call(name, args),

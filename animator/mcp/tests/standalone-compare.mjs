@@ -39,7 +39,7 @@ import {
 } from "../comparison.mjs";
 import { decodePng, readLabelText } from "../image-labels.mjs";
 import { DEFAULT_SAMPLE_COUNT, imageBytes } from "../storyboard.mjs";
-import { COMPARISON_TOOL_NAMES, LEGACY_TOOL_NAMES } from "../protocol.mjs";
+import { COMPARISON_TOOL_NAMES, LEGACY_TOOL_NAMES, PROJECT_TOOL_NAMES } from "../protocol.mjs";
 
 // --- stub PNG ---------------------------------------------------------------
 
@@ -600,11 +600,13 @@ describe("animator_compare tool", () => {
 
 test("the additive tool keeps the legacy advertised names untouched", () => {
   const tools = JSON.parse(readFileSync(new URL("../tools.json", import.meta.url), "utf8"));
-  assert.equal(tools.length, 23);
+  assert.equal(tools.length, 26);
   const names = tools.map((tool) => tool.name);
   assert.deepEqual(COMPARISON_TOOL_NAMES, ["animator_compare"]);
   assert.equal(names[names.indexOf("animator_storyboard") + 1], "animator_compare");
-  assert.equal(names[names.indexOf("animator_compare") + 1], "animator_preview");
+  assert.deepEqual(PROJECT_TOOL_NAMES, ["animator_project"]);
+  assert.equal(names[names.indexOf("animator_compare") + 1], "animator_project");
+  assert.equal(names[names.indexOf("animator_project") + 1], "animator_preview");
   for (const name of LEGACY_TOOL_NAMES) {
     assert.ok(names.includes(name), `${name} stays advertised`);
   }

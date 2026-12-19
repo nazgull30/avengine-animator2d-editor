@@ -177,6 +177,12 @@ fn opposing_walk_request() -> WalkCycleRequest {
             torso_phase_offset_cycles: 0.0,
         },
         easing: CubicEasing::SMOOTH,
+        stride_units: None,
+        speed_units_per_s: None,
+        support_fraction: None,
+        lift_units: None,
+        weight_shift_units: None,
+        arm_counter_swing: None,
     }
 }
 
@@ -460,6 +466,12 @@ fn phases_and_overlap_move_limbs_independently() {
             torso_phase_offset_cycles: 0.25,
         },
         easing: CubicEasing::SMOOTH,
+        stride_units: None,
+        speed_units_per_s: None,
+        support_fraction: None,
+        lift_units: None,
+        weight_shift_units: None,
+        arm_counter_swing: None,
     };
     let clip = generate_walk_cycle_clip(&doc, &request).unwrap();
     let generated = with_clip(&doc, &clip);
@@ -551,6 +563,12 @@ fn arbitrary_phase_loops_have_exact_seam_and_smooth_boundaries() {
             torso_phase_offset_cycles: 0.618,
         },
         easing: CubicEasing::SMOOTH,
+        stride_units: None,
+        speed_units_per_s: None,
+        support_fraction: None,
+        lift_units: None,
+        weight_shift_units: None,
+        arm_counter_swing: None,
     };
     let clip = generate_walk_cycle_clip(&doc, &request).unwrap();
     for track in &clip.transform_tracks {
