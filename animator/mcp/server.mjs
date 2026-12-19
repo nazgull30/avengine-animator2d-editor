@@ -37,6 +37,7 @@ import { composeComparison } from './comparison.mjs';
 import { composeAssets } from './assets.mjs';
 import { composeMotionLibrary } from './motion-library.mjs';
 import { composeProject } from './project.mjs';
+import { composeAtlas } from './atlas.mjs';
 
 /** Advertised tool definitions. */
 export const tools = JSON.parse(readFileSync(new URL('./tools.json', import.meta.url), 'utf8'));
@@ -485,6 +486,10 @@ export async function main({
     // context through `animator_project`.
     owner = composeProject(owner, { env });
     owner = composeAssets(owner, { env });
+    // The atlas reader sits above the project tool for the same reason and
+    // reads only atlas records and sheet bytes: no document is opened, so no
+    // rig snapshot ever crosses this reply.
+    owner = composeAtlas(owner, { env });
     const session = createSession({
       tools,
       call: (name, args) => owner.call(name, args),

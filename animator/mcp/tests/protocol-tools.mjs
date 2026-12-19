@@ -3,8 +3,8 @@
 //! the nine legacy standalone tools, the two additive target tools, the
 //! checkpoint, IK reach, motion variant, standalone native preview and motion
 //! library tools, the parametric motion tool, the storyboard planner, the
-//! comparison planner, the filesystem project tool and the standalone asset
-//! tool. These checks keep it structurally valid, keep the shared `$defs`
+//! comparison planner, the filesystem project tool, the standalone asset tool
+//! and the atlas reader. These checks keep it structurally valid, keep the shared `$defs`
 //! reference block resolvable and bounded, and — when `AVENGINE_ANIMATOR_MCP_BIN`
 //! points at a server binary — keep the legacy tool names byte-for-byte
 //! identical to what the previous server advertised. The binary comparison is
@@ -26,6 +26,9 @@ const tools = JSON.parse(readFileSync(new URL('../tools.json', import.meta.url),
 /** The shared asset tool, advertised with one standalone schema. */
 const SHARED_TOOL_NAMES = ['animator_assets'];
 
+/** The standalone atlas reader, advertised as one additive tool. */
+const ATLAS_TOOL_NAMES = ['animator_atlas'];
+
 /** The tool list without any additive name, i.e. the previous surface. */
 const legacyTools = tools.filter(
   (tool) =>
@@ -38,6 +41,7 @@ const legacyTools = tools.filter(
     !STORYBOARD_TOOL_NAMES.includes(tool.name) &&
     !COMPARISON_TOOL_NAMES.includes(tool.name) &&
     !SHARED_TOOL_NAMES.includes(tool.name) &&
+    !ATLAS_TOOL_NAMES.includes(tool.name) &&
     !PROJECT_TOOL_NAMES.includes(tool.name),
 );
 const KEYS = { text: ['text', 'string'], image: ['data', 'string'] };
@@ -96,9 +100,9 @@ function initializeRequest(id) {
   };
 }
 
-test('declares the advertised tools in stable order: nine legacy, two additive, one checkpoint, one reach, one variant, two standalone-only, one parametric motion, one storyboard, one comparison, one project and one shared asset', () => {
+test('declares the advertised tools in stable order: nine legacy, two additive, one checkpoint, one reach, one variant, two standalone-only, one parametric motion, one storyboard, one comparison, one project, one shared asset and one atlas reader', () => {
   assert.ok(Array.isArray(tools), 'tools.json must be a JSON array');
-  assert.equal(tools.length, 21);
+  assert.equal(tools.length, 22);
   const names = tools.map((tool) => tool.name);
   assert.deepEqual(names, [
     ...STANDALONE_TOOL_NAMES,
@@ -112,6 +116,7 @@ test('declares the advertised tools in stable order: nine legacy, two additive, 
     ...COMPARISON_TOOL_NAMES,
     ...PROJECT_TOOL_NAMES,
     ...SHARED_TOOL_NAMES,
+    ...ATLAS_TOOL_NAMES,
   ]);
   assert.deepEqual(legacyTools.map((tool) => tool.name), [...LEGACY_TOOL_NAMES]);
   assert.equal(new Set(names).size, names.length, 'tool names must be unique');
@@ -1474,7 +1479,7 @@ test('animator_motion is standalone-only with a closed bounded schema', () => {
 test('session tool names match the advertised list', async () => {
   const call = async () => ({ content: [{ type: 'text', text: '{}' }] });
   const session = createSession({ tools, call });
-  assert.deepEqual(session.toolNames(), [...STANDALONE_TOOL_NAMES, ...TARGET_TOOL_NAMES, ...CHECKPOINT_TOOL_NAMES, ...REACH_TOOL_NAMES, ...VARIANT_TOOL_NAMES, ...STANDALONE_ONLY_TOOL_NAMES, ...MOTION_TOOL_NAMES, ...STORYBOARD_TOOL_NAMES, ...COMPARISON_TOOL_NAMES, ...PROJECT_TOOL_NAMES, ...SHARED_TOOL_NAMES]);
+  assert.deepEqual(session.toolNames(), [...STANDALONE_TOOL_NAMES, ...TARGET_TOOL_NAMES, ...CHECKPOINT_TOOL_NAMES, ...REACH_TOOL_NAMES, ...VARIANT_TOOL_NAMES, ...STANDALONE_ONLY_TOOL_NAMES, ...MOTION_TOOL_NAMES, ...STORYBOARD_TOOL_NAMES, ...COMPARISON_TOOL_NAMES, ...PROJECT_TOOL_NAMES, ...SHARED_TOOL_NAMES, ...ATLAS_TOOL_NAMES]);
 });
 
 test('content items keep the MCP tool result shape', async () => {
@@ -1543,7 +1548,8 @@ test('protocol responses match the previous server binary for the same script', 
         (tool) =>
           !TARGET_TOOL_NAMES.includes(tool.name) &&
           !CHECKPOINT_TOOL_NAMES.includes(tool.name) &&
-          !REACH_TOOL_NAMES.includes(tool.name),
+          !REACH_TOOL_NAMES.includes(tool.name) &&
+          !ATLAS_TOOL_NAMES.includes(tool.name),
       );
       assert.deepEqual(projected, legacyTools, 'the legacy projection is not byte-equal');
       assert.ok(
@@ -1557,7 +1563,8 @@ test('protocol responses match the previous server binary for the same script', 
           STORYBOARD_TOOL_NAMES.length +
           COMPARISON_TOOL_NAMES.length +
           PROJECT_TOOL_NAMES.length +
-          SHARED_TOOL_NAMES.length >=
+          SHARED_TOOL_NAMES.length +
+          ATLAS_TOOL_NAMES.length >=
         mineReply.result.tools.length,
         'the projection must not grow the advertised list',
       );

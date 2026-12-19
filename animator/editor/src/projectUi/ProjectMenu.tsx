@@ -6,6 +6,7 @@ import {
   FolderOpen,
   Grid2X2,
   Layers,
+  ScanSearch,
   Save,
 } from "lucide-react";
 import "./menu.css";
@@ -20,6 +21,8 @@ type Props = {
   saveFolder(as: boolean): void;
   exportZip(): void;
   packAtlas(): void;
+  /** Open the read-only atlas viewer: pages, regions, alpha and zoom. */
+  inspectAtlas(): void;
 };
 
 export function ProjectMenu({
@@ -31,6 +34,7 @@ export function ProjectMenu({
   saveFolder,
   exportZip,
   packAtlas,
+  inspectAtlas,
 }: Props) {
   const id = useId();
   const trigger = useRef<HTMLButtonElement>(null);
@@ -124,6 +128,10 @@ export function ProjectMenu({
               Save Project As…
             </button>
           )}
+          <button role="menuitem" tabIndex={-1} onClick={inspectAtlas}>
+            <ScanSearch />
+            Inspect texture atlas…
+          </button>
           <button role="menuitem" tabIndex={-1} onClick={packAtlas}>
             <Grid2X2 />
             Pack texture atlas…

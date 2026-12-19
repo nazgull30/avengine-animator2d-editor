@@ -80,8 +80,9 @@ host sets these; no tool argument chooses the executable or the root.
 | `image-labels.mjs` | PNG reader/writer, 5x7 label font and the caption bands a storyboard cell or a comparison sheet composes around artwork, plus the crop and onion detail renderers |
 | `image-alpha.mjs` | Independent PNG alpha coverage for standalone conversion: header bounds, row-major decoding with `node:zlib`, explicit-region checks and the conversion cap |
 | `assets.mjs` | Standalone `animator_assets`: project-relative listing, binding, byte replacement, region checks, unbinding and alpha-extracted image-to-mesh conversion over the shared project guards |
+| `atlas.mjs` | Standalone `animator_atlas`: bounded summaries, region pages, search and one labelled PNG preview over project atlas records, with the shared project guards, trim and quarter-turn reconstruction and measured alpha |
 | `frame-selection.mjs` | Representative frame selection for `animator_storyboard`: category mapping over summary peaks, motion-report findings and contact windows, an even-context reservation and a bounded cell budget |
-| `tools.json` | The single copy of the twenty-one `tools/list` definitions |
+| `tools.json` | The single copy of the twenty-two `tools/list` definitions |
 | `tests/` | Node test suites, including the optional external-oracle parity check |
 
 The owner factory resolves to `{ call(name, args), close() }`, where
@@ -96,12 +97,13 @@ lockfile, must be pure JavaScript with no native addon, and is shipped from
 
 ## Tools
 
-`tools/list` advertises all twenty-one definitions, every one
+`tools/list` advertises all twenty-two definitions, every one
 of them served by the standalone store: the nine original document tools,
 `animator_select` and `animator_patch`, `animator_checkpoint`,
 `animator_reach`, `animator_variants`, `animator_native_preview`,
 `animator_motion_library`, `animator_motion`, `animator_storyboard`,
-`animator_compare`, `animator_project` and `animator_assets`. The nine
+`animator_compare`, `animator_project`, `animator_assets` and
+`animator_atlas`. The nine
 original tools keep their names, arguments, results and error codes; the
 additions need no protocol revision change and no mode switch. The one additive
 argument is `animator_apply`'s optional `preview` switch, together with the
@@ -3573,3 +3575,73 @@ Alpha extraction accepts 8-bit, non-interlaced PNG color types 0, 2, 3, 4 and
 region. A WebP header is measured for the listing, but conversion refuses it
 with `unsupported_format` because the sidecar and the standalone decoder read
 PNG only.
+
+### Atlas pages without a browser
+
+A packed atlas is a sheet plus one `avengine.texture-atlas` JSON record. The
+editor downloads that pair from the Project menu; standalone `animator_atlas`
+reads the same record from project files, under the same
+`AVENGINE_ANIMATOR_MCP_PROJECT_ROOT` guard and the same relative-path rules as
+`animator_project` and `animator_assets`. It is read-only: no document is
+opened, no revision moves, and no rig snapshot is returned.
+
+A region is identified by its asset id inside one sheet, never by a file name,
+index or coordinate, so a region id is `<record path>#<asset>` and survives a
+repack that moves the pixels. One sheet may hold two records that name the
+same rectangle; only the asset id tells them apart.
+
+1. `{"operation":"pages", path}` or `paths: [...]` summarizes one to 24
+   records: `page`, `format`, `version`, `size`, `padding`, region, trimmed,
+   rotated and asset counts, and the sheet's measured `image` header (`path`,
+   `bytes`, `format`, `width`, `height`, optional `sha256`). A sheet that is
+   missing or unreadable is reported on that row as `readable: false` with its
+   error code instead of failing the listing, because the metadata is still
+   true.
+2. `{"operation":"regions", paths, page?, query?, asset?, trimmed?, rotated?,
+   cursor?, limit?, include_alpha?}` returns one bounded page of compact rows:
+   `id`, `page`, `asset`, `x`, `y`, `width`, `height`, `source`, optional
+   `path`, `trim`, `rotated` and `pivot`, plus a measured `alpha` block
+   (`covered`, `opaque`, `coverage`, `bbox` in source pixels). Filters combine;
+   `query` is a case-insensitive substring of the asset id, and `page` must be
+   one of the named records. Default `limit` is 16, the maximum 64, and
+   `cursor`/`next_cursor` walk the filtered list, so a 512-region sheet is
+   never returned at once.
+3. `{"operation":"preview", paths, regions?, ...}` copies up to 12 selected
+   regions — named by id, or the same filter paged from `cursor` — into one
+   labelled RGBA PNG returned as the second content item. `cell_width` and
+   `cell_height` are 32..256 pixels and `columns` is 1..4. Each cell carries the
+   fitted artwork at its own alpha on a transparent backdrop, and its caption
+   band carries `#<cell> <asset>`, `<x>:<y> <w>x<h>` and `src <w>x<h>` with
+   `r<quarter turns>` and `t<trim w>x<h>` markers. The text envelope repeats
+   those labels with each cell's chip rectangle, art size, alpha block and the
+   sheet's `width`, `height`, `bytes` and `sha256`; it never carries pixels.
+
+Trim and rotation are reconstructed from the record alone: `rotated` quarter
+turns are undone counter-clockwise, then `trim` is cropped from the
+reconstructed source. The record is validated before any pixel buffer
+allocates: `format` and `version` 1..2, integer sheet bounds inside 8192
+pixels per side and 16 777 216 pixels, unique asset ids, region rectangles
+inside the sheet, `trim` inside `source`, one of 0/90/180/270 quarter turns,
+and rotated cells whose page extents match the rotated source. The sheet path
+is resolved relative to the record that names it, so one atlas folder can move
+without rewriting the record, and a path that leaves the project root is
+refused at load time.
+
+```sh
+export AVENGINE_ANIMATOR_MCP_PROJECT_ROOT=/absolute/project/root
+printf '%s\n%s\n%s\n' \
+  '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"animator_atlas","arguments":{"operation":"pages","path":"atlas/hero.json"}}}' \
+  '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"animator_atlas","arguments":{"operation":"regions","path":"atlas/hero.json","query":"arm","limit":5}}}' \
+  '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"animator_atlas","arguments":{"operation":"preview","path":"atlas/hero.json","regions":["atlas/hero.json#arm.L"],"cell_width":128,"cell_height":128}}}' \
+  | node animator/mcp/server.mjs
+```
+
+Bounds, all reported in `limits`: 24 records per call, 8 MiB of metadata and
+16 MiB per sheet, 512 regions per record, 64 region rows and 12 preview cells
+per reply, and a preview PNG under 4 718 592 bytes; a request over a bound is
+refused rather than truncated silently. Only PNG sheets are decoded — alpha
+coverage and a preview need pixels, and there is no WebP decoder in Node —
+while a WebP header is still measured for `pages`. The
+[character assembly audit](../../docs/character-assembly-atlas-audit.md)
+records why a bounded page exists: the same Spineboy rig costs 1 259 214 B as
+one snapshot and 2 287 B as a five-region atlas page.

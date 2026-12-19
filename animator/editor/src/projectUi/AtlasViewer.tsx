@@ -1,0 +1,1008 @@
+// Texture atlas viewer: the project's existing pages and regions, without edits.
+//
+// A page is one texture asset. It is painted from the committed bitmap with a
+// transparency checkerboard, the attachments that sample it are outlined and
+// named, and selecting one shows its identity, source pixels, rig size and
+// pivot. Panning, zooming, an alpha-only view and a cursor alpha readout answer
+// the question "which pixels does this region actually use".
+//
+// Nothing here writes: no binding, no region change, no revision. The viewer
+// reads the snapshot the editor already holds and the bytes the browser already
+// decoded, so opening and closing it never enters undo history or meets a lock.
+//
+// `readAlphaPixels` is the one bounded allocation: a page above
+// `ALPHA_VIEW_MAX_PIXELS` is reported instead of decoded.
+
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import { Maximize2, Minus, Plus, ScanSearch, Search, X } from "lucide-react";
+import type { ImageAssets } from "../imageAssets";
+import type { DecodedRgba } from "../decodedImage";
+import { browserLanguage, subscribeLanguage } from "../renderer/choice";
+import {
+  atlasRegionKey,
+  buildAtlasPages,
+  filterRegions,
+  regionsAtPixel,
+  type AtlasPage,
+  type AtlasPageRegion,
+  type AtlasSkin,
+  type AtlasSlot,
+} from "./atlasPages";
+import "./atlasViewer.css";
+
+type Language = "en" | "ru";
+
+/** Largest page the alpha view decodes: a 2048 × 2048 sheet exactly fits. */
+export const ALPHA_VIEW_MAX_PIXELS = 4194304;
+
+/** Region outline colour, matching the stage's mint accents. */
+const OUTLINE = "#73e5c4";
+const SELECTED = "#ffd166";
+/** Smallest magnification the zoom controls reach. */
+const MIN_ZOOM = 0.02;
+/** Largest magnification the zoom controls reach. */
+const MAX_ZOOM = 32;
+/** Fit never magnifies past this, so a 12 px page is not blown up 32 times. */
+const FIT_MAX_ZOOM = 8;
+
+/** Project state the viewer reads; opening it never mutates the document. */
+export type AtlasViewerDocument = {
+  readonly skins: readonly AtlasSkin[];
+  readonly slots: readonly AtlasSlot[];
+};
+
+function useLanguage() {
+  const [language, setLanguage] = useState<Language>(browserLanguage);
+  useEffect(() => subscribeLanguage(setLanguage), []);
+  return language;
+}
+
+const COPY = {
+  title: { en: "Texture atlas viewer", ru: "Просмотр текстурного атласа" },
+  close: { en: "Close atlas viewer", ru: "Закрыть просмотр атласа" },
+  page: { en: "Atlas page", ru: "Страница атласа" },
+  pageOption: {
+    en: "{asset} — {size} · {count} regions",
+    ru: "{asset} — {size} · {count} регионов",
+  },
+  pageOptionWhole: {
+    en: "{asset} — full image · {count} regions",
+    ru: "{asset} — целое изображение · {count} регионов",
+  },
+  search: { en: "Search regions", ru: "Поиск областей" },
+  searchHint: {
+    en: "Filter by attachment, slot, skin or size",
+    ru: "Фильтр по вложению, слоту, скину или размеру",
+  },
+  zoomIn: { en: "Zoom in", ru: "Приблизить" },
+  zoomOut: { en: "Zoom out", ru: "Отдалить" },
+  fit: { en: "Fit page", ru: "Вписать страницу" },
+  zoomTo: { en: "Zoom to region", ru: "Приблизить к области" },
+  alpha: { en: "Alpha only", ru: "Только альфа" },
+  outlines: { en: "Outlines", ru: "Контуры" },
+  labels: { en: "Names", ru: "Названия" },
+  zoomValue: { en: "Zoom {percent}%", ru: "Масштаб {percent}%" },
+  regions: { en: "Regions", ru: "Области" },
+  noMatch: {
+    en: "No region matches this search.",
+    ru: "Ни одна область не соответствует поиску.",
+  },
+  noRegions: {
+    en: "No attachment samples this page yet.",
+    ru: "Ни одно вложение пока не использует эту страницу.",
+  },
+  details: { en: "Region details", ru: "Сведения об области" },
+  noSelection: {
+    en: "Select a region in the list or on the page.",
+    ru: "Выберите область в списке или на странице.",
+  },
+  attachment: { en: "Attachment", ru: "Вложение" },
+  slot: { en: "Slot", ru: "Слот" },
+  skin: { en: "Skin", ru: "Скин" },
+  kind: { en: "Kind", ru: "Тип" },
+  asset: { en: "Asset", ru: "Ассет" },
+  path: { en: "Path", ru: "Путь" },
+  source: { en: "Source pixels", ru: "Пиксели источника" },
+  wholePage: { en: "whole page", ru: "вся страница" },
+  pageSize: { en: "Page size", ru: "Размер страницы" },
+  rigSize: { en: "Rig size", ru: "Размер в проекте" },
+  pivot: { en: "Pivot offset", ru: "Смещение пивота" },
+  rotation: { en: "Pivot rotation", ru: "Поворот пивота" },
+  vertices: { en: "Mesh vertices", ru: "Вершины меша" },
+  rectangles: { en: "Distinct rectangles", ru: "Различных прямоугольников" },
+  probe: {
+    en: "Page pixel {x}, {y}: alpha {alpha}",
+    ru: "Пиксель страницы {x}, {y}: альфа {alpha}",
+  },
+  probeOut: {
+    en: "Move the pointer over the page to read its alpha.",
+    ru: "Наведите указатель на страницу, чтобы увидеть альфу.",
+  },
+  emptyTitle: { en: "No textures to show", ru: "Нет текстур для показа" },
+  emptyBody: {
+    en: "This project declares no textures and has no bound images. Bind an image in Setup or open the Spineboy example to see a packed sheet.",
+    ru: "В проекте нет объявленных текстур и привязанных изображений. Привяжите изображение в Setup или откройте пример Spineboy, чтобы увидеть упакованный лист.",
+  },
+  missing: {
+    en: "{asset} ({path}) has no readable image bytes; rebind the file in Setup.",
+    ru: "{asset} ({path}) не имеет читаемых байтов изображения; привяжите файл заново в Setup.",
+  },
+  missingNoPath: {
+    en: "{asset} is used by attachments but the project declares no path for it; add it under Setup → Images.",
+    ru: "{asset} используется вложениями, но путь в проекте не объявлен; добавьте его в Setup → Images.",
+  },
+  alphaTooLarge: {
+    en: "The alpha view is limited to {limit} pixels; this page is {size}.",
+    ru: "Просмотр альфы ограничен {limit} пикселями; эта страница {size}.",
+  },
+  alphaUnavailable: {
+    en: "The browser could not read this page's pixels; reopen the project to decode it again.",
+    ru: "Браузер не смог прочитать пиксели этой страницы; откройте проект заново.",
+  },
+  count: {
+    en: "{shown} of {total} regions · {rectangles} rectangles",
+    ru: "{shown} из {total} регионов · {rectangles} прямоугольников",
+  },
+};
+
+function fill(text: string, values: Readonly<Record<string, string | number>>) {
+  return text.replace(/\{(\w+)\}/g, (match, key: string) =>
+    key in values ? String(values[key]) : match,
+  );
+}
+
+function sizeText(size: { width: number; height: number } | null) {
+  return size ? `${size.width}×${size.height}` : "?";
+}
+
+/** Trim float noise from rig units without claiming false precision. */
+function unit(value: number) {
+  return Number.isInteger(value) ? String(value) : value.toFixed(2);
+}
+
+function documentOf(document: AtlasViewerDocument | null | undefined) {
+  return {
+    skins: Array.isArray(document?.skins) ? document.skins : [],
+    slots: Array.isArray(document?.slots) ? document.slots : [],
+  };
+}
+
+/**
+ * One page's straight-alpha texels, decoded once and cached by the caller.
+ * The bound is checked before the decode so an oversized page allocates
+ * nothing.
+ */
+async function readAlphaPixels(
+  images: ImageAssets,
+  page: AtlasPage,
+): Promise<{ pixels?: DecodedRgba; problem?: string }> {
+  const decoded = images.decoded(page.asset);
+  if (!decoded) return { problem: "missing" };
+  if (decoded.width * decoded.height > ALPHA_VIEW_MAX_PIXELS)
+    return { problem: "too_large" };
+  try {
+    return { pixels: await decoded.rgba8() };
+  } catch {
+    return { problem: "unreadable" };
+  }
+}
+
+export function AtlasViewer({
+  images,
+  textures,
+  document: projectDocument,
+  filename,
+  close,
+}: {
+  images: ImageAssets;
+  textures: Readonly<Record<string, string>>;
+  document: AtlasViewerDocument;
+  filename: string;
+  close: () => void;
+}) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const heading = useId();
+  const language = useLanguage();
+  const text = useMemo(
+    () =>
+      Object.fromEntries(
+        Object.entries(COPY).map(([key, value]) => [key, value[language]]),
+      ) as Record<keyof typeof COPY, string>,
+    [language],
+  );
+  const generation = useImageGeneration(images);
+  const pages = useMemo(
+    () =>
+      buildAtlasPages({
+        textures,
+        bound: images.ids(),
+        decoded: (asset) => {
+          const view = images.view(asset);
+          return typeof view === "string"
+            ? view
+            : { width: view.width, height: view.height };
+        },
+        skins: documentOf(projectDocument).skins,
+        slots: documentOf(projectDocument).slots,
+      }),
+    // `generation` is the registry's publish counter, so a rebind rebuilds.
+    [images, textures, projectDocument, generation],
+  );
+  const [asset, setAsset] = useState(() => pages[0]?.asset ?? "");
+  const current = pages.find((page) => page.asset === asset) ?? pages[0];
+  const [query, setQuery] = useState("");
+  const [selected, setSelected] = useState<string | null>(null);
+  const [alpha, setAlpha] = useState(false);
+  const [outlines, setOutlines] = useState(true);
+  const [labels, setLabels] = useState(true);
+  const [probe, setProbe] = useState<{ x: number; y: number; alpha: number } | null>(
+    null,
+  );
+  const [pixels, setPixels] = useState<DecodedRgba | null>(null);
+  const [pixelProblem, setPixelProblem] = useState<string | null>(null);
+  const [view, setView] = useState({ zoom: 1, x: 0, y: 0 });
+  const [viewport, setViewport] = useState({ width: 0, height: 0 });
+  const stage = useRef<HTMLDivElement>(null);
+  const canvas = useRef<HTMLCanvasElement>(null);
+  const drag = useRef<{ id: number; x: number; y: number; vx: number; vy: number } | null>(
+    null,
+  );
+
+  useLayoutEffect(() => {
+    dialog.current?.showModal();
+  }, []);
+
+  const regions = current?.regions ?? [];
+  const shown = useMemo(() => filterRegions(regions, query), [regions, query]);
+  const selectedRegion =
+    regions.find((region) => atlasRegionKey(region) === selected) ?? null;
+  // Rectangles shared by several attachments: their rows need the slot and
+  // skin in the subtitle, because the name alone is ambiguous.
+  const shared = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const region of regions) {
+      const key = region.source
+        ? `${region.source.x},${region.source.y},${region.source.width},${region.source.height}`
+        : "unknown";
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+    }
+    return counts;
+  }, [regions]);
+  const isShared = (region: AtlasPageRegion) =>
+    (shared.get(
+      region.source
+        ? `${region.source.x},${region.source.y},${region.source.width},${region.source.height}`
+        : "unknown",
+    ) ?? 0) > 1;
+
+  /** Fit the page inside the stage, centred, with a small margin. */
+  const fit = useCallback(
+    (page: AtlasPage | undefined = current, width = viewport.width, height = viewport.height) => {
+      if (!page?.size || !width || !height) return;
+      const zoom = Math.min(
+        FIT_MAX_ZOOM,
+        Math.max(
+          MIN_ZOOM,
+          Math.min(
+            (width - 24) / page.size.width,
+            (height - 24) / page.size.height,
+          ),
+        ),
+      );
+      setView({
+        zoom,
+        x: (width - page.size.width * zoom) / 2,
+        y: (height - page.size.height * zoom) / 2,
+      });
+    },
+    [current, viewport],
+  );
+
+  // Measure the stage so the canvas matches the space the layout gives it.
+  useEffect(() => {
+    const element = stage.current;
+    if (!element) return;
+    const measure = () =>
+      setViewport({
+        width: element.clientWidth,
+        height: element.clientHeight,
+      });
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, []);
+
+  // A new page starts fitted, and a stale selection is dropped with it. The
+  // alpha texels are reset by their own effect, so a later viewport measure
+  // cannot drop a decode that already finished.
+  useEffect(() => {
+    setSelected(null);
+    setProbe(null);
+    fit(current, viewport.width, viewport.height);
+    // Fitting on every viewport change would fight a manual zoom, so the
+    // dependency list keeps only the page identity.
+  }, [current?.asset, viewport.width > 0, viewport.height > 0]);
+
+  // Alpha texels are decoded once per page; the alpha view and the cursor
+  // readout share them. The bound is checked before the decode allocates.
+  useEffect(() => {
+    if (!current?.size) return;
+    let live = true;
+    setPixels(null);
+    setPixelProblem(null);
+    void readAlphaPixels(images, current).then((result) => {
+      if (!live) return;
+      setPixels(result.pixels ?? null);
+      setPixelProblem(result.problem ?? null);
+    });
+    return () => {
+      live = false;
+    };
+  }, [images, current?.asset, current?.size?.width, current?.size?.height]);
+
+  const zoomAt = useCallback(
+    (next: number, anchorX: number, anchorY: number) => {
+      setView((previous) => {
+        const zoom = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, next));
+        const scale = zoom / previous.zoom;
+        return {
+          zoom,
+          x: anchorX - (anchorX - previous.x) * scale,
+          y: anchorY - (anchorY - previous.y) * scale,
+        };
+      });
+    },
+    [],
+  );
+
+  const zoomTo = useCallback(
+    (region: AtlasPageRegion) => {
+      const source = region.source;
+      if (!source || !viewport.width || !viewport.height) return;
+      const zoom = Math.min(
+        MAX_ZOOM,
+        Math.max(
+          MIN_ZOOM,
+          Math.min(
+            (viewport.width - 48) / Math.max(1, source.width),
+            (viewport.height - 48) / Math.max(1, source.height),
+          ),
+        ),
+      );
+      setView({
+        zoom,
+        x: viewport.width / 2 - (source.x + source.width / 2) * zoom,
+        y: viewport.height / 2 - (source.y + source.height / 2) * zoom,
+      });
+    },
+    [viewport],
+  );
+
+  function choose(region: AtlasPageRegion) {
+    setSelected(atlasRegionKey(region));
+    zoomTo(region);
+  }
+  /**
+   * A click walks the aliases of one packed cell: the smallest match first,
+   * then the next row under the same pixel, so a rectangle shared by two
+   * attachments can reach both from the page and not only from the list.
+   */
+  function chooseAtPixel(x: number, y: number) {
+    const hits = regionsAtPixel(regions, x, y);
+    if (!hits.length) {
+      setSelected(null);
+      return;
+    }
+    const at = hits.findIndex((region) => atlasRegionKey(region) === selected);
+    choose(hits[(at + 1) % hits.length]);
+  }
+
+  // Paint: checkerboard, page bitmap, outlines, labels and the selection.
+  useEffect(() => {
+    const element = canvas.current;
+    if (!element || !current) return;
+    const width = viewport.width;
+    const height = viewport.height;
+    if (!width || !height) return;
+    const ratio = Math.min(2, globalThis.devicePixelRatio || 1);
+    element.width = Math.round(width * ratio);
+    element.height = Math.round(height * ratio);
+    const context = element.getContext("2d");
+    if (!context) return;
+    context.setTransform(1, 0, 0, 1, 0, 0);
+    context.clearRect(0, 0, element.width, element.height);
+    context.setTransform(ratio, 0, 0, ratio, 0, 0);
+    element.dataset.view = `${view.zoom},${view.x},${view.y}`;
+    element.dataset.regions = String(regions.length);
+    element.dataset.alpha = alpha ? "on" : "off";
+    element.dataset.pixels = pixels ? "yes" : "no";
+    element.dataset.selected = selected ?? "";
+
+    const size = current.size;
+    if (size) {
+      const pageRect = {
+        x: view.x,
+        y: view.y,
+        width: size.width * view.zoom,
+        height: size.height * view.zoom,
+      };
+      // Transparency checkerboard, drawn in screen space so the cells keep
+      // their size at every zoom level.
+      context.save();
+      context.beginPath();
+      context.rect(pageRect.x, pageRect.y, pageRect.width, pageRect.height);
+      context.clip();
+      const cell = 8;
+      context.fillStyle = "#1a1d24";
+      context.fillRect(pageRect.x, pageRect.y, pageRect.width, pageRect.height);
+      context.fillStyle = "#242832";
+      const startX = Math.floor(pageRect.x / cell) * cell;
+      const startY = Math.floor(pageRect.y / cell) * cell;
+      for (let y = startY; y < pageRect.y + pageRect.height; y += cell)
+        for (let x = startX; x < pageRect.x + pageRect.width; x += cell)
+          if (((x / cell) | 0) % 2 === ((y / cell) | 0) % 2)
+            context.fillRect(x, y, cell, cell);
+      context.restore();
+
+      // The bitmap is drawn in page space, so pan and zoom are the only
+      // transform and a pixel never moves relative to a region outline.
+      const pageView = images.view(current.asset);
+      const source = typeof pageView === "string" ? null : pageView.bitmap;
+      const alphaSource = alpha && pixels ? alphaCanvas(pixels) : null;
+      const paint = (alphaSource ?? source) as CanvasImageSource | null;
+      if (paint) {
+        context.save();
+        context.setTransform(
+          ratio * view.zoom,
+          0,
+          0,
+          ratio * view.zoom,
+          ratio * view.x,
+          ratio * view.y,
+        );
+        context.imageSmoothingEnabled = view.zoom < 1;
+        context.drawImage(paint, 0, 0, size.width, size.height);
+        context.restore();
+      }
+    }
+
+    // Outlines stay one and a half screen pixels wide at every zoom. The
+    // selected region is stroked last, so it is never hidden under an alias
+    // that shares its packed rectangle.
+    if (outlines && size) {
+      context.setTransform(ratio, 0, 0, ratio, 0, 0);
+      context.lineWidth = 1.5;
+      const order = selectedRegion
+        ? [
+            ...regions.filter(
+              (region) => atlasRegionKey(region) !== atlasRegionKey(selectedRegion),
+            ),
+            selectedRegion,
+          ]
+        : regions;
+      for (const region of order) {
+        if (!region.source) continue;
+        const x = view.x + region.source.x * view.zoom;
+        const y = view.y + region.source.y * view.zoom;
+        const w = region.source.width * view.zoom;
+        const h = region.source.height * view.zoom;
+        const active = atlasRegionKey(region) === selected;
+        context.strokeStyle = active ? SELECTED : OUTLINE;
+        if (active) {
+          context.fillStyle = "#ffd16622";
+          context.fillRect(x, y, w, h);
+        }
+        context.strokeRect(x + 0.75, y + 0.75, Math.max(1, w - 1.5), Math.max(1, h - 1.5));
+      }
+    }
+
+    // Captions follow the same priority: the selected region's name is boxed
+    // first, so a rectangle shared by two attachments is named for the row
+    // the list and details show instead of the first alias in document order.
+    if (labels && size) {
+      context.setTransform(ratio, 0, 0, ratio, 0, 0);
+      context.font = "11px system-ui, sans-serif";
+      context.textBaseline = "top";
+      const drawn: { x: number; y: number; width: number; height: number }[] = [];
+      const painted: string[] = [];
+      const order = selectedRegion
+        ? [
+            selectedRegion,
+            ...regions.filter(
+              (region) => atlasRegionKey(region) !== atlasRegionKey(selectedRegion),
+            ),
+          ]
+        : regions;
+      for (const region of order) {
+        if (!region.source) continue;
+        const active = atlasRegionKey(region) === selected;
+        const x = view.x + region.source.x * view.zoom;
+        const y = view.y + region.source.y * view.zoom;
+        const w = region.source.width * view.zoom;
+        const h = region.source.height * view.zoom;
+        if (w < (active ? 16 : 26) || h < 11) continue;
+        const label = fitCaption(context, region.name || region.attachment, w - 6);
+        if (!label) continue;
+        const textWidth = context.measureText(label).width + 6;
+        const box = { x, y, width: textWidth, height: 14 };
+        if (
+          box.x > width ||
+          box.y > height ||
+          box.x + box.width < 0 ||
+          box.y + box.height < 0
+        )
+          continue;
+        if (
+          drawn.some(
+            (other) =>
+              box.x < other.x + other.width &&
+              box.x + box.width > other.x &&
+              box.y < other.y + other.height &&
+              box.y + box.height > other.y,
+          )
+        )
+          continue;
+        drawn.push(box);
+        painted.push(label);
+        context.fillStyle = "#101218cc";
+        context.fillRect(box.x, box.y, box.width, box.height);
+        context.fillStyle = active ? SELECTED : "#d9dce4";
+        context.fillText(label, box.x + 3, box.y + 2);
+      }
+      element.dataset.captions = painted.join("|");
+    } else {
+      element.dataset.captions = "";
+    }
+  }, [
+    alpha,
+    current,
+    images,
+    labels,
+    outlines,
+    pixels,
+    regions,
+    selected,
+    selectedRegion,
+    view,
+    viewport,
+  ]);
+
+  /**
+   * A caption that fits its rectangle instead of being squeezed into it: a
+   * canvas `maxWidth` condenses glyphs, which is unreadable when zoomed out.
+   * The name is shortened with an ellipsis, or dropped when nothing fits.
+   */
+  function fitCaption(
+    context: CanvasRenderingContext2D,
+    label: string,
+    maxWidth: number,
+  ) {
+    if (maxWidth < 8) return "";
+    if (context.measureText(label).width <= maxWidth) return label;
+    const ellipsis = "…";
+    for (let end = label.length - 1; end > 0; end -= 1) {
+      const candidate = label.slice(0, end) + ellipsis;
+      if (context.measureText(candidate).width <= maxWidth) return candidate;
+    }
+    return "";
+  }
+
+  function pointerPosition(event: {
+    currentTarget: HTMLCanvasElement;
+    clientX: number;
+    clientY: number;
+  }) {
+    const rect = event.currentTarget.getBoundingClientRect();
+    return { x: event.clientX - rect.left, y: event.clientY - rect.top };
+  }
+
+  function pagePixel(x: number, y: number) {
+    if (!current?.size) return null;
+    const px = Math.floor((x - view.x) / view.zoom);
+    const py = Math.floor((y - view.y) / view.zoom);
+    if (px < 0 || py < 0 || px >= current.size.width || py >= current.size.height)
+      return null;
+    return { x: px, y: py };
+  }
+
+  function sample(x: number, y: number) {
+    const point = pagePixel(x, y);
+    if (!point || !pixels) return;
+    const alphaValue = pixels.data[(point.y * pixels.width + point.x) * 4 + 3];
+    setProbe((previous) =>
+      previous && previous.x === point.x && previous.y === point.y
+        ? previous
+        : { ...point, alpha: alphaValue },
+    );
+  }
+
+  const pageLabel =
+    pages.length === 0
+      ? text.title
+      : fill(
+          current?.size ? text.pageOption : text.pageOptionWhole,
+          {
+            asset: current?.asset ?? "",
+            size: sizeText(current?.size ?? null),
+            count: regions.length,
+          },
+        );
+
+  return (
+    <dialog
+      ref={dialog}
+      className="atlasViewer"
+      aria-labelledby={heading}
+      onCancel={(event) => {
+        event.preventDefault();
+        close();
+      }}
+      onClose={close}
+    >
+      <header className="atlasViewerHeader">
+        <ScanSearch size={16} aria-hidden="true" />
+        <h2 id={heading}>{text.title}</h2>
+        <span className="atlasViewerFile" title={filename}>
+          {filename}
+        </span>
+        <button
+          type="button"
+          aria-label={text.close}
+          title={text.close}
+          onClick={close}
+        >
+          <X size={15} />
+        </button>
+      </header>
+      {pages.length === 0 ? (
+        <div className="atlasViewerEmpty" role="status">
+          <p>
+            <strong>{text.emptyTitle}</strong>
+          </p>
+          <p>{text.emptyBody}</p>
+        </div>
+      ) : (
+        <>
+          <div className="atlasViewerToolbar">
+            <select
+              aria-label={text.page}
+              title={text.page}
+              value={current?.asset ?? ""}
+              onChange={(event) => setAsset(event.target.value)}
+            >
+              {pages.map((page) => (
+                <option key={page.asset} value={page.asset}>
+                  {fill(page.size ? text.pageOption : text.pageOptionWhole, {
+                    asset: page.asset,
+                    size: sizeText(page.size),
+                    count: page.regions.length,
+                  })}
+                </option>
+              ))}
+            </select>
+            <label className="atlasViewerSearch">
+              <Search size={13} aria-hidden="true" />
+              <input
+                type="search"
+                aria-label={text.search}
+                placeholder={text.searchHint}
+                value={query}
+                onChange={(event) => setQuery(event.target.value)}
+              />
+            </label>
+            <div className="atlasViewerZoom">
+              <button
+                type="button"
+                aria-label={text.zoomOut}
+                title={text.zoomOut}
+                onClick={() =>
+                  zoomAt(view.zoom / 1.4, viewport.width / 2, viewport.height / 2)
+                }
+              >
+                <Minus size={14} />
+              </button>
+              <span
+                aria-label={fill(text.zoomValue, {
+                  percent: Math.round(view.zoom * 100),
+                })}
+              >
+                {Math.round(view.zoom * 100)}%
+              </span>
+              <button
+                type="button"
+                aria-label={text.zoomIn}
+                title={text.zoomIn}
+                onClick={() =>
+                  zoomAt(view.zoom * 1.4, viewport.width / 2, viewport.height / 2)
+                }
+              >
+                <Plus size={14} />
+              </button>
+              <button
+                type="button"
+                aria-label={text.fit}
+                title={text.fit}
+                onClick={() => fit()}
+              >
+                <Maximize2 size={14} />
+              </button>
+            </div>
+            <button
+              type="button"
+              aria-pressed={alpha}
+              title={text.alpha}
+              onClick={() => setAlpha((value) => !value)}
+            >
+              {text.alpha}
+            </button>
+            <button
+              type="button"
+              aria-pressed={outlines}
+              title={text.outlines}
+              onClick={() => setOutlines((value) => !value)}
+            >
+              {text.outlines}
+            </button>
+            <button
+              type="button"
+              aria-pressed={labels}
+              title={text.labels}
+              onClick={() => setLabels((value) => !value)}
+            >
+              {text.labels}
+            </button>
+          </div>
+          <div className="atlasViewerBody">
+            <div className="atlasViewerStage" ref={stage}>
+              <canvas
+                ref={canvas}
+                tabIndex={0}
+                aria-label={`${pageLabel}`}
+                onPointerDown={(event) => {
+                  event.currentTarget.setPointerCapture(event.pointerId);
+                  drag.current = {
+                    id: event.pointerId,
+                    x: event.clientX,
+                    y: event.clientY,
+                    vx: view.x,
+                    vy: view.y,
+                  };
+                }}
+                onPointerMove={(event) => {
+                  const active = drag.current;
+                  if (active && active.id === event.pointerId) {
+                    setView((previous) => ({
+                      ...previous,
+                      x: active.vx + (event.clientX - active.x),
+                      y: active.vy + (event.clientY - active.y),
+                    }));
+                    return;
+                  }
+                  const point = pointerPosition(event);
+                  sample(point.x, point.y);
+                }}
+                onPointerUp={(event) => {
+                  if (drag.current?.id !== event.pointerId) return;
+                  const moved =
+                    Math.abs(event.clientX - drag.current.x) +
+                    Math.abs(event.clientY - drag.current.y);
+                  drag.current = null;
+                  if (moved > 3) return;
+                  const point = pointerPosition(event);
+                  const pixel = pagePixel(point.x, point.y);
+                  if (!pixel) return;
+                  chooseAtPixel(pixel.x, pixel.y);
+                }}
+                onPointerCancel={() => {
+                  drag.current = null;
+                }}
+                onPointerLeave={() => setProbe(null)}
+                onWheel={(event) => {
+                  const point = pointerPosition(event);
+                  zoomAt(
+                    view.zoom * (event.deltaY < 0 ? 1.15 : 1 / 1.15),
+                    point.x,
+                    point.y,
+                  );
+                }}
+              />
+              {current.problem && !current.size && (
+                <p className="atlasViewerError" role="alert">
+                  {current.path
+                    ? fill(text.missing, {
+                        asset: current.asset,
+                        path: current.path,
+                      })
+                    : fill(text.missingNoPath, { asset: current.asset })}
+                </p>
+              )}
+              {pixelProblem === "too_large" && current.size && (
+                <p className="atlasViewerNote" role="status">
+                  {fill(text.alphaTooLarge, {
+                    limit: ALPHA_VIEW_MAX_PIXELS,
+                    size: sizeText(current.size),
+                  })}
+                </p>
+              )}
+              {pixelProblem === "unreadable" && (
+                <p className="atlasViewerNote" role="status">
+                  {text.alphaUnavailable}
+                </p>
+              )}
+            </div>
+            <aside className="atlasViewerSide">
+              <p className="atlasViewerCount" role="status">
+                {fill(text.count, {
+                  shown: shown.length,
+                  total: regions.length,
+                  rectangles: current.rectangles,
+                })}
+              </p>
+              {shown.length === 0 ? (
+                <p className="atlasViewerNote">
+                  {regions.length ? text.noMatch : text.noRegions}
+                </p>
+              ) : (
+                <ul
+                  className="atlasViewerList"
+                  aria-label={text.regions}
+                  role="listbox"
+                >
+                  {shown.map((region) => {
+                    const key = atlasRegionKey(region);
+                    return (
+                      <li key={key}>
+                        <button
+                          type="button"
+                          role="option"
+                          aria-selected={key === selected}
+                          title={`${region.attachment} · ${region.slotName} · ${region.skinName}`}
+                          onClick={() => choose(region)}
+                        >
+                          <span className="atlasViewerName">
+                            {region.name || region.attachment}
+                          </span>
+                          <span className="atlasViewerMeta">
+                            {region.kind} · {sizeText(region.source)}
+                            {isShared(region)
+                              ? ` · ${region.slotName} · ${region.skinName}`
+                              : ""}
+                          </span>
+                        </button>
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+              {selectedRegion ? (
+                <dl className="atlasViewerDetails" aria-label={text.details}>
+                  <dt>{text.attachment}</dt>
+                  <dd>{selectedRegion.attachment}</dd>
+                  <dt>{text.slot}</dt>
+                  <dd>
+                    {selectedRegion.slotName} ({selectedRegion.slot})
+                  </dd>
+                  <dt>{text.skin}</dt>
+                  <dd>
+                    {selectedRegion.skinName} ({selectedRegion.skin})
+                  </dd>
+                  <dt>{text.kind}</dt>
+                  <dd>{selectedRegion.kind}</dd>
+                  <dt>{text.asset}</dt>
+                  <dd>{current.asset}</dd>
+                  {current.path && (
+                    <>
+                      <dt>{text.path}</dt>
+                      <dd>{current.path}</dd>
+                    </>
+                  )}
+                  <dt>{text.source}</dt>
+                  <dd>
+                    {selectedRegion.source
+                      ? `${selectedRegion.source.x}, ${selectedRegion.source.y}, ${selectedRegion.source.width} × ${selectedRegion.source.height}`
+                      : text.wholePage}
+                    {!selectedRegion.explicit && ` (${text.wholePage})`}
+                  </dd>
+                  <dt>{text.pageSize}</dt>
+                  <dd>{sizeText(current.size)}</dd>
+                  {selectedRegion.rigSize && (
+                    <>
+                      <dt>{text.rigSize}</dt>
+                      <dd>
+                        {unit(selectedRegion.rigSize.width)} ×{" "}
+                        {unit(selectedRegion.rigSize.height)} u
+                      </dd>
+                    </>
+                  )}
+                  <dt>{text.pivot}</dt>
+                  <dd>
+                    {unit(selectedRegion.pivot.x)}, {unit(selectedRegion.pivot.y)} u
+                  </dd>
+                  <dt>{text.rotation}</dt>
+                  <dd>
+                    {unit(
+                      (selectedRegion.pivot.rotationRad * 180) / Math.PI,
+                    )}
+                    °
+                  </dd>
+                  {selectedRegion.vertices > 0 && (
+                    <>
+                      <dt>{text.vertices}</dt>
+                      <dd>{selectedRegion.vertices}</dd>
+                    </>
+                  )}
+                </dl>
+              ) : (
+                <p className="atlasViewerNote">{text.noSelection}</p>
+              )}
+            </aside>
+          </div>
+          <footer className="atlasViewerStatus" role="status">
+            {probe
+              ? fill(text.probe, {
+                  x: probe.x,
+                  y: probe.y,
+                  alpha: probe.alpha,
+                })
+              : text.probeOut}
+          </footer>
+        </>
+      )}
+    </dialog>
+  );
+}
+
+// Alpha pages are rendered once per page and reused by every repaint, so
+// panning a large sheet never reallocates a megabyte-scale ImageData.
+const alphaCache = new WeakMap<
+  DecodedRgba,
+  HTMLCanvasElement | OffscreenCanvas
+>();
+
+function alphaCanvas(pixels: DecodedRgba): CanvasImageSource {
+  const cached = alphaCache.get(pixels);
+  if (cached) return cached as CanvasImageSource;
+  const canvas =
+    typeof OffscreenCanvas === "function"
+      ? new OffscreenCanvas(pixels.width, pixels.height)
+      : Object.assign(document.createElement("canvas"), {
+          width: pixels.width,
+          height: pixels.height,
+        });
+  const context = canvas.getContext("2d") as
+    | OffscreenCanvasRenderingContext2D
+    | CanvasRenderingContext2D
+    | null;
+  if (context) {
+    const image = context.createImageData(pixels.width, pixels.height);
+    for (let at = 0; at < image.data.length; at += 4) {
+      const value = pixels.data[at + 3];
+      image.data[at] = value;
+      image.data[at + 1] = value;
+      image.data[at + 2] = value;
+      image.data[at + 3] = 255;
+    }
+    context.putImageData(image, 0, 0);
+  }
+  alphaCache.set(pixels, canvas);
+  return canvas as CanvasImageSource;
+}
+
+/** Publish counter of the image registry, so rebindings rebuild the pages. */
+function useImageGeneration(images: ImageAssets) {
+  const [generation, setGeneration] = useState(() => images.generation);
+  useEffect(() => {
+    setGeneration(images.generation);
+    return images.subscribe(() => setGeneration(images.generation));
+  }, [images]);
+  return generation;
+}
