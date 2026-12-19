@@ -3643,6 +3643,13 @@ same rectangle; only the asset id tells them apart.
    `slot`, `bone` or `attachment` filter that selects no image attachment is
    `not_found`, and `links` without an open document is `not_loaded`.
 
+The advertised `limit` property keeps one schema range, 1..64, so a client that
+validates its own arguments against `tools/list` still reaches every operation.
+The schema description and each reply's `limits` block state the operation's
+own default and cap (`default_link_limit` 12, `max_link_limit` 32 and
+`max_link_page_bytes` 16 KiB for `links`), and `links` refuses 33 with
+`invalid_argument` instead of silently clamping it.
+
 Trim and rotation are reconstructed from the record alone: `rotated` quarter
 turns are undone counter-clockwise, then `trim` is cropped from the
 reconstructed source. The record is validated before any pixel buffer

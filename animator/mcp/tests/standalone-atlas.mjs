@@ -96,6 +96,40 @@ function runStdio(root, calls) {
   return { bodies, sizes };
 }
 
+/** The atlas tool entry one live `tools/list` reply advertises. */
+function listTools(root) {
+  const lines = [
+    JSON.stringify({
+      jsonrpc: "2.0",
+      id: 0,
+      method: "initialize",
+      params: {
+        protocolVersion: "2025-06-18",
+        capabilities: {},
+        clientInfo: { name: "atlas-standalone", version: "1" },
+      },
+    }),
+    JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+  ].join("\n");
+  const env = { ...process.env, AVENGINE_ANIMATOR_MCP_PROJECT_ROOT: root };
+  delete env.AVENGINE_ANIMATOR_MCP_BRIDGE;
+  const result = spawnSync(process.execPath, [server], {
+    input: `${lines}\n`,
+    encoding: "utf8",
+    env,
+    timeout: 60_000,
+  });
+  assert.equal(result.status, 0, result.stderr);
+  const reply = result.stdout
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line))
+    .find((message) => message.id === 1);
+  const atlas = reply.result.tools.find((tool) => tool.name === "animator_atlas");
+  assert.ok(atlas, "tools/list must advertise animator_atlas");
+  return atlas;
+}
+
 /** The JSON envelope of one text-first result. */
 function envelope(results, id) {
   const result = results.bodies.get(id);
@@ -283,6 +317,30 @@ before(async () => {
 
 after(async () => {
   if (root !== undefined) await rm(root, { recursive: true, force: true });
+});
+
+describe("animator_atlas discovery", () => {
+  test("advertises the links operation with its own default and cap", () => {
+    const atlas = listTools(root);
+    assert.deepEqual(atlas.inputSchema.properties.operation.enum, [
+      "pages",
+      "regions",
+      "preview",
+      "links",
+    ]);
+    // `limit` stays at the widest runtime cap so a client that validates its
+    // own arguments against the schema keeps working; the description names
+    // each operation's default and cap because `links` stops earlier on both.
+    assert.deepEqual(atlas.inputSchema.properties.limit, {
+      type: "integer",
+      minimum: 1,
+      maximum: 64,
+    });
+    assert.match(atlas.inputSchema.description, /regions defaults to 16 and caps at 64/);
+    assert.match(atlas.inputSchema.description, /links defaults to 12 and caps at 32/);
+    assert.match(atlas.inputSchema.description, /preview defaults to 4 and caps at 12/);
+    assert.match(atlas.description, /links join never writes a revision/);
+  });
 });
 
 describe("animator_atlas pages", () => {
@@ -887,6 +945,8 @@ describe("animator_atlas on the Spineboy example", () => {
       [2, "animator_atlas", { operation: "links", path: "spineboy/spineboy.links.json", limit: 4 }],
       [3, "animator_atlas", { operation: "links", path: "spineboy/spineboy.links.json", regions: [`spineboy/spineboy.links.json#${first.asset}`] }],
       [4, "animator_atlas", { operation: "links", path: "spineboy/spineboy.links.json", attachment: first.asset, limit: 3 }],
+      [5, "animator_atlas", { operation: "links", path: "spineboy/spineboy.links.json" }],
+      [6, "animator_atlas", { operation: "links", path: "spineboy/spineboy.links.json", limit: 32 }],
     ]);
     const all = envelope(results, 2);
     assert.equal(all.ok, true, JSON.stringify(all));
@@ -917,6 +977,24 @@ describe("animator_atlas on the Spineboy example", () => {
     // One read-only snapshot per call: the revision never moves.
     assert.equal(Number.isSafeInteger(all.document.revision), true);
     assert.equal(one.document.revision, all.document.revision);
+    // The advertised per-operation contract holds at its own boundaries: the
+    // default page is 12 rows, the cap is 32, and the rest of the 3120-row
+    // forward join stays behind `next_cursor` for the UI to walk.
+    const defaults = envelope(results, 5);
+    assert.equal(defaults.returned, 12);
+    assert.equal(defaults.total, all.total);
+    assert.equal(defaults.next_cursor, 12);
+    assert.equal(defaults.truncated, true);
+    assert.equal(defaults.limits.default_link_limit, 12);
+    assert.equal(defaults.limits.max_link_limit, 32);
+    assert.equal(defaults.limits.max_link_regions, 12);
+    assert.equal(defaults.limits.max_link_page_bytes, 16 * 1024);
+    assert.equal(defaults.limits.max_region_limit, 64);
+    const capped = envelope(results, 6);
+    assert.equal(capped.returned, 32);
+    assert.equal(capped.next_cursor, 32);
+    assert.equal(capped.total, all.total);
+    assert.equal(capped.direction, "regions");
   });
 });
 
