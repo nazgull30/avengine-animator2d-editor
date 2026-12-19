@@ -642,10 +642,15 @@ export type WalkCycleBindings = {
   torso?: NodeId | null;
 };
 
+/**
+ * Limb phase offsets in clip cycles. Any omitted field keeps the generator
+ * default: `0.5` alternating legs, `0.5` counter-swinging arms and `0.25`
+ * torso bob.
+ */
 export type WalkCyclePhases = {
-  leg_phase_offset_cycles: number;
-  arm_phase_offset_cycles: number;
-  torso_phase_offset_cycles: number;
+  leg_phase_offset_cycles?: number;
+  arm_phase_offset_cycles?: number;
+  torso_phase_offset_cycles?: number;
 };
 
 export type WalkCycleRequest = {
@@ -656,7 +661,8 @@ export type WalkCycleRequest = {
   leg_swing_rad: number;
   arm_swing_rad: number;
   torso_bob_units: Vec2;
-  phases: WalkCyclePhases;
+  /** Limb phases; omit for an ordinary alternating paired walk. */
+  phases?: WalkCyclePhases;
   easing: CubicEasing;
   /** Forward travel per cycle in rig units; enables planted composition. */
   stride_units?: number;
