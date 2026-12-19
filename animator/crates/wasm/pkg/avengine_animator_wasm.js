@@ -632,6 +632,35 @@ export class Animator {
         return this;
     }
     /**
+     * Diagnose pose defects for one clip with a serialized runtime
+     * [`avengine_animator_runtime::PoseDiagnosticRequest`]: `{ clip, pose,
+     * skin, sample_count, thresholds?, intersections?, clipping? }`. The
+     * shared runtime decides what a defect is, so this adapter adds no
+     * geometry. Read-only: the store, revision and history are unchanged.
+     * Success returns `{ ok, revision, report }` carrying the shared
+     * `PoseDiagnosticReport` with complete counts, stable ids and at most
+     * [`avengine_animator_runtime::MAX_POSE_DIAGNOSTIC_FINDINGS`] findings plus
+     * its `truncated` flag. Malformed requests return `parse_error`; runtime
+     * failures return a `pose_error` envelope with the runtime error `kind`
+     * and fields.
+     * @param {string} request_json
+     * @returns {string}
+     */
+    pose_diagnostics_json(request_json) {
+        let deferred2_0;
+        let deferred2_1;
+        try {
+            const ptr0 = passStringToWasm0(request_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            const len0 = WASM_VECTOR_LEN;
+            const ret = wasm.animator_pose_diagnostics_json(this.__wbg_ptr, ptr0, len0);
+            deferred2_0 = ret[0];
+            deferred2_1 = ret[1];
+            return getStringFromWasm0(ret[0], ret[1]);
+        } finally {
+            wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+        }
+    }
+    /**
      * Preview deterministic motion variants of the loaded document.
      *
      * Input is `{ request, times_s?, nodes? }`; `request` is the closed
