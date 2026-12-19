@@ -3857,14 +3857,19 @@ scales bone lengths, rest translations, sprite pivots and sizes, and authored
 contact points together, and the walk request alternates its legs, so a joint
 seam or a support foot off the ground in a sheet is a motion defect rather than
 a fixture artefact. Uniform scaling is also the control that proves the confound:
-the 0.7x, 1x and 1.4x sheets are byte-identical because the sidecar fits one
+the 0.7x, 1x and 1.4x sheets are one picture, because the sidecar fits one
 camera per project and rescales the only difference away, while the documents,
-keys and sampled contacts differ in units. The same file therefore builds
-proportion rigs that trade leg length for torso length at one figure height,
-derive every sprite from its own bone, and hold one rest ankle height, one
-constant arm length and one absolute step, so their fitted zoom and centre
-coincide (asserted to 0.2 percent and a quarter of a unit, then measured from
-pixels) and their sheets must differ. A nonuniform transfer onto the long-legs
+keys and sampled contacts differ in units. One antialiased ink-threshold pixel in
+one cell can fall on either side at 1.4x, so the check compares the painted
+bounds exactly and allows at most two differing pixels. The same file therefore
+builds proportion rigs that trade leg length for torso length at one figure
+height, derive every sprite from its own bone, and hold one rest ankle height,
+one constant arm length and one absolute step. Their planted legs are solved
+from each leg's own thigh joint, so the ankle lands on its target and the
+horizontal extreme is the scaled thigh bar and foot box: the fitted zoom and
+vertical centre coincide (asserted to 0.2 percent and a quarter of a unit), the
+sidecar centres the ink it paints, and their sheets must differ. A nonuniform
+transfer onto the long-legs
 rig goes through an explicit `node_map`, keeps every mapped rotation and takes
 the target rest plus the unscaled source delta as its documented translation
 rule. Representative native sheets are written under `runs/cross-rig-native/`

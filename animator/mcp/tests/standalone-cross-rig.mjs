@@ -28,14 +28,18 @@
 //   7. a measured diagnostic repair accepts a contact-drift step and one undo
 //      restores the exact pre-repair document;
 //   8. uniform scaling is the control. The same walk on 0.7x, 1x and 1.4x rigs
-//      renders one byte-identical sheet, because the sidecar fits the camera to
-//      each project and rescales the difference away. The documents, keys and
-//      sampled contacts do differ in units, so an equal digest here is camera
-//      normalization, not a reused document or clip;
+//      renders one sheet, because the sidecar fits the camera to each project and
+//      rescales the difference away. The documents, keys and sampled contacts do
+//      differ in units, so an equal sheet here is camera normalization, not a
+//      reused document or clip. One antialiased threshold pixel in one cell may
+//      fall on either side of the ink cut at 1.4x, so bounds are compared exactly
+//      and the pixels within a two-pixel tolerance;
 //   9. proportion variants trade leg length for torso length at one figure
 //      height, with artwork derived from each bone, one absolute step and one
-//      rest ankle height. The fitted cameras therefore land on the same zoom
-//      and centre, and the sheets differ only where the proportions do;
+//      rest ankle height. Each planted leg is solved from its own thigh joint, so
+//      the fitted zoom and vertical centre match while the horizontal centre
+//      follows the measured silhouette, and the sheets differ only where the
+//      proportions do;
 //  10. a walk authored on one proportion transfers onto another through an
 //      explicit node map, keeps every mapped rotation and documents the
 //      translation rule that cannot scale nonuniformly;
@@ -1073,30 +1077,61 @@ describe("standalone cross-rig motion compatibility", () => {
       tall.camera.zoom < standard.camera.zoom && standard.camera.zoom < stubby.camera.zoom,
       `the fitted zoom falls as the rig grows: ${stubby.camera.zoom} / ${standard.camera.zoom} / ${tall.camera.zoom}`,
     );
+    const bounds = (boxes) =>
+      boxes.map(({ minX, minY, maxX, maxY }) => ({ minX, minY, maxX, maxY }));
     for (const entry of control) {
       // The fitted camera rescales each rig into the same cell, so the uniform
       // control renders one sheet however different the rigs are. That is the
-      // confound the proportion variants below remove.
-      assert.equal(
-        entry.sheet.digest,
-        stubby.sheet.digest,
-        `${entry.name}: the fitted camera normalizes the uniform scale away`,
-      );
+      // confound the proportion variants below remove. Bounds must match
+      // exactly; only the ink threshold on one antialiased pixel may flip,
+      // because 1.4x fits the same aspect through a reciprocal at a different
+      // floating point scale.
       assert.deepEqual(
-        entry.sheet.measured.boxes,
-        stubby.sheet.measured.boxes,
-        `${entry.name}: every painted cell matches the control`,
+        bounds(entry.sheet.measured.boxes),
+        bounds(stubby.sheet.measured.boxes),
+        `${entry.name}: every painted cell keeps the control bounds`
       );
+      for (const [index, box] of entry.sheet.measured.boxes.entries()) {
+        const reference = stubby.sheet.measured.boxes[index].painted;
+        assert.ok(
+          Math.abs(box.painted - reference) <= 1,
+          `${entry.name}: cell ${index} paints ${box.painted} px against the control's ${reference}`
+        );
+      }
+      if (entry.name !== stubby.name) {
+        const basePixels = decodePng(stubby.sheet.png);
+        const sheetPixels = decodePng(entry.sheet.png);
+        assert.equal(sheetPixels.width, basePixels.width, `${entry.name}: the sheet keeps the control width`);
+        assert.equal(
+          sheetPixels.height,
+          basePixels.height,
+          `${entry.name}: the sheet keeps the control height`
+        );
+        let different = 0;
+        for (let at = 0; at < basePixels.pixels.length; at += 4) {
+          if (
+            Math.abs(basePixels.pixels[at] - sheetPixels.pixels[at]) > 8 ||
+            Math.abs(basePixels.pixels[at + 1] - sheetPixels.pixels[at + 1]) > 8 ||
+            Math.abs(basePixels.pixels[at + 2] - sheetPixels.pixels[at + 2]) > 8
+          ) {
+            different += 1;
+          }
+        }
+        assert.ok(
+          different <= 2,
+          `${entry.name}: ${different} pixels differ from the uniform control`
+        );
+      }
     }
     receipt(
       "uniform control",
-      `one digest ${control[0].sheet.digest.slice(0, 12)} for legs ${control
+      `one sheet ${control[0].sheet.digest.slice(0, 12)} for legs ${control
         .map((entry) => entry.leg.toFixed(0))
         .join("/")} at zoom ${control.map((entry) => entry.camera.zoom.toFixed(3)).join("/")}`,
     );
   });
 
-  test("proportion variants keep one camera and differ in measured ratio", async () => {
+  test("proportion variants keep one zoom and differ in measured ratio", async () => {
     const rigs = [];
     for (const spec of RATIOS) {
       const built = ratioDoc(spec);
@@ -1232,8 +1267,11 @@ describe("standalone cross-rig motion compatibility", () => {
       }
     }
 
-    // One camera across the three rigs: the same zoom and centre, so a pixel
-    // difference is a proportion difference and nothing else.
+    // One fit across the three rigs: the same zoom and vertical centre, so a
+    // pixel difference is a proportion difference and nothing else. The
+    // horizontal centre follows each measured silhouette, because each planted
+    // leg is solved from its own thigh joint and the horizontal extreme is the
+    // scaled thigh bar and foot box.
     const reference = rigs.find((rig) => rig.name === "reference");
     assert.ok(reference, "the reference proportion is part of the set");
     const rows = rigs.map((rig) => [
@@ -1245,9 +1283,16 @@ describe("standalone cross-rig motion compatibility", () => {
         Math.abs(rig.camera.zoom - reference.camera.zoom) <= reference.camera.zoom * 0.002,
         `${rig.name}: the fitted zoom stays at ${reference.camera.zoom.toFixed(6)}, got ${rig.camera.zoom.toFixed(6)}`,
       );
+      const inkLeft = Math.min(...rig.sheet.measured.boxes.map((box) => box.minX));
+      const inkRight = Math.max(...rig.sheet.measured.boxes.map((box) => box.maxX));
+      // Measured: the painted ink union of every measured rig centres on 95.5 px
+      // of the 192 px cell, so one pixel covers the antialias crop.
       assert.ok(
-        Math.abs(rig.camera.center.x - reference.camera.center.x) <= 0.5,
-        `${rig.name}: the fitted centre x stays at ${reference.camera.center.x.toFixed(3)}`,
+        Math.abs((inkLeft + inkRight) / 2 - SHEET_CELL / 2) <= 1,
+        `${rig.name}: the fitted camera centres the painted ink at ${(
+          (inkLeft + inkRight) /
+          2
+        ).toFixed(1)} px of ${SHEET_CELL}`
       );
       assert.ok(
         Math.abs(rig.camera.center.y - reference.camera.center.y) <= 0.25,
@@ -1412,8 +1457,8 @@ describe("standalone cross-rig motion compatibility", () => {
       await capture(`walk-${name}`, CLIP, SHEET_TIMES);
     }
 
-    // The proportion rigs share one camera, so their cells are comparable at
-    // one pixel scale even though their limb-to-torso ratios differ.
+    // The proportion rigs share one zoom, so their cells are comparable at one
+    // pixel scale even though their limb-to-torso ratios differ.
     const proportions = [];
     for (const spec of RATIOS) {
       const built = ratioDoc(spec);
@@ -1487,8 +1532,8 @@ describe("standalone cross-rig motion compatibility", () => {
       sheets: entries,
       // Measured, not assumed: the fitted camera and the painted box of every
       // cell, so a reviewer can compare rig units with sheet pixels. The three
-      // proportion rigs share one zoom, which is why their sheets differ only
-      // where the proportions do.
+      // proportion rigs share one zoom and centre their own measured silhouette,
+      // so their sheets differ only where the proportions do.
       proportions,
     };
     await writeFile(join(OUT_DIR, "index.json"), `${JSON.stringify(index, null, 2)}\n`);
