@@ -1,0 +1,270 @@
+// Accepted atlas regions saved as unplaced declarations, in real Chromium.
+//
+// One real store and an unmarked page whose project declares no slot: applying
+// is impossible, so the only handoff is the project's atlas record. The test
+// stages the accepted proposals, asserts the record shape and cells, proves the
+// document, its revision and its attachments are untouched, re-stages into a
+// record that already holds members, and checks the Russian labels plus a
+// narrow panel where every field caption stays with its input and the actions
+// remain reachable.
+//
+//   NODE_PATH=<playwright-modules> node --test tests/atlas-declarations-ui.mjs
+//
+// Captures are written under TEST_CAPTURE_DIR (default
+// ../../runs/atlas-declarations) for visual review.
+
+import assert from "node:assert/strict";
+import { mkdir } from "node:fs/promises";
+import { createRequire } from "node:module";
+import { dirname, join, resolve } from "node:path";
+import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { createServer } from "vite";
+
+const require = createRequire(import.meta.url);
+const { chromium } = require("playwright");
+const editor = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const captures =
+  process.env.TEST_CAPTURE_DIR ??
+  resolve(editor, "../../runs/atlas-declarations");
+
+function watch(errors, page) {
+  page.on("pageerror", (error) => errors.push(error.message));
+  page.on("console", (message) => {
+    if (message.type() === "error" && !/WebSocket|\[vite\]/.test(message.text()))
+      errors.push(message.text());
+  });
+}
+
+async function open(origin, browser, setup) {
+  const page = await browser.newPage({
+    viewport: { width: 1280, height: 900 },
+    deviceScaleFactor: 1,
+  });
+  page.setDefaultTimeout(20000);
+  const errors = [];
+  watch(errors, page);
+  await page.route("**/atlas-declarations-test.html", (route) =>
+    route.fulfill({
+      contentType: "text/html",
+      body: `<!doctype html><body><script type="module" src="/tests/atlas-declarations-ui.browser.jsx"></script></body>`,
+    }),
+  );
+  await page.goto(origin + "atlas-declarations-test.html");
+  await page.waitForFunction(() => window.fixture);
+  await page.evaluate((options) => window.fixture.load(options), setup ?? {});
+  const dialog = page.getByRole("dialog", { name: "Texture atlas viewer" });
+  await dialog.waitFor();
+  await dialog
+    .getByRole("combobox", { name: "Atlas page" })
+    .selectOption("unmarked");
+  const panel = page.locator(".atlasSuggestions");
+  await panel.waitFor();
+  return { page, dialog, panel, errors };
+}
+
+test("accepted regions are declared, not placed, and survive a merge", async () => {
+  await mkdir(captures, { recursive: true });
+  const server = await createServer({
+    server: { host: "127.0.0.1", port: 0, open: false, hmr: false },
+  });
+  let browser;
+  try {
+    await server.listen();
+    const origin = server.resolvedUrls.local[0];
+    browser = await chromium.launch({
+      executablePath: process.env.CHROMIUM_PATH,
+      args: ["--enable-unsafe-webgpu", "--use-angle=metal"],
+    });
+    const { page, panel, errors } = await open(origin, browser, {});
+    const before = await page.evaluate(() => {
+      const fixture = window.fixture;
+      return { document: fixture.documentJson(), revision: fixture.revision() };
+    });
+
+    // ---- No slot: apply is impossible, the declaration path is the handoff
+    await panel.getByRole("button", { name: "Suggest regions" }).click();
+    await page.waitForFunction(() => window.fixture.view().suggestions === "2");
+    const noSlot = panel.getByText(
+      "This project declares no slot, so accepted regions can only be saved as declarations.",
+    );
+    await noSlot.waitFor();
+    const apply = panel.locator(".atlasSuggestionsApply button");
+    assert.equal(await apply.isDisabled(), true, "apply needs a slot");
+    await page.screenshot({
+      path: join(captures, "declarations-no-slot.png"),
+    });
+
+    // ---- Stage the two accepted proposals as one record
+    await panel.getByRole("button", { name: "Save as declarations" }).click();
+    const status = panel.getByRole("status").filter({ hasText: "Staged declarations" });
+    await status.waitFor();
+    assert.equal(
+      await status.textContent(),
+      "Staged declarations: 2 in fixtures/textured/rig.atlas.json; nothing was placed.",
+    );
+    const [record] = await page.evaluate(() => window.fixture.stagedRecords());
+    assert.equal(record.path, "fixtures/textured/rig.atlas.json");
+    const parsed = JSON.parse(record.text);
+    assert.equal(parsed.format, "avengine.texture-atlas");
+    assert.equal(parsed.version, 2);
+    assert.equal(parsed.image, "fixtures/textured/rig.atlas.png");
+    assert.deepEqual(parsed.size, { width: 64, height: 48 });
+    assert.deepEqual(
+      parsed.regions.map((region) => [
+        region.asset,
+        region.x,
+        region.y,
+        region.width,
+        region.height,
+      ]),
+      [
+        ["unmarked.region_1", 40, 6, 14, 14],
+        ["unmarked.region_2", 8, 8, 20, 14],
+      ],
+    );
+    // A declaration carries no pivot, adds no attachment and changes no revision.
+    assert.equal(record.text.includes("pivot"), false);
+    const after = await page.evaluate(() => {
+      const fixture = window.fixture;
+      return { document: fixture.documentJson(), revision: fixture.revision() };
+    });
+    assert.equal(after.revision, before.revision);
+    assert.equal(after.document, before.document);
+    await page.screenshot({
+      path: join(captures, "declarations-staged.png"),
+    });
+
+    // ---- Russian labels name the same record neutrally
+    await page.evaluate(() => window.fixture.setLanguage("ru"));
+    const russianStatus = panel
+      .getByRole("status")
+      .filter({ hasText: "Объявлений:" });
+    await russianStatus.waitFor();
+    assert.equal(
+      await russianStatus.textContent(),
+      "Объявлений: 2 в fixtures/textured/rig.atlas.json; ничего не размещено.",
+    );
+    const russianApply = panel.getByRole("button", {
+      name: "Применить областей: 2",
+    });
+    assert.equal(await russianApply.isDisabled(), true, "no slot in Russian either");
+    await panel
+      .getByRole("button", { name: "Скачать файл" })
+      .waitFor();
+    await page.screenshot({
+      path: join(captures, "declarations-russian.png"),
+    });
+
+    // ---- A narrow panel keeps every caption with its field and the actions
+    //      reachable, because the whole side column scrolls.
+    await page.setViewportSize({ width: 420, height: 520 });
+    const rows = panel.locator(".atlasSuggestionsList [role=option]");
+    await rows.first().click();
+    const fields = panel.locator(".atlasSuggestionFields input[type=number]");
+    await fields.first().waitFor();
+    assert.equal(await fields.count(), 4);
+    const paired = await fields.evaluateAll((inputs) =>
+      inputs.map((input) => {
+        const label = input.closest("label");
+        const caption = label?.querySelector("span");
+        const field = input.getBoundingClientRect();
+        const text = caption?.getBoundingClientRect();
+        return {
+          caption: caption?.textContent ?? "",
+          above: text !== undefined && text.height > 0 && text.bottom <= field.top + 1,
+          inside: label?.contains(input) === true,
+        };
+      }),
+    );
+    assert.deepEqual(
+      paired.map((entry) => entry.caption),
+      ["X", "Y", "Ш", "В"],
+    );
+    for (const entry of paired) assert.equal(entry.above && entry.inside, true, JSON.stringify(entry));
+    const download = panel.getByRole("button", { name: "Скачать файл" });
+    await download.scrollIntoViewIfNeeded();
+    const box = await download.boundingBox();
+    assert.ok(box && box.height > 0, "the download action stays reachable");
+    const side = panel.locator("xpath=ancestor::aside[1]");
+    assert.ok(
+      (await side.evaluate((element) => element.scrollHeight >= element.clientHeight)) === true,
+    );
+    await page.screenshot({
+      path: join(captures, "declarations-narrow-ru.png"),
+    });
+    assert.deepEqual(errors, []);
+  } finally {
+    await browser?.close();
+    await server.close();
+  }
+});
+
+test("a project record keeps its members and declarations through a stage", async () => {
+  await mkdir(captures, { recursive: true });
+  const server = await createServer({
+    server: { host: "127.0.0.1", port: 0, open: false, hmr: false },
+  });
+  let browser;
+  try {
+    await server.listen();
+    const origin = server.resolvedUrls.local[0];
+    browser = await chromium.launch({
+      executablePath: process.env.CHROMIUM_PATH,
+      args: ["--enable-unsafe-webgpu", "--use-angle=metal"],
+    });
+    const existing = `${JSON.stringify(
+      {
+        format: "avengine.texture-atlas",
+        version: 2,
+        image: "fixtures/textured/rig.atlas.png",
+        size: { width: 64, height: 48 },
+        padding: 2,
+        generator: { build: 7 },
+        page_layout: "shelf",
+        regions: [
+          {
+            asset: "unmarked.kept",
+            x: 0,
+            y: 0,
+            width: 4,
+            height: 4,
+            source: { width: 4, height: 4 },
+          },
+        ],
+        assets: [{ asset: "unmarked.unused", license: "CC0" }],
+      },
+      null,
+      2,
+    )}\n`;
+    const { page, panel } = await open(origin, browser, {
+      existingRecord: existing,
+    });
+    await panel.getByRole("button", { name: "Suggest regions" }).click();
+    await page.waitForFunction(() => window.fixture.view().suggestions === "2");
+    await panel.getByRole("button", { name: "Save as declarations" }).click();
+    await panel
+      .getByRole("status")
+      .filter({ hasText: "Staged declarations: 2" })
+      .waitFor();
+    const [record] = await page.evaluate(() => window.fixture.stagedRecords());
+    const parsed = JSON.parse(record.text);
+    // Members this editor does not model survive, the record's own declaration
+    // is untouched and only the accepted rows are appended in asset order.
+    assert.equal(parsed.padding, 2);
+    assert.equal(parsed.page_layout, "shelf");
+    assert.deepEqual(parsed.generator, { build: 7 });
+    assert.deepEqual(parsed.assets, [{ asset: "unmarked.unused", license: "CC0" }]);
+    assert.deepEqual(
+      parsed.regions.map((region) => region.asset),
+      ["unmarked.kept", "unmarked.region_1", "unmarked.region_2"],
+    );
+    assert.deepEqual(parsed.regions[0], JSON.parse(existing).regions[0]);
+    await page.screenshot({
+      path: join(captures, "declarations-merge.png"),
+    });
+  } finally {
+    await browser?.close();
+    await server.close();
+  }
+});

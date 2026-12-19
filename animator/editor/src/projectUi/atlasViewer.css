@@ -181,10 +181,14 @@
 }
 .atlasViewerSide {
   width: 320px;
+  max-width: 100%;
   flex: none;
   display: flex;
   flex-flow: column;
   min-height: 0;
+  /* A suggestion panel is taller than the list it replaces, so the whole
+     side column scrolls and the apply and declaration actions stay reachable. */
+  overflow: auto;
   background: #1b1f27;
 }
 .atlasViewerCount {

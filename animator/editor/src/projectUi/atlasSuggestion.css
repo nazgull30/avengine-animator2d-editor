@@ -2,8 +2,10 @@
 
 .atlasSuggestions {
   display: flex;
+  flex: none;
   flex-direction: column;
   gap: 8px;
+  min-width: 0;
   padding: 10px;
   border: 1px solid #2b3140;
   border-radius: 8px;
@@ -110,22 +112,33 @@
   color: #8d97a6;
 }
 
-.atlasSuggestionsFields {
+.atlasSuggestionFields {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  /* One column per field, but a narrow panel wraps the grid instead of
+     squeezing four pairs onto one line: each label keeps its own caption
+     directly above its input. */
+  grid-template-columns: repeat(auto-fit, minmax(64px, 1fr));
   gap: 6px;
 }
 
-.atlasSuggestionsFields label,
+.atlasSuggestionFields label,
 .atlasSuggestionsField {
   display: flex;
   flex-direction: column;
   gap: 2px;
+  min-width: 0;
   font-size: 10px;
   color: #98a2b3;
 }
 
-.atlasSuggestionsFields input,
+.atlasSuggestionFields label > span,
+.atlasSuggestionsField > span {
+  /* The caption stays with its field when the pair wraps. */
+  display: block;
+  overflow-wrap: anywhere;
+}
+
+.atlasSuggestionFields input,
 .atlasSuggestionsField input,
 .atlasSuggestionsField select {
   width: 100%;
@@ -170,6 +183,14 @@
 
 .atlasSuggestionsApply {
   display: flex;
+  flex-wrap: wrap;
   align-items: flex-end;
   gap: 8px;
+}
+
+.atlasSuggestionsApply label {
+  /* A narrow viewer puts the apply control below the slot instead of
+     pushing it off the panel. */
+  flex: 1 1 120px;
+  min-width: 0;
 }

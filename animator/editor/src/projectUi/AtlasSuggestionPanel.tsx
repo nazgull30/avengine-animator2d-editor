@@ -30,8 +30,8 @@ const COPY = {
     ru: "На этой странице нет размеченных областей. Разделите её альфу, чтобы увидеть области до создания вложений.",
   },
   counts: {
-    en: "{kept} proposals · {filtered} filtered · {corrections} corrections",
-    ru: "{kept} предложений · {filtered} отфильтровано · {corrections} правок",
+    en: "{kept} {keptWord} · {filtered} filtered · {corrections} {correctionsWord}",
+    ru: "Предложений: {kept} · отфильтровано: {filtered} · правок: {corrections}",
   },
   filteredHint: {
     en: "Filtered components are smaller than the minimum area; nothing is dropped silently.",
@@ -70,7 +70,7 @@ const COPY = {
   reject: { en: "Reject", ru: "Отклонить" },
   select: { en: "Select proposal", ru: "Выбрать предложение" },
   slot: { en: "Target slot", ru: "Целевой слот" },
-  apply: { en: "Apply {count} regions", ru: "Применить областей: {count}" },
+  apply: { en: "Apply {count} {regionWord}", ru: "Применить областей: {count}" },
   noSlot: {
     en: "This project declares no slot, so accepted regions can only be saved as declarations.",
     ru: "В проекте нет слотов, поэтому принятые области можно только сохранить как объявления.",
@@ -81,8 +81,8 @@ const COPY = {
     ru: "Слот не нужен: принятые области попадают в атласный файл проекта как неразмещённые объявления, и ничего не привязывается.",
   },
   declared: {
-    en: "{count} declarations staged in {path}; nothing was placed.",
-    ru: "Объявлений сохранено в {path}: {count}; ничего не размещено.",
+    en: "Staged declarations: {count} in {path}; nothing was placed.",
+    ru: "Объявлений: {count} в {path}; ничего не размещено.",
   },
   download: { en: "Download record", ru: "Скачать файл" },
   preview: {
@@ -124,6 +124,21 @@ function fill(text: string, values: Readonly<Record<string, string | number>>) {
   return text.replace(/\{(\w+)\}/g, (match, key: string) =>
     key in values ? String(values[key]) : match,
   );
+}
+
+/**
+ * Whole-word form for a count.
+ *
+ * English needs a singular and a plural; the Russian interface uses neutral
+ * count labels instead, so a number is never followed by a wrong form.
+ */
+function countWord(
+  count: number,
+  forms: readonly [string, string],
+  language: SuggestionLanguage,
+) {
+  if (language === "ru") return forms[1];
+  return count === 1 ? forms[0] : forms[1];
 }
 
 /** Localized name of one stability code the shared module reports. */
@@ -227,7 +242,9 @@ export type AtlasSuggestionPanelProps = {
 export function AtlasSuggestionPanel(props: AtlasSuggestionPanelProps) {
   const text = useMemo(() => copyOf(props.language), [props.language]);
   const { pageSize, result, active, checked, open, busy, unavailable } = props;
-  const [bounds, setBounds] = useState<SuggestionRect | null>(null);
+  /** The typed rectangle and the proposal it belongs to, so a new active row
+   *  never shows another row's numbers, not even for one frame. */
+  const [bounds, setBounds] = useState<{ id: string; rect: SuggestionRect } | null>(null);
   const [axis, setAxis] = useState<"x" | "y">("x");
   const [at, setAt] = useState(0);
 
@@ -235,7 +252,7 @@ export function AtlasSuggestionPanel(props: AtlasSuggestionPanelProps) {
   // replaces ids and geometry, so the fields follow the new active proposal.
   const activeId = active?.id ?? "";
   useEffect(() => {
-    setBounds(active ? { ...active.rect } : null);
+    setBounds(active ? { id: active.id, rect: { ...active.rect } } : null);
     if (!active) return;
     setAxis("x");
     setAt(active.rect.x + Math.floor(active.rect.width / 2));
@@ -245,10 +262,16 @@ export function AtlasSuggestionPanel(props: AtlasSuggestionPanelProps) {
   const counts = result
     ? {
         kept: result.regions.length,
+        keptWord: countWord(result.regions.length, ["proposal", "proposals"], props.language),
         filtered: result.stats.dropped,
         corrections: result.stats.corrections,
+        correctionsWord: countWord(
+          result.stats.corrections,
+          ["correction", "corrections"],
+          props.language,
+        ),
       }
-    : { kept: 0, filtered: 0, corrections: 0 };
+    : { kept: 0, keptWord: "proposals", filtered: 0, corrections: 0, correctionsWord: "corrections" };
   const confidently = (region: SuggestionRegion) =>
     `${Math.round(region.confidence * 100)}%`;
   const ambiguities = (region: SuggestionRegion) =>
@@ -263,14 +286,22 @@ export function AtlasSuggestionPanel(props: AtlasSuggestionPanelProps) {
     (axis === "x"
       ? at > active.rect.x && at < active.rect.x + active.rect.width
       : at > active.rect.y && at < active.rect.y + active.rect.height);
+  // The draft is available as soon as a proposal is active: a fresh row reads
+  // its own rectangle, and an edited one keeps the typed numbers.
+  const draft =
+    active === null
+      ? null
+      : bounds !== null && bounds.id === active.id
+        ? bounds.rect
+        : active.rect;
   const boundsReady =
-    !!bounds &&
-    bounds.width >= 1 &&
-    bounds.height >= 1 &&
-    bounds.x >= 0 &&
-    bounds.y >= 0 &&
-    bounds.x + bounds.width <= pageSize.width &&
-    bounds.y + bounds.height <= pageSize.height;
+    !!draft &&
+    draft.width >= 1 &&
+    draft.height >= 1 &&
+    draft.x >= 0 &&
+    draft.y >= 0 &&
+    draft.x + draft.width <= pageSize.width &&
+    draft.y + draft.height <= pageSize.height;
   const blocked = busy || !!unavailable;
 
   return (
@@ -385,11 +416,11 @@ export function AtlasSuggestionPanel(props: AtlasSuggestionPanelProps) {
             </button>
             <span className="atlasSuggestionsNote">{text.mergeHint}</span>
           </div>
-          {active && bounds && (
+          {active && draft && (
             <div className="atlasSuggestionsBlock">
               <h4>{text.bounds}</h4>
               <RectFields
-                rect={bounds}
+                rect={draft}
                 labels={{
                   x: text.boundsX,
                   y: text.boundsY,
@@ -397,14 +428,14 @@ export function AtlasSuggestionPanel(props: AtlasSuggestionPanelProps) {
                   height: text.boundsHeight,
                 }}
                 disabled={busy}
-                onChange={setBounds}
+                onChange={(rect) => setBounds({ id: active.id, rect })}
               />
               <p className="atlasSuggestionsNote">{text.boundsHint}</p>
               <div className="atlasSuggestionsButtons">
                 <button
                   type="button"
                   disabled={busy || !boundsReady}
-                  onClick={() => props.onBounds(bounds)}
+                  onClick={() => props.onBounds(draft!)}
                 >
                   {text.applyBounds}
                 </button>
@@ -472,7 +503,14 @@ export function AtlasSuggestionPanel(props: AtlasSuggestionPanelProps) {
               disabled={busy || !result.regions.length || props.slots.length === 0}
               onClick={props.onApply}
             >
-              {fill(text.apply, { count: result.regions.length })}
+              {fill(text.apply, {
+                count: result.regions.length,
+                regionWord: countWord(
+                  result.regions.length,
+                  ["region", "regions"],
+                  props.language,
+                ),
+              })}
             </button>
           </div>
           {props.slots.length === 0 && (
