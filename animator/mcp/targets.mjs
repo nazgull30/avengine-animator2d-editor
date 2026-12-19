@@ -1233,6 +1233,11 @@ function targetEntry(kind, entry, extra) {
         draw_order_track_count: isArray(entry.draw_order_tracks) ? entry.draw_order_tracks.length : 0,
         influence_track_count: isArray(entry.influence_tracks) ? entry.influence_tracks.length : 0,
         color_track_count: isArray(entry.color_tracks) ? entry.color_tracks.length : 0,
+        // A tint track may key the light or dark end, so the dark count is
+        // reported separately instead of merged into one ambiguous number.
+        dark_color_track_count: (isArray(entry.color_tracks) ? entry.color_tracks : []).filter(
+          (track) => isPlainObject(track) && track.layer === "Dark",
+        ).length,
         path_track_count: isArray(entry.path_tracks) ? entry.path_tracks.length : 0,
         // Path tracks are the only track kind a compact clip row expands,
         // because a deformation key names authored points the caller cannot
@@ -1253,6 +1258,9 @@ function targetEntry(kind, entry, extra) {
         draw_order: entry.draw_order,
         blend_mode: typeof entry.blend_mode === "string" ? entry.blend_mode : "normal",
         tint: entry.tint ?? null,
+        // The dark end of the two-color tint, or null when the slot keeps the
+        // legacy single-tint behavior. Authored white is a real dark end.
+        dark_tint: entry.dark_tint ?? null,
         attachments: extra?.attachments ?? [],
       };
     case "layer":
@@ -1468,7 +1476,17 @@ export function selectTargets(document, query, options = {}) {
 const CREATE_FIELDS = Object.freeze({
   node: ["id", "name", "parent", "rest", "local", "length", "inherit_rotation", "inherit_scale"],
   clip: ["id", "name", "duration_s", "looping", "mask"],
-  slot: ["id", "name", "bone", "layer", "default_attachment", "draw_order", "blend_mode", "tint"],
+  slot: [
+    "id",
+    "name",
+    "bone",
+    "layer",
+    "default_attachment",
+    "draw_order",
+    "blend_mode",
+    "tint",
+    "dark_tint",
+  ],
   layer: ["id", "name", "visible", "locked", "mask"],
   event: ["id", "time_s", "payload"],
 });
@@ -1476,7 +1494,16 @@ const CREATE_FIELDS = Object.freeze({
 const UPDATE_FIELDS = Object.freeze({
   node: ["name", "parent", "rest", "local", "length", "inherit_rotation", "inherit_scale"],
   clip: ["name", "duration_s", "looping", "mask"],
-  slot: ["name", "bone", "layer", "default_attachment", "draw_order", "blend_mode", "tint"],
+  slot: [
+    "name",
+    "bone",
+    "layer",
+    "default_attachment",
+    "draw_order",
+    "blend_mode",
+    "tint",
+    "dark_tint",
+  ],
   layer: ["name", "visible", "locked", "mask"],
   event: ["time_s", "payload"],
 });
@@ -2229,6 +2256,32 @@ function applyTint(fields, slot, path) {
   }
 }
 
+/// Validate an authored dark end of the two-color slot tint.
+///
+/// Every channel is a finite number in `0..=1`. A dark end is optional and
+/// carries meaning even when it is white, so it is stored as authored; an
+/// explicit `null` removes the field and restores the legacy single tint.
+function applyDarkTint(fields, slot, path) {
+  if (!Object.hasOwn(fields, "dark_tint")) return;
+  if (fields.dark_tint === null) {
+    delete slot.dark_tint;
+    return;
+  }
+  const dark = requireObject(fields.dark_tint, `${path}.dark_tint`);
+  rejectUnknownKeys(dark, TINT_CHANNELS, `${path}.dark_tint`);
+  const next = {};
+  for (const channel of TINT_CHANNELS) {
+    const value = requireFiniteNumber(dark[channel], `${path}.dark_tint.${channel}`);
+    if (value < 0 || value > 1) {
+      fail("invalid_value", `${path}.dark_tint.${channel} must be within 0..=1`, {
+        path: `${path}.dark_tint.${channel}`,
+      });
+    }
+    next[channel] = value;
+  }
+  slot.dark_tint = next;
+}
+
 function createSlot(document, value, path) {
   const fields = requireObject(value, `${path}.value`);
   rejectUnknownKeys(fields, CREATE_FIELDS.slot, `${path}.value`);
@@ -2263,6 +2316,7 @@ function createSlot(document, value, path) {
     slot.draw_order = order;
   }
   applyTint(fields, slot, `${path}.value`);
+  applyDarkTint(fields, slot, `${path}.value`);
   applyBlendMode(fields, slot, `${path}.value`);
   writableCollection(document, COLLECTIONS.slot).push(slot);
   if (Object.hasOwn(fields, "default_attachment")) {
@@ -2302,6 +2356,7 @@ function updateSlot(document, id, value, path) {
     slot.draw_order = order;
   }
   applyTint(fields, slot, `${path}.fields`);
+  applyDarkTint(fields, slot, `${path}.fields`);
   applyBlendMode(fields, slot, `${path}.fields`);
   if (Object.hasOwn(fields, "default_attachment")) {
     const attachment = requireOptionalId(fields.default_attachment, `${path}.fields.default_attachment`);
@@ -2765,13 +2820,15 @@ const TINT_SCHEMA_VERSION = 7;
 
 function tintRequiredVersion(document) {
   const tinted = entriesOf(document, "slot").some(
-    (slot) => isPlainObject(slot) && isPlainObject(slot.tint),
+    (slot) =>
+      isPlainObject(slot) && (isPlainObject(slot.tint) || isPlainObject(slot.dark_tint)),
   );
   const keyed = entriesOf(document, "clip").some(
     (clip) =>
       isPlainObject(clip) && isArray(clip.color_tracks) && clip.color_tracks.length > 0,
   );
-  return tinted || keyed ? TINT_SCHEMA_VERSION : 0;
+  const locked = isArray(document.locked_color_keys) && document.locked_color_keys.length > 0;
+  return tinted || keyed || locked ? TINT_SCHEMA_VERSION : 0;
 }
 
 // --- whole-document reference scan -----------------------------------------
@@ -3553,6 +3610,9 @@ const TARGETS_DEFS = Object.freeze({
       draw_order: { type: "integer" },
       blend_mode: { $ref: "#/$defs/blendMode" },
       tint: { $ref: "#/$defs/tint" },
+      // The dark end reuses the nullable tint shape: an object sets it and
+      // null clears it, restoring the legacy single tint.
+      dark_tint: { $ref: "#/$defs/tint" },
     },
   },
   slotFields: {
@@ -3567,6 +3627,7 @@ const TARGETS_DEFS = Object.freeze({
       draw_order: { type: "integer" },
       blend_mode: { $ref: "#/$defs/blendMode" },
       tint: { $ref: "#/$defs/tint" },
+      dark_tint: { $ref: "#/$defs/tint" },
     },
   },
   layerCreate: {

@@ -469,6 +469,24 @@ function AnimatorEditor({
   });
   const clipLabels = React.useMemo(() => displayLabels(doc.clips), [doc.clips]);
   const [variantsOpen, openVariants] = React.useState(false);
+  // Light and dark tint keys of the selected node's slots, for the timeline
+  // strip. Editing stays in the Slot keys panel; a marker seeks to its time.
+  const tintLanes = React.useMemo(
+    () =>
+      (clip?.color_tracks ?? []).flatMap((track) =>
+        doc.slots.some(
+          (slot) => slot.id === track.slot && slot.bone === selected,
+        )
+          ? track.keys.map((key) => ({
+              slot: track.slot,
+              layer: track.layer ?? ("Light" as const),
+              time_s: key.time_s,
+              interpolation: key.interpolation.mode,
+            }))
+          : [],
+      ),
+    [clip, doc.slots, selected],
+  );
   const library = (
     <ClipLibrary
       key={JSON.stringify([revision, clip?.id, selected, skin])}
@@ -1593,6 +1611,7 @@ function AnimatorEditor({
               plan={gpuPlan}
               time_s={setup ? 0 : time_s}
               assets={images}
+              assets_generation={imageGeneration}
               camera={camera}
               setCamera={setCamera}
               pixels_per_unit={doc.units.pixels_per_unit}
@@ -1996,6 +2015,7 @@ function AnimatorEditor({
                       scratch.dispose();
                     }
                   }}
+                  apply={(command) => mutate(() => session.apply(revision, command))}
                   editMesh={(command) => mutate(() => {
                     session.apply(revision, command);
                     if (command.type === "move_mesh_deform_key") choose(active, command.to_time_s);
@@ -2184,6 +2204,15 @@ function AnimatorEditor({
                         )}
                       </React.Fragment>
                     ))}
+                  {!preview && tintLanes.length > 0 && (
+                    <div
+                      className="slotTintLaneLabel"
+                      title="Light and dark tint keys of the selected node's slots"
+                    >
+                      Slot tint
+                      <span className="pickedCount">{tintLanes.length}</span>
+                    </div>
+                  )}
                 </div>
                 <div
                   className="lanes"
@@ -2260,6 +2289,27 @@ function AnimatorEditor({
                         )}
                       </React.Fragment>
                     ))}
+                  {!preview && tintLanes.length > 0 && (
+                    <div
+                      className="lane tintLane"
+                      aria-label="Slot tint keys"
+                    >
+                      {tintLanes.map((key) => (
+                        <button
+                          key={`${key.slot}:${key.layer}:${key.time_s}`}
+                          type="button"
+                          className="timelineKey tintKey"
+                          style={{
+                            left: at(keyFrame(key.time_s)),
+                            color: key.layer === "Dark" ? "#89b6ff" : "#fac371",
+                          }}
+                          title={`${key.slot} · ${key.layer} tint · ${key.interpolation} · ${key.time_s}s`}
+                          aria-label={`${key.layer} tint key for ${key.slot} at ${key.time_s}s`}
+                          onClick={() => choose(active, key.time_s)}
+                        />
+                      ))}
+                    </div>
+                  )}
                   <div
                     className="playhead"
                     style={{ left: at(keyFrame(time_s)) }}

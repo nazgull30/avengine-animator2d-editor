@@ -4653,6 +4653,9 @@
             },
             "tint": {
               "$ref": "#/$defs/tint"
+            },
+            "dark_tint": {
+              "$ref": "#/$defs/tint"
             }
           }
         },
@@ -4680,6 +4683,9 @@
               "$ref": "#/$defs/blendMode"
             },
             "tint": {
+              "$ref": "#/$defs/tint"
+            },
+            "dark_tint": {
               "$ref": "#/$defs/tint"
             }
           }
