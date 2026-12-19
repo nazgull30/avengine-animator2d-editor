@@ -71,6 +71,20 @@ const COPY = {
   select: { en: "Select proposal", ru: "Выбрать предложение" },
   slot: { en: "Target slot", ru: "Целевой слот" },
   apply: { en: "Apply {count} regions", ru: "Применить областей: {count}" },
+  noSlot: {
+    en: "This project declares no slot, so accepted regions can only be saved as declarations.",
+    ru: "В проекте нет слотов, поэтому принятые области можно только сохранить как объявления.",
+  },
+  declare: { en: "Save as declarations", ru: "Сохранить как объявления" },
+  declareHint: {
+    en: "No slot is needed: the accepted regions go into the project atlas record as unplaced declarations, and nothing is attached.",
+    ru: "Слот не нужен: принятые области попадают в атласный файл проекта как неразмещённые объявления, и ничего не привязывается.",
+  },
+  declared: {
+    en: "{count} declarations staged in {path}; nothing was placed.",
+    ru: "Объявлений сохранено в {path}: {count}; ничего не размещено.",
+  },
+  download: { en: "Download record", ru: "Скачать файл" },
   preview: {
     en: "Nothing is written until Apply. A rejected proposal is not created, and Apply writes every kept proposal as one revision that undo removes.",
     ru: "До «Применить» ничего не записывается. Отклонённая область не создаётся, а «Применить» записывает все оставшиеся одной ревизией, которую убирает отмена.",
@@ -191,6 +205,10 @@ export type AtlasSuggestionPanelProps = {
   readonly corrections: number;
   readonly busy: boolean;
   readonly error: string | null;
+  /** Whether the mount can stage a project record file. */
+  readonly canDeclare: boolean;
+  /** The record this batch was staged in, and how many rows it added. */
+  readonly declaration: { readonly path: string; readonly added: number } | null;
   onSlot(slot: string): void;
   onSuggest(): void;
   onClose(): void;
@@ -202,6 +220,8 @@ export type AtlasSuggestionPanelProps = {
   onBounds(rect: SuggestionRect): void;
   onReset(): void;
   onApply(): void;
+  onDeclare(): void;
+  onDownloadDeclaration(): void;
 };
 
 export function AtlasSuggestionPanel(props: AtlasSuggestionPanelProps) {
@@ -436,7 +456,7 @@ export function AtlasSuggestionPanel(props: AtlasSuggestionPanelProps) {
               <span>{text.slot}</span>
               <select
                 value={props.slot}
-                disabled={busy}
+                disabled={busy || props.slots.length === 0}
                 onChange={(event) => props.onSlot(event.target.value)}
               >
                 {props.slots.map((slot) => (
@@ -449,12 +469,49 @@ export function AtlasSuggestionPanel(props: AtlasSuggestionPanelProps) {
             <button
               type="button"
               className="atlasSuggestionsPrimary"
-              disabled={busy || !result.regions.length}
+              disabled={busy || !result.regions.length || props.slots.length === 0}
               onClick={props.onApply}
             >
               {fill(text.apply, { count: result.regions.length })}
             </button>
           </div>
+          {props.slots.length === 0 && (
+            <p className="atlasSuggestionsNote" role="status">
+              {text.noSlot}
+            </p>
+          )}
+          {props.canDeclare && (
+            <div className="atlasSuggestionsButtons">
+              <button
+                type="button"
+                disabled={busy || !result.regions.length}
+                title={text.declareHint}
+                onClick={props.onDeclare}
+              >
+                {text.declare}
+              </button>
+              {props.declaration && (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={props.onDownloadDeclaration}
+                >
+                  {text.download}
+                </button>
+              )}
+            </div>
+          )}
+          {props.canDeclare && (
+            <p className="atlasSuggestionsNote">{text.declareHint}</p>
+          )}
+          {props.declaration && (
+            <p className="atlasSuggestionsCounts" role="status">
+              {fill(text.declared, {
+                count: props.declaration.added,
+                path: props.declaration.path,
+              })}
+            </p>
+          )}
           <p className="atlasSuggestionsNote">{text.preview}</p>
           <p className="atlasSuggestionsNote">{text.previewOnly}</p>
         </>

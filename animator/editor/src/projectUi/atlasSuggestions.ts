@@ -233,6 +233,34 @@ export function unionRect(regions: readonly SuggestionRegion[]): SuggestionRect 
 }
 
 /**
+ * Record asset ids for accepted regions saved as unplaced declarations.
+ *
+ * A declaration lives in the atlas record, not in a slot, so its id names the
+ * page asset and the proposal index and is suffixed past anything the caller
+ * says is already taken. Nothing is bound to a skin, slot or attachment.
+ */
+export function suggestionDeclarationIds(
+  asset: string,
+  count: number,
+  taken: ReadonlySet<string> = new Set(),
+): string[] {
+  const used = new Set(taken);
+  const ids: string[] = [];
+  for (let index = 0; index < count; index += 1) {
+    const base = `${asset}.region_${index + 1}`;
+    let candidate = base;
+    let suffix = 2;
+    while (used.has(candidate)) {
+      candidate = `${base}.${suffix}`;
+      suffix += 1;
+    }
+    used.add(candidate);
+    ids.push(candidate);
+  }
+  return ids;
+}
+
+/**
  * Attachment ids for a batch of new regions.
  *
  * Ids are minted from the target slot, the page asset and the proposal index,

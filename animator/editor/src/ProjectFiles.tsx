@@ -16,6 +16,15 @@ import { ProjectLoading, type LoadingState } from "./projectUi/Loading";
 import { AtlasDialog } from "./projectUi/AtlasDialog";
 import { AtlasViewer, type AtlasViewerEdit } from "./projectUi/AtlasViewer";
 import type { AtlasHighlight } from "./projectUi/atlasPages";
+import {
+  declarationPath,
+  declarationRecord,
+  mergeRecords,
+  withStaged,
+  type DeclarationFile,
+  type DeclarationRow,
+} from "./projectUi/atlasDeclarations";
+import { atlasNames } from "./projectUi/atlas";
 import type { Command } from "./session/commands";
 import {
   directoryPicker,
@@ -267,6 +276,61 @@ export function ProjectFiles({
     };
   }, [session, atlasHistoryState]);
 
+  /**
+   * Declaration records a suggestion batch staged in this session.
+   *
+   * A record is a project file, not a document revision, so staging it writes
+   * nothing to disk and touches no history: the normal save and the ZIP export
+   * carry it beside the document, exactly like a record the project opened
+   * with. The opened records stay authoritative for every path not staged.
+   */
+  const [stagedRecords, setStagedRecords] = useState<readonly DeclarationFile[]>([]);
+  const projectRecordFiles = useMemo(
+    () => mergeRecords(project.records ?? [], stagedRecords),
+    [project.records, stagedRecords],
+  );
+  // Staged declarations belong to the project they were authored in, so a
+  // different project starts with its own record bytes only.
+  useEffect(() => {
+    setStagedRecords([]);
+  }, [project.session]);
+  /**
+   * Stage accepted regions as unplaced declarations in the project record.
+   *
+   * The record the project already carries is merged, never replaced, so its
+   * unknown members and existing declarations survive byte-exact while the new
+   * rows are appended. The callback answers with the record it staged, so the
+   * viewer can name the path and offer the download fallback.
+   */
+  function declareAtlasRegions(
+    rows: readonly DeclarationRow[],
+    page: { readonly width: number; readonly height: number },
+  ):
+    | { ok: true; path: string; text: string; added: number }
+    | { ok: false; message: string } {
+    const path = declarationPath(filename);
+    const existing =
+      projectRecordFiles.find((file) => file.path === path) ?? null;
+    try {
+      const record = declarationRecord(
+        rows,
+        {
+          image: atlasNames(filename).imageName,
+          width: page.width,
+          height: page.height,
+        },
+        existing,
+      );
+      setStagedRecords((previous) => withStaged(previous, record));
+      return { ok: true, path: record.path, text: record.text, added: record.added.length };
+    } catch (failure) {
+      return {
+        ok: false,
+        message: failure instanceof Error ? failure.message : String(failure),
+      };
+    }
+  }
+
   const folderInput = useRef<HTMLInputElement>(null);
   const zipInput = useRef<HTMLInputElement>(null);
   const stamp = () => ({
@@ -515,7 +579,7 @@ export function ProjectFiles({
         session,
         registry,
         project.license,
-        project.records,
+        projectRecordFiles,
       );
       check();
       if (target) {
@@ -713,6 +777,7 @@ export function ProjectFiles({
             showViewer(false);
           }}
           edit={atlasEditApi}
+          declare={declareAtlasRegions}
         />
       )}
       <Recovery

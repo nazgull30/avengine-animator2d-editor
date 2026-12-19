@@ -58,11 +58,13 @@ import {
   sameRect,
   suggestRegions,
   suggestionAttachmentIds,
+  suggestionDeclarationIds,
   unionRect,
   type SuggestionCorrection,
   type SuggestionRect,
   type SuggestionRegion,
 } from "./atlasSuggestions";
+import type { DeclarationRow } from "./atlasDeclarations";
 import {
   adjustCommand,
   densitySize,
@@ -123,6 +125,20 @@ export type AtlasViewerEdit = {
   readonly canUndo: boolean;
   readonly canRedo: boolean;
 };
+
+/**
+ * Staging access for accepted regions with no slot.
+ *
+ * The viewer hands the declarations it accepted to the project, which merges
+ * them into the atlas record the save and the ZIP already carry. Nothing is
+ * attached, and a refusal leaves the staged records untouched.
+ */
+export type AtlasViewerDeclare = (rows: readonly DeclarationRow[], page: {
+  readonly width: number;
+  readonly height: number;
+}) =>
+  | { readonly ok: true; readonly path: string; readonly text: string; readonly added: number }
+  | { readonly ok: false; readonly message: string };
 
 /** Project state the viewer reads; opening it never mutates the document. */
 export type AtlasViewerDocument = {
@@ -350,6 +366,7 @@ export function AtlasViewer({
   filename,
   close,
   edit,
+  declare,
   onSelect,
   selectedBone,
   skin,
@@ -363,6 +380,8 @@ export function AtlasViewer({
   close: () => void;
   /** Omitted by read-only mounts, which then hide every authoring control. */
   edit?: AtlasViewerEdit;
+  /** Omitted when the mount cannot stage a project record file. */
+  declare?: AtlasViewerDeclare;
   /** Selection relay; the stage-links work listens instead of duplicating it. */
   onSelect?: (region: AtlasPageRegion | null, asset: string) => void;
   /** Bone the stage or hierarchy has selected, so the page can follow it. */
@@ -440,6 +459,12 @@ export function AtlasViewer({
   const [activeId, setActiveId] = useState<string | null>(null);
   const [checkedIds, setCheckedIds] = useState<string[]>([]);
   const [suggestionSlot, setSuggestionSlot] = useState("");
+  /** The record a batch of accepted regions was staged in, if any. */
+  const [declaration, setDeclaration] = useState<{
+    path: string;
+    text: string;
+    added: number;
+  } | null>(null);
   /** `"applied"` is a code so the status follows the interface language. */
   const [message, setMessage] = useState<"applied" | null>(null);
   const [newSlot, setNewSlot] = useState("");
@@ -721,6 +746,7 @@ export function AtlasViewer({
     setActiveHint(null);
     setActiveId(null);
     setCheckedIds([]);
+    setDeclaration(null);
     fit(current, viewport.width, viewport.height);
   }, [current, viewport.width, viewport.height, fit]);
 
@@ -1069,6 +1095,7 @@ export function AtlasViewer({
     setActiveHint(null);
     setActiveId(null);
     setCheckedIds([]);
+    setDeclaration(null);
     setSuggesting(true);
   }
 
@@ -1078,6 +1105,7 @@ export function AtlasViewer({
     setActiveHint(null);
     setActiveId(null);
     setCheckedIds([]);
+    setDeclaration(null);
   }
 
   function focusSuggestion(region: SuggestionRegion) {
@@ -1094,6 +1122,7 @@ export function AtlasViewer({
     setActiveHint(hint);
     setActiveId(null);
     setCheckedIds([]);
+    setDeclaration(null);
   }
 
   function mergeSuggestions() {
@@ -1138,6 +1167,50 @@ export function AtlasViewer({
       }),
     );
     if (run({ type: "batch", commands })) stopSuggestions();
+  }
+
+  /**
+   * Keep every accepted proposal as an unplaced declaration.
+   *
+   * No slot is needed and none is invented: the rows go into the atlas record
+   * the project already carries (or a fresh one) as regions the document does
+   * not sample, so nothing is attached and no dummy placement is written. The
+   * staging callback owns the merge, and the normal save and ZIP carry it.
+   */
+  function declareSuggestions() {
+    if (!declare || !current?.size || !proposed.length) return;
+    const ids = suggestionDeclarationIds(current.asset, proposed.length);
+    const rows: DeclarationRow[] = proposed.map((region, index) => ({
+      asset: ids[index],
+      path: textures[current.asset] ?? null,
+      rect: region.rect,
+    }));
+    const result = declare(rows, {
+      width: current.size.width,
+      height: current.size.height,
+    });
+    if (!result.ok) {
+      setError(result.message);
+      return;
+    }
+    setError(null);
+    setDeclaration({
+      path: result.path,
+      text: result.text,
+      added: result.added,
+    });
+  }
+
+  /** The staged record as a file, for a project with no writable folder. */
+  function downloadDeclaration() {
+    if (!declaration) return;
+    const blob = new Blob([declaration.text], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement("a");
+    anchor.href = url;
+    anchor.download = declaration.path.split("/").pop() ?? declaration.path;
+    anchor.click();
+    URL.revokeObjectURL(url);
   }
 
   // Paint: checkerboard, page bitmap, outlines, labels and the selection.
@@ -2101,7 +2174,7 @@ export function AtlasViewer({
                   checked={checkedIds}
                   corrections={corrections.length}
                   busy={busy}
-                  error={suggestion?.problem ?? null}
+                  error={suggestion?.problem ?? error ?? null}
                   onSuggest={startSuggestions}
                   onClose={stopSuggestions}
                   onActive={(id) => {
@@ -2144,6 +2217,10 @@ export function AtlasViewer({
                     setCheckedIds([]);
                   }}
                   onApply={applySuggestions}
+                  canDeclare={!!declare}
+                  declaration={declaration}
+                  onDeclare={declareSuggestions}
+                  onDownloadDeclaration={downloadDeclaration}
                 />
               ) : null}
             </aside>

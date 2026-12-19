@@ -2555,8 +2555,65 @@ async function linksCall(root, request, inner) {
   });
 }
 
+/**
+ * Refuse a preview save at a path that already belongs to project art.
+ *
+ * A preview is a review copy, so its target must never be a page's own sheet
+ * image or a texture the open document declares. Two declarations of one file
+ * are one texture, so the guard compares the normalized paths: a save aimed at
+ * a locked alias is refused with the alias ids that hold the lock, and any
+ * other source image is refused as art, whether or not bytes are on disk yet.
+ *
+ * @param {string} requested Normalized relative `save_path` argument.
+ * @param {{path: string, relative: string}} target Resolved write target.
+ * @param {readonly object[]} pages Loaded atlas pages.
+ * @param {object|null} document Open document snapshot, or null when none is.
+ * @returns {void}
+ */
+function previewSaveGuard(requested, target, pages, document) {
+  const relative = comparablePath(target.relative);
+  const owners = new Map();
+  const own = (path, owner) => {
+    const key = comparablePath(path);
+    if (!key) return;
+    const list = owners.get(key) ?? [];
+    list.push(owner);
+    owners.set(key, list);
+  };
+  for (const page of pages) {
+    own(page.sheet, { kind: "sheet", name: page.path });
+  }
+  for (const [asset, path] of texturePathsOf(document ?? {})) {
+    own(path, { kind: "texture", name: asset });
+  }
+  const owners_ = owners.get(relative);
+  if (owners_ === undefined) return;
+  const locked = new Set(
+    Array.isArray(document?.locked_assets)
+      ? document.locked_assets.filter((asset) => typeof asset === "string")
+      : [],
+  );
+  const aliases = owners_
+    .filter((owner) => owner.kind === "texture" && locked.has(owner.name))
+    .map((owner) => owner.name)
+    .sort();
+  if (aliases.length > 0) {
+    throw new AtlasError(
+      "save_target_locked",
+      `${requested} is the locked texture alias ${aliases.join(", ")}; unlock it before a preview writes bytes beside it`,
+      { path: "arguments.save_path", aliases },
+    );
+  }
+  const names = [...new Set(owners_.map((owner) => owner.name))].sort();
+  throw new AtlasError(
+    "save_target_source_image",
+    `${requested} is the source image ${names.join(", ")} already declares; a preview never replaces project art`,
+    { path: "arguments.save_path", sources: names },
+  );
+}
+
 /** One labelled preview sheet from selected regions. */
-async function previewCall(root, request) {
+async function previewCall(root, request, inner) {
   const pages = await loadPages(root, request.paths);
   const sheets = new Map();
   let cells;
@@ -2688,8 +2745,19 @@ async function previewCall(root, request) {
   if (request.save_path === undefined) return succeedWithImage(body, png);
   // A caller that saves the sheet reviews it as a file. The reply then carries
   // the path and the text receipt only, so no image bytes enter a model
-  // context, and an existing target is refused rather than replaced.
+  // context, and the target is refused rather than replaced when it already
+  // names project art or an existing file.
   const target = await resolveProjectTarget(root, request.save_path);
+  let snapshot = null;
+  try {
+    snapshot = await documentSnapshot(inner);
+  } catch (error) {
+    // A review copy needs no open document: the page's own sheet and record
+    // paths still guard the target, and a texture the document declares is
+    // simply not known yet.
+    if (!(error instanceof AtlasError) || error.code !== "not_loaded") throw error;
+  }
+  previewSaveGuard(request.save_path, target, pages, snapshot?.document ?? null);
   if (target.info !== null) {
     throw new AtlasError(
       "save_target_exists",
@@ -3821,7 +3889,7 @@ export function composeAtlas(owner, { env = process.env } = {}) {
     if (request.operation === "pages") return pagesCall(root, request);
     if (request.operation === "regions") return regionsCall(root, request);
     if (request.operation === "suggest") return suggestCall(root, request);
-    if (request.operation === "preview") return previewCall(root, request);
+    if (request.operation === "preview") return previewCall(root, request, inner);
     if (request.operation === "links") return linksCall(root, request, inner);
     return applyCall(inner, root, request, session);
   }
