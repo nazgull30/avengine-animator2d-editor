@@ -8,7 +8,7 @@
 use avengine_animator_document::{Command, DocumentStore, ErrorCode};
 use avengine_animator_runtime::{SampleRequest, sample};
 use avengine_animator_schema::{
-    AnimDocument, Interpolation, SCHEMA_VERSION, SCHEMA_VERSION_V7, SlotColor,
+    AnimDocument, Interpolation, SCHEMA_VERSION, SCHEMA_VERSION_V7, SlotColor, SlotTintLayer,
 };
 
 const FIXTURE_RON: &str = include_str!("../../schema/tests/fixtures/rig_v1.ron");
@@ -37,6 +37,7 @@ fn set_key(time_s: f64, color: SlotColor) -> Command {
     Command::SetSlotColorKey {
         clip: "idle".into(),
         slot: "arm_slot".into(),
+        layer: SlotTintLayer::Light,
         time_s,
         color,
         interpolation: Interpolation::Linear,
@@ -47,6 +48,7 @@ fn remove_key(time_s: f64) -> Command {
     Command::RemoveSlotColorKey {
         clip: "idle".into(),
         slot: "arm_slot".into(),
+        layer: SlotTintLayer::Light,
         time_s,
     }
 }
@@ -129,6 +131,7 @@ fn invalid_or_missing_targets_are_refused_atomically() {
     let bad_color = Command::SetSlotColorKey {
         clip: "idle".into(),
         slot: "arm_slot".into(),
+        layer: SlotTintLayer::Light,
         time_s: 0.5,
         color: SlotColor::new(2.0, 0.0, 0.0, 1.0),
         interpolation: Interpolation::Linear,
@@ -140,6 +143,7 @@ fn invalid_or_missing_targets_are_refused_atomically() {
     let non_finite = Command::SetSlotColorKey {
         clip: "idle".into(),
         slot: "arm_slot".into(),
+        layer: SlotTintLayer::Light,
         time_s: 0.5,
         color: SlotColor::new(f64::NAN, 0.0, 0.0, 1.0),
         interpolation: Interpolation::Linear,
@@ -161,6 +165,7 @@ fn invalid_or_missing_targets_are_refused_atomically() {
     let unknown_clip = Command::SetSlotColorKey {
         clip: "missing".into(),
         slot: "arm_slot".into(),
+        layer: SlotTintLayer::Light,
         time_s: 0.5,
         color: SlotColor::WHITE,
         interpolation: Interpolation::Linear,

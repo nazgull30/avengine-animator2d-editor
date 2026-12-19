@@ -47,7 +47,7 @@ export type StageSample = {
   meshes?: readonly MeshDraw[];
   nodes: readonly { id: string; world: Affine }[];
   slot_clips?: readonly SlotClip[];
-  slots: readonly { id: string; bone: string; visible: boolean; clip_mask?: string; blend_mode?: BlendMode; tint?: SlotTint }[];
+  slots: readonly { id: string; bone: string; visible: boolean; clip_mask?: string; blend_mode?: BlendMode; tint?: SlotTint; dark_tint?: SlotTint }[];
   drawables: readonly {
     clip_mask?: string;
     slot: string;
@@ -57,6 +57,8 @@ export type StageSample = {
     kind: Shape;
     /** Evaluated straight RGBA multiplier; omitted on the wire for white. */
     tint?: SlotTint;
+    /** Evaluated dark end of the two-color tint; omitted when unset. */
+    dark_tint?: SlotTint;
   }[];
 };
 

@@ -304,7 +304,7 @@ suites live in `animator/mcp/tests` and are listed in the
   empty, and an older document that keys a mask is rejected with
   `VersionRestricted { minimum_version: 9, .. }`.
 - Any further additive field change is a schema version bump; consumers reject
-  versions they do not know. There are ten deliberate exceptions: `textures`
+  versions they do not know. There are eleven deliberate exceptions: `textures`
   (see [Texture references](#texture-references)), `Slot::blend_mode` (see
   [Slots, skins, attachments and pivots](#slots-skins-attachments-and-pivots)),
   `annotations` (see [Object annotations](#object-annotations)),
@@ -312,9 +312,10 @@ suites live in `animator/mcp/tests` and are listed in the
   `contact_points` (see [Contact and support points](#contact-and-support-points)),
   `locked_bones` (see [Bone locks](#bone-locks)), `locked_tracks` (see
   [Track locks](#track-locks)), `locked_keys` (see [Key locks](#key-locks)),
-  `locked_time_ranges` (see [Time range locks](#time-range-locks)) and
+  `locked_time_ranges` (see [Time range locks](#time-range-locks)),
+  `locked_color_keys` (see [Key locks](#key-locks)) and
   `clip_notes` (see [Clip notes](#clip-notes)).
-  All ten are optional fields accepted at every supported version and skipped
+  All eleven are optional fields accepted at every supported version and skipped
   at their default, so older documents keep their exact bytes and a version bump
   would not prevent older consumers from rejecting them anyway.
 - Parse helpers (`AnimDocument::from_ron`, `from_json`) parse **and validate**.
@@ -483,10 +484,16 @@ to the slot's static tint, and the result is clamped to `0..=1`.
 Native sampling carries the evaluated multiplier as `SlotSample::tint` and
 `Drawable::tint`; both are omitted at the identity white. The runtime
 evaluates and interpolates the value, so a native consumer needs no renderer.
-`set_slot_tint`, `set_slot_color_key` and `remove_slot_color_key` author the
-same values as undoable document commands and upgrade a legacy document to
-schema v7 in the same revision; `remove_slot_color_key` prunes a track once
-its last key is gone.
+`set_slot_tint`, `set_slot_dark_tint`, `set_slot_color_key` and
+`remove_slot_color_key` author the same values as undoable document commands and
+upgrade a legacy document to schema v7 in the same revision;
+`set_slot_dark_tint` with `null` removes the dark end again and
+`remove_slot_color_key` prunes a track once its last key is gone. Both key
+commands take an optional `layer` (`light` by default, or `dark`), so the two
+ends of one slot are keyed independently. `reset_slot_tint { slot }` clears the
+slot's static light and dark ends and drops every color track of that slot in
+every clip as one undoable revision; it only removes state, so it does not
+upgrade a document.
 
 #### Keyed path position and spacing (v8)
 
@@ -1049,6 +1056,28 @@ replaces the whole list and an empty list unlocks every key.
   locks round-trips exactly, so legacy rigs keep validating and keep their
   bytes. A locked bone already protects its whole track; the two locks are
   independent.
+
+`locked_color_keys` is the slot tint analogue for the keys that
+`set_slot_color_key` writes. Each entry addresses one key by `clip`, `slot`,
+`layer` (`light` by default, or `dark`) and exact `time_s`, and stores no value,
+so the document's current key is the locked key. `set_locked_color_keys`
+replaces the whole list and an empty list unlocks every tint key.
+
+```json
+{ "locked_color_keys": [{ "clip": "wave", "slot": "slot.chest", "layer": "dark", "time_s": 0.5 }] }
+```
+
+- The two layers of one slot lock independently: locking a light key never
+  protects the dark key at the same time, so a two-color palette can pin one end
+  while the other is animated.
+- Any command that changes the key's color or interpolation, removes it, or
+  drops its track (including `reset_slot_tint`) is rejected atomically as
+  `invalid_argument` naming the clip, slot, layer and time. `set_locked_color_keys`
+  itself is never refused, and an empty list unlocks everything.
+- The list requires schema v7 because only a v7 document can carry the color
+  track it names; it is omitted while empty, so a document without tint locks
+  keeps its exact bytes. Validation rejects a lock naming a missing clip, slot,
+  layer or key and a repeated entry.
 
 ### Time range locks
 

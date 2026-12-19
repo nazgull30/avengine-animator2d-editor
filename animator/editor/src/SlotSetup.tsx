@@ -160,7 +160,7 @@ export function SlotSetup({
     commit(
       {
         ...doc,
-        schema_version: next?.tint
+        schema_version: next?.tint || next?.dark_tint
           ? (doc.schema_version < TINT_VERSION ? TINT_VERSION : doc.schema_version)
           : doc.schema_version,
         slots:
@@ -418,7 +418,10 @@ function SlotForm({
             draw_order: num("order"),
             blend_mode: text("blend") as Slot["blend_mode"],
             default_attachment: slot ? slot.default_attachment : art.id,
-          tint: readTint(text("tintColor"), num("tintAlpha")),
+            tint: readTint(text("tintColor"), num("tintAlpha")),
+            dark_tint: data.get("darkEnabled")
+              ? readTint(text("darkTintColor"), num("darkTintAlpha"))
+              : undefined,
           },
           art,
         );
@@ -530,6 +533,36 @@ function SlotForm({
           max={1}
           required
           defaultValue={slot?.tint?.a ?? 1}
+        />
+      </label>
+      <label>
+        Dark end
+        <input
+          name="darkEnabled"
+          type="checkbox"
+          defaultChecked={!!slot?.dark_tint}
+        />
+      </label>
+      <label>
+        Dark tint
+        <input
+          name="darkTintColor"
+          type="color"
+          defaultValue={tintHex(
+            slot?.dark_tint ?? slot?.tint ?? { r: 1, g: 1, b: 1 }
+          )}
+        />
+      </label>
+      <label>
+        Dark opacity
+        <input
+          name="darkTintAlpha"
+          type="number"
+          step="any"
+          min={0}
+          max={1}
+          required
+          defaultValue={slot?.dark_tint?.a ?? 1}
         />
       </label>
       <label className="wide">

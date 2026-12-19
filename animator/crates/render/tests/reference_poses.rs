@@ -36,6 +36,7 @@ const CHAIN: &str = include_str!("../../../../reference/chain/animator.ron");
 const MARIONETTE: &str = include_str!("../../../../reference/marionette/animator.ron");
 const MESH: &str = include_str!("../../../../reference/mesh/animator.ron");
 const GATE: &str = include_str!("../../../../reference/gate/animator.ron");
+const SHEAR: &str = include_str!("../../../../reference/shear/animator.ron");
 
 /// Recorded values are rounded to three decimals, so document-space checks
 /// accept one hundredth of a rig unit.
@@ -54,6 +55,7 @@ fn documents() -> BTreeMap<&'static str, AnimDocument> {
         ("marionette", MARIONETTE),
         ("mesh", MESH),
         ("gate", GATE),
+        ("shear", SHEAR),
     ]
     .into_iter()
     .map(|(id, ron)| {

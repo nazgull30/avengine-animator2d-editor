@@ -1,7 +1,7 @@
 import { useLayoutEffect, useState } from "react";
 import { Diamond, Trash2 } from "lucide-react";
-import type { MeshKeyCommand } from "./session/commands";
-import type { AnimDocument, Clip, SlotSample } from "./session/types";
+import type { Command, MeshKeyCommand } from "./session/commands";
+import type { AnimDocument, Clip, Interpolation, SlotSample } from "./session/types";
 
 /// Straight RGBA tint typed for the editor's color and opacity controls.
 type Tint = { r: number; g: number; b: number; a: number };
@@ -24,11 +24,6 @@ function tintOf(hex: string, alpha: number, fallback: Tint): Tint {
     a: Math.min(1, Math.max(0, alpha)),
   };
 }
-
-function isWhite({ r, g, b, a }: Tint) {
-  return r === 1 && g === 1 && b === 1 && a === 1;
-}
-
 // A null key removes the entry; a key with a null attachment explicitly hides it.
 function change<K extends { time_s: number }>(
   tracks: { slot: string; keys: K[] }[],
@@ -61,6 +56,7 @@ type Props = {
   seek: (time: number) => void;
   commit: (clip: Clip) => void;
   previewMesh: (command?: MeshKeyCommand) => void;
+  apply: (command: Command) => void;
   editMesh: (command: MeshKeyCommand) => void;
 };
 
@@ -76,6 +72,7 @@ export function SlotKeys({
   seek,
   previewMesh,
   editMesh,
+  apply,
   commit,
 }: Props) {
   const [selected, select] = useState("");
@@ -241,14 +238,16 @@ export function SlotKeys({
         </div>
       ))}
       <TintKeys
-        key={`tint:${id}:${revision}`}
+        key={`tint:${id}`}
+        doc={doc}
         clip={clip}
         slot={id}
+        darkStatic={!!slot.dark_tint}
         sample={sample}
         time={time}
         blocked={!!blocked}
         seek={seek}
-        commit={commit}
+        apply={apply}
       />
       {mesh?.kind.kind === "mesh" && (
         <MeshKeys key={mesh.id} attachment={mesh.id} count={mesh.kind.vertices.length}
@@ -339,50 +338,159 @@ function MeshKeys({ attachment, count, clip, time, revision, seek, previewMesh, 
   );
 }
 
-/// Continuous slot tint authoring: one color key at the playhead plus the
-/// ordered key list. Values are straight RGBA; the runtime interpolates
-/// them, so the stage shows the evaluated result without extra previews.
-function TintKeys({ clip, slot, sample, time, blocked, seek, commit }: {
+const LAYERS = ["Light", "Dark"] as const;
+type TintLayer = (typeof LAYERS)[number];
+const layerColors: Record<TintLayer, string> = {
+  Light: "#fac371",
+  Dark: "#89b6ff",
+};
+const CUBIC: Interpolation = {
+  mode: "cubic_bezier",
+  control1: { x: 0.42, y: 0 },
+  control2: { x: 0.58, y: 1 },
+};
+
+function interpolationOf(mode: string): Interpolation {
+  if (mode === "stepped") return { mode: "stepped" };
+  if (mode === "cubic_bezier") return CUBIC;
+  return { mode: "linear" };
+}
+
+/// Two-color tint authoring: one key per tint end at the playhead plus both
+/// ordered key lists. Values are straight RGBA; the runtime interpolates them,
+/// so the stage shows the evaluated palette map without an extra preview pass.
+/// A key addresses its layer explicitly, so a light key and a dark key at the
+/// same time stay independent. Every write is one store command and one undo
+/// step; `reset_slot_tint` is scoped to both ends and every clip and therefore
+/// stays a separate, explicit action.
+function TintKeys({
+  doc,
+  clip,
+  slot,
+  darkStatic,
+  sample,
+  time,
+  blocked,
+  seek,
+  apply,
+}: {
+  doc: AnimDocument;
   clip: Clip;
   slot: string;
+  darkStatic: boolean;
   sample: SlotSample;
   time: number;
   blocked: boolean;
   seek: (time: number) => void;
-  commit: (clip: Clip) => void;
+  apply: (command: Command) => void;
 }) {
-  const keys = clip.color_tracks?.find((track) => track.slot === slot)?.keys ?? [];
+  const [layer, choose] = useState<TintLayer>("Light");
+  const tracks = clip.color_tracks ?? [];
+  const trackOf = (end: TintLayer) =>
+    tracks.find(
+      (track) => track.slot === slot && (track.layer ?? "Light") === end,
+    );
+  const keys = trackOf(layer)?.keys ?? [];
   const current = keys.find((key) => key.time_s === time);
-  const shown = sample.tint ?? current?.color ?? WHITE;
-  const write = (color: Tint | null) => {
-    const next = keys.filter((key) => key.time_s !== time);
-    if (color) next.push({ time_s: time, color, interpolation: { mode: "linear" } });
-    next.sort((a, b) => a.time_s - b.time_s);
-    const tracks = (clip.color_tracks ?? []).filter((track) => track.slot !== slot);
-    if (next.length) tracks.push({ slot, keys: next });
-    commit({ ...clip, color_tracks: tracks.length ? tracks : undefined });
-  };
+  const shown =
+    (layer === "Dark" ? sample.dark_tint ?? sample.tint : sample.tint) ??
+    current?.color ??
+    WHITE;
+  const locks = doc.locked_color_keys ?? [];
+  const lockOf = (end: TintLayer, at: number) =>
+    locks.find(
+      (lock) =>
+        lock.clip === clip.id &&
+        lock.slot === slot &&
+        lock.layer === end &&
+        lock.time_s === at,
+    );
+  const locked = !!lockOf(layer, time);
+  const readOnly = blocked || locked;
+  const countOf = (end: TintLayer) => trackOf(end)?.keys.length ?? 0;
+  function key(color: Tint, interpolation: Interpolation) {
+    apply({
+      type: "set_slot_color_key",
+      clip: clip.id,
+      slot,
+      layer,
+      time_s: time,
+      color,
+      interpolation,
+    });
+  }
+  function remove(end: TintLayer, at: number) {
+    apply({
+      type: "remove_slot_color_key",
+      clip: clip.id,
+      slot,
+      layer: end,
+      time_s: at,
+    });
+  }
+  function toggleLock(end: TintLayer, at: number) {
+    const held = lockOf(end, at);
+    const target = { clip: clip.id, slot, layer: end, time_s: at };
+    apply({
+      type: "set_locked_color_keys",
+      keys: held
+        ? locks.filter((lock) => lock !== held)
+        : locks.filter(
+            (lock) =>
+              !(
+                lock.clip === target.clip &&
+                lock.slot === target.slot &&
+                lock.layer === target.layer &&
+                lock.time_s === target.time_s
+              ),
+          ).concat(target),
+    });
+  }
   return (
     <div role="group" aria-label="Slot tint">
       <h3>
-        Slot tint <small>{keys.length}</small>
+        Slot tint <small>{countOf("Light") + countOf("Dark")}</small>
       </h3>
-      <small>Straight RGBA multiplier · {time.toFixed(3)}s</small>
+      <div role="group" aria-label="Tint end">
+        {LAYERS.map((end) => (
+          <button
+            key={end}
+            type="button"
+            aria-pressed={layer === end}
+            onClick={() => choose(end)}
+          >
+            <span style={{ color: layerColors[end] }}>◆</span>
+            {end}
+            <small>{countOf(end)}</small>
+          </button>
+        ))}
+      </div>
+      <small>
+        Straight RGBA palette ends · {layer} · {time.toFixed(3)}s
+      </small>
+      {layer === "Dark" && !darkStatic && (
+        <small>
+          No dark setup color: the dark end follows the light end until you
+          set one in Setup → Slots.
+        </small>
+      )}
       <form
-        key={`${clip.id}:${slot}:${time}:${current ? "key" : "new"}`}
+        key={`${clip.id}:${slot}:${layer}:${time}:${current ? "key" : "new"}`}
         onSubmit={(event) => {
           event.preventDefault();
-          if (blocked) return;
+          if (readOnly) return;
           const form = new FormData(event.currentTarget);
-          const color = tintOf(
-            String(form.get("color")),
-            Number(form.get("alpha")),
-            shown,
+          key(
+            tintOf(
+              String(form.get("color")),
+              Number(form.get("alpha")),
+              shown,
+            ),
+            interpolationOf(String(form.get("interpolation"))),
           );
-          write(isWhite(color) ? WHITE : color);
         }}
         onReset={() => {
-          if (!blocked && current) write(null);
+          if (!blocked && current) remove(layer, current.time_s);
         }}
       >
         <label>
@@ -391,7 +499,7 @@ function TintKeys({ clip, slot, sample, time, blocked, seek, commit }: {
             name="color"
             type="color"
             defaultValue={hexOf(shown)}
-            disabled={blocked}
+            disabled={readOnly}
           />
         </label>
         <label>
@@ -404,48 +512,119 @@ function TintKeys({ clip, slot, sample, time, blocked, seek, commit }: {
             max={1}
             required
             defaultValue={shown.a}
-            disabled={blocked}
+            disabled={readOnly}
           />
         </label>
-        <button disabled={blocked}>{current ? "Update key" : "Key tint"}</button>
-        {current && (
+        <label>
+          Interpolation
+          <select
+            name="interpolation"
+            defaultValue={current?.interpolation.mode ?? "linear"}
+            disabled={readOnly}
+          >
+            <option value="linear">Linear</option>
+            <option value="stepped">Stepped</option>
+            <option value="cubic_bezier">Cubic</option>
+          </select>
+        </label>
+        <button disabled={readOnly}>
+          {current ? "Update key" : "Key tint"}
+        </button>
+        {current && !locked && (
           <button type="reset" disabled={blocked}>
             Remove key
           </button>
         )}
-        {keys.length > 0 && (
+      </form>
+      {current && (
+        <button
+          type="button"
+          aria-pressed={locked}
+          aria-label={`${locked ? "Unlock" : "Lock"} ${layer} tint key at ${time}s`}
+          onClick={() => toggleLock(layer, time)}
+        >
+          {locked ? "Unlock key" : "Lock key"}
+        </button>
+      )}
+      {keys.length > 0 && (
+        <button
+          type="button"
+          disabled={blocked}
+          aria-label={`Clear ${layer} tint track`}
+          onClick={() =>
+            apply({
+              type: "batch",
+              commands: keys.map((entry) => ({
+                type: "remove_slot_color_key" as const,
+                clip: clip.id,
+                slot,
+                layer,
+                time_s: entry.time_s,
+              })),
+            })
+          }
+        >
+          Clear {layer} track
+        </button>
+      )}
+      {keys.map((entry) => {
+        const held = !!lockOf(layer, entry.time_s);
+        return (
+          <div className="slotKeyRow" key={entry.time_s}>
+            <button
+              aria-current={entry.time_s === time}
+              onClick={() => seek(entry.time_s)}
+            >
+              <span>{Number(entry.time_s.toFixed(5))}s</span>
+              <span>
+                {hexOf(entry.color)} · a {Number(entry.color.a.toFixed(3))} ·{" "}
+                {entry.interpolation.mode}
+              </span>
+            </button>
+            <button
+              aria-pressed={held}
+              aria-label={`${held ? "Unlock" : "Lock"} ${layer} tint key at ${entry.time_s}s`}
+              onClick={() => toggleLock(layer, entry.time_s)}
+            >
+              {held ? "Unlock" : "Lock"}
+            </button>
+            <button
+              disabled={blocked || held}
+              aria-label={`Delete ${layer} tint key at ${entry.time_s}s`}
+              onClick={() => remove(layer, entry.time_s)}
+            >
+              <Trash2 size={13} />
+            </button>
+          </div>
+        );
+      })}
+      <div role="group" aria-label="Slot tint scope">
+        {darkStatic && (
           <button
             type="button"
             disabled={blocked}
-            aria-label="Clear slot tint track"
-            onClick={() => commit({ ...clip, color_tracks: undefined })}
+            aria-label="Remove dark tint"
+            onClick={() =>
+              apply({ type: "set_slot_dark_tint", slot, dark_tint: null })
+            }
           >
-            Clear track
+            Remove dark end
           </button>
         )}
-      </form>
-      {keys.map((key) => (
-        <div className="slotKeyRow" key={key.time_s}>
-          <button aria-current={key.time_s === time} onClick={() => seek(key.time_s)}>
-            <span>{Number(key.time_s.toFixed(5))}s</span>
-            <span>
-              {hexOf(key.color)} · a {Number(key.color.a.toFixed(3))}
-            </span>
-          </button>
-          <button
-            disabled={blocked}
-            aria-label={`Delete tint key at ${key.time_s}s`}
-            onClick={() => {
-              const next = keys.filter((entry) => entry.time_s !== key.time_s);
-              const tracks = (clip.color_tracks ?? []).filter((track) => track.slot !== slot);
-              if (next.length) tracks.push({ slot, keys: next });
-              commit({ ...clip, color_tracks: tracks.length ? tracks : undefined });
-            }}
-          >
-            <Trash2 size={13} />
-          </button>
-        </div>
-      ))}
+        <button
+          type="button"
+          disabled={blocked}
+          aria-label="Reset slot tint in all clips"
+          onClick={() => apply({ type: "reset_slot_tint", slot })}
+        >
+          Reset tint everywhere
+        </button>
+        <small>
+          Reset clears this slot's light and dark setup colors and every light
+          and dark key in all {doc.clips.length} clips as one undo step. Use
+          Remove dark end to drop only the dark setup color.
+        </small>
+      </div>
     </div>
   );
 }

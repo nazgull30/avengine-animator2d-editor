@@ -128,7 +128,38 @@ const SAMPLES = [
     frames: [0, 18, 36],
     export: false,
   },
+  {
+    id: "shear",
+    name: "Shear Fold",
+    file: "reference/shear/animator.ron",
+    clip: "fold",
+    // 24 fps, so frames 0, 12 and 24 are the 0 s, 0.5 s and 1 s turn poses that
+    // the browser/native parity case `shear` renders at the same timestamps. The
+    // document keys X/Y shear on the torso and rotation on its child arm, and no
+    // mesh or attachment keys, so these exported pixels show the skinned result.
+    frames: [0, 12, 24],
+    // The reel holds 24 frames and its last one cannot be read back reliably, so
+    // the exported probes stop just before the 1 s end pose the stage records.
+    probes: [1, 13, 23],
+    export: true,
+  },
 ];
+
+/**
+ * A focused run names its projects, e.g. `REFERENCE_PIXELS_SAMPLES=shear`, so
+ * one changed fixture costs one project instead of the whole snapshot. The
+ * committed snapshot still covers every project; a filtered verify only has to
+ * find its own samples there, and a filtered update keeps the others.
+ */
+const selected = (process.env.REFERENCE_PIXELS_SAMPLES ?? "")
+  .split(",")
+  .map((id) => id.trim())
+  .filter(Boolean);
+for (const id of selected) {
+  assert(SAMPLES.some((sample) => sample.id === id), `unknown sample ${id}`);
+}
+const focused = selected.length > 0;
+const samples = focused ? SAMPLES.filter((sample) => selected.includes(sample.id)) : SAMPLES;
 
 /**
  * Exported reel frames are 1-based; the three probes split the clip. The last
@@ -189,8 +220,9 @@ function reasonsFor(actual, expected, tolerance) {
   return reasons;
 }
 
+const previous = update ? await readFile(referencePath, "utf8").catch(() => null) : null;
 const committed = update
-  ? { format: 1, grid: [16, 16], tolerance: TOLERANCE, samples: {} }
+  ? { format: 1, grid: [16, 16], tolerance: TOLERANCE, samples: previous ? JSON.parse(previous).samples : {} }
   : JSON.parse(await readFile(referencePath, "utf8"));
 assert.equal(committed.format, 1, "unknown reference snapshot format");
 assert.equal(committed.grid[0], 16, "reference grid width changed");
@@ -304,7 +336,7 @@ try {
   const drifts = [];
   const determinism = [];
   const repeats = [];
-  for (const sample of SAMPLES) {
+  for (const sample of samples) {
     await open(sample.file, sample.name);
     const first = {};
     for (const frame of sample.frames) {
@@ -423,15 +455,24 @@ try {
   if (update) {
     await writeFile(
       referencePath,
-      `${compactJson({ format: 1, grid: [16, 16], tolerance: TOLERANCE, samples: measured })}\n`,
+      `${compactJson({
+        format: 1,
+        grid: [16, 16],
+        tolerance: TOLERANCE,
+        samples: { ...committed.samples, ...measured },
+      })}\n`,
     );
     console.log(`updated ${referencePath}`);
   } else {
-    assert.deepEqual(
-      Object.keys(measured).sort(),
-      Object.keys(committed.samples).sort(),
-      "committed snapshot covers different samples",
-    );
+    const unmeasured = Object.keys(measured).filter((key) => !(key in committed.samples));
+    assert.deepEqual(unmeasured, [], "the committed snapshot is missing measured samples");
+    if (!focused) {
+      assert.deepEqual(
+        Object.keys(measured).sort(),
+        Object.keys(committed.samples).sort(),
+        "committed snapshot covers different samples",
+      );
+    }
     for (const [key, value] of Object.entries(measured)) {
       const product = key.split(":")[0];
       const expected = committed.samples[key];
@@ -454,7 +495,7 @@ try {
     // Sensitivity: a neighbouring frame must fall outside the same bounds, so
     // a bad time mapping or a frozen renderer cannot pass by accident.
     const neighbours = [];
-    for (const sample of SAMPLES) {
+    for (const sample of samples) {
       const [first, second] = sample.frames;
       neighbours.push([
         `stage:${sample.id}@${first}`,
@@ -470,7 +511,7 @@ try {
           measured[`${product}:${id}#${probes[1]}`],
         ]);
     }
-    assert(neighbours.length >= 6, "too few wrong-frame probes");
+    assert(neighbours.length >= (focused ? 3 : 6), "too few wrong-frame probes");
     for (const [key, wrong] of neighbours) {
       const product = key.split(":")[0];
       assert(

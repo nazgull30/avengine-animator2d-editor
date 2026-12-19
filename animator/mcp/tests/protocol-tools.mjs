@@ -1382,13 +1382,14 @@ test('the advertised list stays inside its size budget', () => {
   // behind the scope gate. The rig summary mode adds only its enum member
   // and reuses the existing `limit` property while the inspect description was
   // tightened to keep that headroom. The fourth transform channel adds one
-  // optional `shear` property to the shared transform shape. The additive
-  // projection then measured 10210 B inside 10 KiB (30 B of headroom against
-  // 10240 B). The `clip_mask` create, update and delete operations plus the two
-  // closed outline shapes add 1365 B, so the additive ceiling is now 12 KiB
-  // (12288 B); the next addition there must reclaim bytes. The slot tint
-  // reference and its two closed create/update uses fit by compacting the two
-  // target tool descriptions.
+  // optional `shear` property to the shared transform shape, and the optional
+  // dark end of the slot tint reuses the nullable tint reference in the slot
+  // create and update shapes. The `clip_mask` create, update and delete
+  // operations plus the two closed outline shapes add their own bytes, so the
+  // additive list measures 11679 B inside 12 KiB (12288 B, 609 B of headroom)
+  // rather than hiding either family from discovery. The slot tint reference
+  // and its two closed create/update uses fit by compacting the two target
+  // tool descriptions; the next addition there must reclaim bytes.
   //
   // The checkpoint, IK reach and motion-variant tools are advertised in both
   // modes and their definitions are shared, so each is budgeted on its own

@@ -222,7 +222,10 @@ Every call below returns a JSON string; `JSON.parse` it. On success:
   route: `set_slot_range_mask` / `remove_slot_range_mask` write the static
   outline and `set_mask_key` / `remove_mask_key` upsert or remove one per-clip
   activation and offset key, upgrading to schema v9 and enforcing locked time
-  ranges without a separate adapter surface. Stale revisions
+  ranges without a separate adapter surface. The slot tint family is carried
+  the same way: `set_slot_tint`, `set_slot_dark_tint`, `set_slot_color_key`
+  and `remove_slot_color_key` (each with an optional `layer` of `light` or
+  `dark`), `reset_slot_tint` and `set_locked_color_keys`. Stale revisions
   return `stale_revision` with `expected`/`actual`; schema failures return
   `invalid_document` with `variant`; malformed requests return `parse_error`.
   The keyframe commands address the fourth transform channel `shear` with the
@@ -625,6 +628,20 @@ longer matches the addressed mesh (`geometry.vertices`, `geometry.triangles` or
 the vertex count) is rejected with `invalid_document`, and that a rejected load
 leaves the handle unloaded. Nothing is interpolated or skinned there; offsets
 are carried, not sampled.
+
+A `bone_path` chain with nonzero keyed shear on its first joint is covered by
+another Node check against the same committed package:
+
+```sh
+node animator/crates/wasm/tests/path_shear.mjs animator/crates/wasm/pkg
+```
+
+It samples a v2 rig at the symmetric cubic midpoint of a sheared `idle` track
+and proves the tangent solver keeps the sampled shear while the joint still
+lands on its arc-length sample with its world x axis along the path tangent,
+that a half blend keeps the same shear, that the chain-scale mode spans the
+next sample with shear in its scale offset, and that a mirrored local scale
+keeps its sign. The expectations mirror the runtime shear regression.
 
 ## Native and browser frame parity
 
