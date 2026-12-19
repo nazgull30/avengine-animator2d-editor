@@ -532,6 +532,46 @@ export class Animator {
         }
     }
     /**
+     * Build the aggregated motion-quality report for one clip with a
+     * `{ clip, pose?, skin, sample_count, contact_windows?, joint_limits?,
+     * stretch_tolerances?, thresholds?, frame_rate?, arc_corner_ratio?,
+     * mesh?, collisions?, balance?, exceptions?, base_revision? }` JSON
+     * request. Read-only: the store, revision and history are unchanged.
+     *
+     * The wrapper never invents evidence. It reuses `diagnose_motion` for the
+     * motion categories and, only when the request opts in, measures mesh
+     * distortion with `diagnose_mesh_triangles`, posed collisions with
+     * `mesh_self_intersections` and per-sample balance with
+     * `evaluate_balance` on the same uniform grid. A document without mesh
+     * attachments or support points supplies an empty series, so the
+     * aggregation reports that check as `unavailable` instead of clean. Every
+     * check states whether it was measured, not configured, not applicable or
+     * unavailable.
+     *
+     * Success returns `{ ok, revision, report }`, where `report` carries one
+     * row per check, findings ordered by time and bounded by
+     * [`avengine_animator_runtime::MAX_MOTION_REPORT_FINDINGS`], the affected
+     * frames and the truncation flags. Runtime motion and mesh failures keep
+     * their `motion_error` and `mesh_error` envelopes; an invalid aggregation
+     * member returns a `report_error` envelope with the runtime error `kind`.
+     * @param {string} request_json
+     * @returns {string}
+     */
+    motion_report_json(request_json) {
+        let deferred2_0;
+        let deferred2_1;
+        try {
+            const ptr0 = passStringToWasm0(request_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            const len0 = WASM_VECTOR_LEN;
+            const ret = wasm.animator_motion_report_json(this.__wbg_ptr, ptr0, len0);
+            deferred2_0 = ret[0];
+            deferred2_1 = ret[1];
+            return getStringFromWasm0(ret[0], ret[1]);
+        } finally {
+            wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+        }
+    }
+    /**
      * Create an unloaded handle. Load a document before sampling or editing.
      */
     constructor() {

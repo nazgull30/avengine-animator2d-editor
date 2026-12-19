@@ -19,6 +19,8 @@ import {
   type MotionDiagnosticsRequest,
   type MotionDiagnosticsResult,
   type MotionDiagnosticsReport,
+  type MotionReportRequest,
+  type MotionReportResult,
   type Sample,
   type SampleRequest,
   type VariantRequest,
@@ -510,6 +512,56 @@ function summarizeMesh(report: MeshTriangleDiagnosticsReport) {
 
 function parseArgsFailure(revision: number, message: string): BridgeEnvelope {
   return failure(revision, "parse_error", `parse arguments: ${message}`);
+}
+
+/// Aggregated report members accepted by `mode: "report"`, in declaration
+/// order. The adapter owns the numeric ranges and the exception shape, so the
+/// bridge only enforces the closed member set and each member's JSON type.
+const ANALYZE_REPORT_FIELDS = [
+  "frame_rate",
+  "arc_corner_ratio",
+  "mesh",
+  "collisions",
+  "balance",
+  "exceptions",
+];
+
+/// Validate the nested `report` member of one `animator_analyze` call.
+function parseReportMembers(
+  value: unknown,
+  revision: number,
+): { report: Record<string, unknown> } | BridgeEnvelope {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+    return parseArgsFailure(revision, "report must be an object");
+  }
+  const object = value as Record<string, unknown>;
+  for (const key of Object.keys(object)) {
+    if (!ANALYZE_REPORT_FIELDS.includes(key)) {
+      return parseArgsFailure(revision, `unknown field ${key}`);
+    }
+  }
+  const report: Record<string, unknown> = {};
+  for (const key of ANALYZE_REPORT_FIELDS) {
+    if (!Object.prototype.hasOwnProperty.call(object, key)) continue;
+    const member = object[key];
+    if (key === "frame_rate" || key === "arc_corner_ratio") {
+      if (member !== null && typeof member !== "number") {
+        return parseArgsFailure(revision, `${key} must be a number or null`);
+      }
+      report[key] = member;
+    } else if (key === "mesh" || key === "collisions" || key === "balance") {
+      if (typeof member !== "boolean") {
+        return parseArgsFailure(revision, `${key} must be a boolean`);
+      }
+      report[key] = member;
+    } else if (key === "exceptions") {
+      if (!Array.isArray(member)) {
+        return parseArgsFailure(revision, "exceptions must be an array");
+      }
+      report[key] = member;
+    }
+  }
+  return { report };
 }
 
 function currentRevision(session: AnimatorSession | null): number {
@@ -1596,14 +1648,15 @@ function toolAnalyze(
       key !== "thresholds" &&
       key !== "base_revision" &&
       key !== "mode" &&
-      key !== "target"
+      key !== "target" &&
+      key !== "report"
     ) {
       return parseArgsFailure(revision, `unknown field ${key}`);
     }
   }
   const mode = args.mode === undefined ? "summary" : args.mode;
-  if (mode !== "summary" && mode !== "full") {
-    return parseArgsFailure(revision, "mode must be summary or full");
+  if (mode !== "summary" && mode !== "full" && mode !== "report") {
+    return parseArgsFailure(revision, "mode must be summary, full or report");
   }
   const target = args.target === undefined ? "motion" : args.target;
   if (target !== "motion" && target !== "mesh") {
@@ -1616,6 +1669,13 @@ function toolAnalyze(
   ) {
     return parseArgsFailure(revision, "base_revision must be a number");
   }
+  if (target === "mesh" && mode === "report") {
+    return failure(
+      revision,
+      "invalid_argument",
+      'target "mesh" applies only to mode "summary" and "full"',
+    );
+  }
   if (target === "mesh") {
     for (const key of ["contact_windows", "joint_limits"]) {
       if (Object.prototype.hasOwnProperty.call(args, key)) {
@@ -1626,6 +1686,14 @@ function toolAnalyze(
         );
       }
     }
+  }
+  let report: Record<string, unknown> | undefined;
+  if (mode === "report" && Object.prototype.hasOwnProperty.call(args, "report")) {
+    const parsed = parseReportMembers(args.report, revision);
+    if ("ok" in parsed) return parsed;
+    report = parsed.report;
+  } else if (mode !== "report" && Object.prototype.hasOwnProperty.call(args, "report")) {
+    return failure(revision, "invalid_argument", 'report applies only to mode "report"');
   }
   const request: Record<string, unknown> = {};
   for (const key of [
@@ -1648,6 +1716,25 @@ function toolAnalyze(
   }
   if (args.base_revision !== undefined && args.base_revision !== null) {
     request.base_revision = args.base_revision;
+  }
+  if (mode === "report") {
+    for (const key of ["contact_windows", "joint_limits"] as const) {
+      if (Object.prototype.hasOwnProperty.call(args, key)) {
+        request[key] = args[key];
+      }
+    }
+    Object.assign(request, report ?? {});
+    let aggregated: MotionReportResult;
+    try {
+      aggregated = session.motionReport(request as unknown as MotionReportRequest);
+    } catch (error) {
+      return failureFromError(error, revision);
+    }
+    return {
+      ok: true,
+      revision: aggregated.revision,
+      report: aggregated.report,
+    };
   }
   if (target === "mesh") {
     let mesh: MeshTriangleDiagnosticsResult;

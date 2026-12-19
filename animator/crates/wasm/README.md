@@ -160,6 +160,7 @@ Every call below returns a JSON string; `JSON.parse` it. On success:
 | `advance_events_json(request)` | `{ ok: true, revision, batch }` |
 | `diagnose_motion_json(request)` | `{ ok: true, revision, report }` |
 | `diagnose_mesh_triangles_json(request)` | `{ ok: true, revision, report }` |
+| `motion_report_json(request)` | `{ ok: true, revision, report }` |
 | `mix_json(request)` | `{ ok: true, revision, sample }` |
 | `crossfade_json(request)` | `{ ok: true, revision, sample }` |
 | `retarget_json(request)` | `{ ok: true, revision, clip }` |
@@ -338,6 +339,25 @@ Every call below returns a JSON string; `JSON.parse` it. On success:
   `invalid_time_range`, `unknown_clip`, `invalid_clip_duration`,
   `invalid_event_time`, `event_limit_exceeded`, `advance_too_large`) with its
   structured fields and the unchanged revision.
+- `motion_report_json` takes the same sampling members as
+  `diagnose_motion_json` plus the opt-in report members `frame_rate?`,
+  `arc_corner_ratio?`, `mesh?`, `collisions?`, `balance?` and `exceptions?`, and
+  returns the aggregated `MotionReport` under `report`. The wrapper calls
+  `diagnose_motion` for the motion categories and, only when asked, measures
+  mesh distortion with `diagnose_mesh_triangles`, posed collisions with
+  `mesh_self_intersections` and per-sample balance with `evaluate_balance` on
+  the same uniform grid; a document without mesh attachments or support points
+  supplies an empty series, so that check is reported `unavailable` instead of
+  clean. Every report carries one row per check with a `measured`,
+  `not_configured`, `not_applicable` or `unavailable` availability and a reason,
+  findings ordered by time and bounded by `MAX_MOTION_REPORT_FINDINGS` (256),
+  the nearest affected frames and `truncated`/`source_truncated` flags. Declared
+  exceptions annotate an accepted finding with `intentional` and never delete
+  it. Invalid aggregation members return a `report_error` envelope with the
+  runtime `kind` (`invalid_frame_rate`, `invalid_arc_corner_ratio`,
+  `invalid_exception`, `invalid_sample_series`); motion and mesh failures keep
+  their `motion_error` and `mesh_error` envelopes. The read never mutates the
+  store, revision or history.
 - `diagnose_motion_json` takes `{ clip, pose?, skin, sample_count,
   contact_windows?, joint_limits?, thresholds?, base_revision? }` and returns the runtime
   `MotionDiagnosticsReport` under `report`: clip/looping/duration and sampling

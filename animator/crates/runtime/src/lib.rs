@@ -26,7 +26,11 @@
 //! covering the same solid area. Triangle defect diagnostics
 //! ([`diagnose_mesh_triangles`]) sample a clip's evaluated mesh draws and report
 //! bounded, deterministic collapsed and inverted triangles while distinguishing
-//! intentional global mirroring from local foldovers. Arc-length path sampling
+//! intentional global mirroring from local foldovers. Aggregated motion reports
+//! ([`aggregate_motion_report`]) normalize those checks with contact support,
+//! loop seams, joint limits, smoothness, posed collisions, balance and path
+//! turns into one ordered finding list with units, frames, uncertainty and
+//! declared intentional exceptions. Arc-length path sampling
 //! ([`PathGeometry`]) resolves open and closed line/Bezier paths into positions
 //! and unit tangents by distance, and the `bone_path` constraint places a
 //! contiguous bone chain along such a path.
@@ -65,6 +69,7 @@ mod contact_drift;
 mod modifier;
 mod motion;
 mod motion_filter;
+mod motion_report;
 mod motion_simplify;
 mod motion_variants;
 mod noise_motion;
@@ -142,6 +147,12 @@ pub use motion::{
     MotionDiagnosticsError, MotionDiagnosticsReport, MotionDiagnosticsRequest, MotionIssueKind,
     MotionIssueThresholds, NodeMotionDiagnostic, PathTurnDiagnostic, SegmentStretchDiagnostic,
     SegmentStretchTolerance, Vec2Bounds, diagnose_motion,
+};
+pub use motion_report::{
+    MAX_MOTION_REPORT_FINDINGS, MotionBalanceReport, MotionBalanceSample, MotionCheckAvailability,
+    MotionCheckReport, MotionCollisionReport, MotionCollisionSample, MotionReport,
+    MotionReportCheck, MotionReportError, MotionReportException, MotionReportExceptionMatch,
+    MotionReportFinding, MotionReportRequest, MotionReportUnits, aggregate_motion_report,
 };
 pub use motion_filter::{
     DEFAULT_MOTION_FILTER_PASSES, DEFAULT_MOTION_FILTER_STRENGTH, DEFAULT_MOTION_FILTER_TOLERANCE,

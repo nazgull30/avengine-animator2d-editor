@@ -1422,7 +1422,11 @@ test('the advertised list stays inside its size budget', () => {
   // commands and the `clip_mask` target operations add their own arms to both
   // projections, so the bridge ceiling takes another 2 KiB step to 64 KiB
   // (65536 B); the legacy list still fits below 40 KiB.
-  const legacyKiB = 40; // 40960 B; the keyed path command family adds its closed offset shape
+  // The aggregated `animator_analyze` report mode adds one closed, opt-in
+  // `report` member object with six properties and one enum value, 347 B after
+  // the other report families were compacted; the legacy list therefore takes
+  // another 2 KiB step to 42 KiB (43008 B) instead of dropping a definition.
+  const legacyKiB = 42; // 43008 B; the aggregated analyze report mode adds its closed member object
   const checkpointKiB = 2; // 2048 B, 191 B of headroom over 1857 B
   const reachKiB = 2; // 2048 B, 953 B of headroom over 1095 B
   const variantKiB = 2; // 2048 B, 381 B of headroom over 1667 B
@@ -1516,8 +1520,29 @@ test('animator_analyze advertises motion and mesh triangle targets', () => {
   assert.equal(thresholds.additionalProperties, false);
   assert.deepEqual(thresholds.properties.min_area_ratio, { type: 'number' });
   assert.deepEqual(thresholds.properties.min_area_units2, { type: ['number', 'null'] });
-  // The mesh target reuses the same read-only sample budget and mode switch.
-  assert.deepEqual(analyze.inputSchema.properties.mode.enum, ['summary', 'full']);
+  // The mesh target reuses the same read-only sample budget and mode switch;
+  // the aggregated report mode adds one closed, opt-in member object.
+  assert.deepEqual(analyze.inputSchema.properties.mode.enum, ['summary', 'full', 'report']);
+  const report = analyze.inputSchema.properties.report;
+  assert.equal(report.type, 'object');
+  assert.equal(report.additionalProperties, false);
+  assert.deepEqual(Object.keys(report.properties), [
+    'arc_corner_ratio',
+    'balance',
+    'collisions',
+    'exceptions',
+    'frame_rate',
+    'mesh',
+  ]);
+  assert.deepEqual(report.properties.balance, { type: 'boolean' });
+  assert.deepEqual(report.properties.collisions, { type: 'boolean' });
+  assert.deepEqual(report.properties.mesh, { type: 'boolean' });
+  assert.deepEqual(report.properties.frame_rate, { type: ['number', 'null'] });
+  assert.deepEqual(report.properties.arc_corner_ratio, { type: ['number', 'null'] });
+  assert.deepEqual(report.properties.exceptions, {
+    items: { type: 'object' },
+    type: 'array',
+  });
   assert.equal(analyze.inputSchema.properties.sample_count.minimum, 3);
   assert.equal(analyze.inputSchema.properties.sample_count.maximum, 4096);
 });
