@@ -78,8 +78,8 @@
       {
         "title": "Панель инструментов и кнопки проекта",
         "paragraphs": [
-          "В шапке элементы проекта и переключатель режимов. **Project** открывает меню **Open Project folder**, **Import PSD layers…**, **Save Project**, **Save Project As…**, **Pack texture atlas…**, **Open Package** и **Export Package ZIP**. **New** и **Open** заменяют рабочее пространство, **Save RON** и **Save JSON** скачивают только документ, а **Undo** и **Redo** ходят по истории правок.",
-          "В шапке также **Examples**, кнопка истории с подписью **Autosave & recovery**, **Export Video**, **Help** и **Keyboard shortcuts**. Панель инструментов вида держит **Select joint**, **Pan**, **Undo**, **Redo**, **Layers and masks**, **Show grid**, **Show skeleton**, **Bone influence**, **Onion skin**, **Motion trail**, **Motion path**, **Silhouette and balance** и **Pin reference pose**. Справа селектор **Skin**, **Zoom out**, процент масштаба, **Zoom in** и **Fit**."
+          "В шапке элементы проекта и переключатель режимов. **Project** открывает меню **Open Project folder**, **Import PSD layers…**, **Save Project**, **Save Project As…**, **Inspect texture atlas…**, **Pack texture atlas…**, **Open Package** и **Export Package ZIP**. **New** и **Open** заменяют рабочее пространство, **Save RON** и **Save JSON** скачивают только документ, а **Undo** и **Redo** ходят по истории правок.",
+          "В шапке также **Examples**, кнопка истории с подписью **Autosave & recovery**, **Export Video**, **Help** и **Keyboard shortcuts**. Панель инструментов вида держит **Select joint**, **Pan**, **Undo**, **Redo**, **Layers and masks**, **Layered assembly**, **Show grid**, **Show skeleton**, **Bone influence**, **Onion skin**, **Motion trail**, **Motion path**, **Silhouette and balance** и **Pin reference pose**. Справа селектор **Skin**, **Zoom out**, процент масштаба, **Zoom in** и **Fit**."
         ]
       },
       {

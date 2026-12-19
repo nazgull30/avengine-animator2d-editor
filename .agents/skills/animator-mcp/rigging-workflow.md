@@ -16,6 +16,11 @@ pose review and the artist-agent file handoff; those ran on the committed
 needed a browser, and no PNG was rendered or read by hand: the server measured
 the sheet's own bytes and answered with numbers.
 
+The editor-side companion that illustrates the three artwork shapes with
+production captures is
+[the illustrated workflows page](../../../docs/character-assembly-workflows.md);
+this guide continues from there into the server calls.
+
 Set the private root once and reuse it for the whole session:
 
 ```sh

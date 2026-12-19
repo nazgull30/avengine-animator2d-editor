@@ -55,17 +55,28 @@ try {
   await page.goto(server.resolvedUrls.local[0]);
   await page.locator(".stage canvas").waitFor();
   await click("New project");
-  await click("Add child");
-  await click("Add child");
+  /** Place one joint under the selected parent with the mounted Setup control. */
+  const placeJoint = async (x, y) => {
+    const skeleton = page.locator(".skeletonEdit");
+    await skeleton
+      .getByRole("spinbutton", { name: "World X", exact: true })
+      .fill(String(x));
+    await skeleton
+      .getByRole("spinbutton", { name: "World Y", exact: true })
+      .fill(String(y));
+    await click("Place joint");
+  };
+  await placeJoint(80, 0);
+  await placeJoint(160, 0);
   await click("Root");
-  await click("Add child");
+  await placeJoint(160, 80);
   for (const [name, value] of Object.entries({
     name: "Goal",
     x: "160",
     y: "80",
     length: "",
   }))
-    await page.locator(`.rigSetup [name=${name}]`).fill(value);
+    await page.locator(`.skeletonEdit [name=${name}]`).fill(value);
   await click("Apply joint");
   await click("Joint 1");
   const blank = await save("scratch");
@@ -128,13 +139,13 @@ try {
   await click("Goal");
   assert(
     await page
-      .locator('.rigSetup option[value="joint_2"]')
+      .locator('.skeletonEdit option[value="joint_2"]')
       .evaluate((el) => el.disabled),
   );
   await click("Joint 2");
   assert(
     await page
-      .locator('.rigSetup option[value="root"]')
+      .locator('.skeletonEdit option[value="root"]')
       .evaluate((el) => el.disabled),
   );
   await toggle();
