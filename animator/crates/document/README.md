@@ -84,23 +84,60 @@ RON:
   observes a half-written pair; an unknown node is `unknown_id`. The schema
   defaults both to `true` and omits them while true, so a legacy document that
   never set them keeps its exact world transform and byte-compatible form.
-- `set_node_parent { node, parent }` — move one node under another node (or
-  under `null` when it is the only remaining root) while keeping its sampled
-  world pose. The command solves the new `local` and `rest` plus every
-  transform-key time in each unmasked clip of the moved node, its whole
-  subtree, its old ancestor chain and the new parent's ancestor chain. It writes
-  all three channels at those reference frames so the whole local, not only a
-  keyed channel, is compensated, and a clip that had no track for the moved node
-  gains one instead of silently drifting under ancestor animation. It respects
-  the moved node's independent inheritance flags and the new parent's
-  transformed world. A self-parent, a cycle, a missing parent or a required
-  shear/singular frame is rejected atomically in one revision. Reference poses
-  are compared within the runtime's `AFFINE_TRS_TOLERANCE` (1e-9 scaled matrix
-  units); fixtures measure errors below 1e-12. Limitations: interpolation
-  between reference frames, constraints that run after the compensated locals,
-  named poses, and clips whose mask excludes the moved node are not re-solved,
-  so an animated new parent can still drift between reference frames. Undo and
-  redo cover the parent, `local`, `rest` and key writes as one step.
+- `set_node_parent { node, parent, keep_world? }` — move one node under another
+  node (or under `null` when it is the only remaining root). `keep_world`
+  defaults to `true` and keeps its sampled world pose: the command solves the
+  new `local` and `rest` for the moved node, its whole subtree, its old ancestor
+  chain and the new parent's ancestor chain, plus every transform-key time of
+  every clip through the tracks its mask allows. It writes all three channels at
+  those reference frames so the
+  ancestor chain. It writes all three channels at those reference frames so the
+  whole local, not only a keyed channel, is compensated, and a clip that had no
+  track for the moved node gains one instead of silently drifting under
+  ancestor animation. A frame whose compensation would need a key on a node
+  the clip mask excludes is refused atomically instead of writing an inert key
+  and drifting. It respects the moved node's independent inheritance flags and
+  the new parent's transformed world. A self-parent, a cycle, a missing parent
+  or a required shear/singular frame is rejected atomically in one revision.
+  Reference poses are compared within the runtime's `AFFINE_TRS_TOLERANCE`
+  (1e-9 scaled matrix units); fixtures measure errors below 1e-12.
+  Limitations: interpolation between reference frames, constraints that run
+  after the compensated locals and named poses are not re-solved, so an
+  animated new parent can still drift between reference frames. Undo and redo
+  cover the parent, `local`, `rest` and key writes as one step.
+  With `keep_world: false` the node keeps its authored `local`, `rest` and clip
+  keys and only `parent` changes, which is the editor's unbound parent change.
+  Undo and redo cover the parent, `local`, `rest` and key writes as one step.
+- `add_node { id, name?, parent, local, rest?, length?, inherit_rotation?,
+  inherit_scale? }` — create one joint under an existing parent in one
+  revision. `id` is the caller's stable identity and must be new; `rest`
+  defaults to `local`, and both inheritance flags default to `true`. A missing
+  parent is `unknown_id`; a taken id, a non-finite transform, a non-positive
+  `length` and a **locked parent** are `invalid_argument`, so a bone lock
+  protects additions below the bone as well as its record.
+- `set_node_pose { node, local?, rest?, length?, keep_world? }` — rewrite one
+  joint's authored fields and nothing else; an omitted field stays as it is,
+  while an explicit `null` on `length` clears the authored length instead of
+  leaving it unchanged. With `keep_world` every direct child is re-solved so
+  its sampled world, and therefore its chain, does not move: at the base pose,
+  at the bind pose and at every reference time of every clip. A clip is a
+  reference frame through the tracks its mask allows, including a clip whose
+  mask excludes the edited joint but animates a neighbour. A clip that keys
+  every channel the edit changes, for the edited joint and its direct children,
+  leaves those tracks byte-identical; a clip that leaves a changed channel
+  unkeyed gains keys at its reference times so the child's authored fallback
+  cannot drift. A frame whose compensation would need shear, a singular parent
+  frame or a key on a node its clip mask excludes is refused atomically, and a
+  locked bone or track is still refused.
+- `mirror_nodes { axis, nodes?, rest? }` — mirror the base-pose `local` of the
+  named joints (`[]` selects every joint) exactly like the editor's rig mirror:
+  a root takes the axis reflection directly, a node that inherits both rotation
+  and scale follows its reflected parent and keeps its local, and a node that
+  drops inheritance gets the Y reflection, the scale-handedness flip or the
+  full reflection. A parent with no X basis mirrors its children as root
+  frames. `axis` is `x` or `y`; `rest` defaults to `keep`, which leaves every
+  bind pose byte-identical, while `local` re-binds the mirrored pose. A locked
+  bone refuses the whole edit atomically.
 - `set_locked_bones { nodes }` — replace the whole top-level `locked_bones` list
   with stable `NodeId` references. Every id must name an existing node and may
   appear at most once; an empty list unlocks every bone. The list is
@@ -234,6 +271,20 @@ RON:
   is `invalid_argument`. Only `draw_order` changes, so attachment records, skin
   entries, clip tracks and slot range masks keep their exact bytes; the masks
   index the document slot list, which this command never reorders.
+- `set_attachment_pivot { slot, attachment, pivot }` — rewrite one
+  attachment's `{ offset, rotation_rad }` pivot and nothing else: the region,
+  displayed size, asset, name and every skeleton node stay byte-identical, so
+  only the drawn artwork moves. An unknown slot or attachment is `unknown_id`
+  and a non-finite pivot is `invalid_argument`. A locked attachment or a
+  locked asset its kind samples refuses the edit, while a `rect`, `circle`,
+  `polygon` or `linked_mesh` attachment is not blocked by an asset lock because
+  it samples no asset of its own.
+- `set_slot_default_attachment { slot, attachment, skin? }` — select which part
+  one slot draws. `skin` defaults to the document's `default_skin`, and the
+  attachment must be one that skin places in `slot`; only the slot's
+  `default_attachment` changes, so slot, skin and attachment records keep
+  their exact bytes. An unknown slot or skin is `unknown_id` and a part the
+  skin does not place there is `invalid_argument`.
 - `rename_asset { from, to }` — rename one asset id in `textures` and in every
   attachment that samples it, leaving every attachment id untouched.
 - `import_atlas_metadata { atlas, sheet, sheet_path, skin, placements }` — apply

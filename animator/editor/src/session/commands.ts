@@ -41,6 +41,7 @@ import type {
   SlotTintLayer,
   SlotRangeMask,
   Pivot,
+  Transform2d,
   Vec2,
 } from "./types";
 
@@ -423,7 +424,7 @@ export type Command =
   | AnnotationCommand
   | SymmetryCommand
   | ContactPointCommand
-  | { type: "set_node_parent"; node: NodeId; parent: NodeId | null }
+  | SkeletonCommand
   | SlotTintCommand
   | { type: "set_node_inheritance"; node: NodeId; inherit_rotation: boolean; inherit_scale: boolean }
   | SetKeyframeCommand
@@ -431,6 +432,40 @@ export type Command =
   | RemoveKeyframeCommand
   | AtlasCommand
   | BatchCommand;
+
+/**
+ * Skeleton editing commands from the shared document-store contract.
+ *
+ * Each one is a single revision and a single undo step. `set_node_pose`
+ * leaves an omitted field untouched, `set_node_parent` defaults to keeping
+ * the sampled world pose, `mirror_nodes` names an empty node list for the
+ * whole rig and `rest` defaults to keeping every bind pose byte-identical.
+ */
+export type SkeletonCommand =
+  | {
+      type: "add_node";
+      id: NodeId;
+      name?: string;
+      parent: NodeId | null;
+      local: Transform2d;
+      rest?: Transform2d;
+      length?: number | null;
+      inherit_rotation?: boolean;
+      inherit_scale?: boolean;
+    }
+  | {
+      type: "set_node_pose";
+      node: NodeId;
+      local?: Transform2d;
+      rest?: Transform2d;
+      // An explicit null clears the bone length; an omitted field keeps it.
+      length?: number | null;
+      keep_world?: boolean;
+    }
+  | { type: "set_node_parent"; node: NodeId; parent: NodeId | null; keep_world?: boolean }
+  | { type: "mirror_nodes"; axis: "x" | "y"; nodes?: NodeId[]; rest?: "keep" | "local" }
+  | { type: "set_attachment_pivot"; slot: SlotId; attachment: AttachmentId; pivot: Pivot }
+  | { type: "set_slot_default_attachment"; slot: SlotId; attachment: AttachmentId; skin?: SkinId };
 
 export type KeyframeTarget = {
   clip: ClipId;

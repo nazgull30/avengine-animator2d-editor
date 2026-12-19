@@ -42,8 +42,21 @@ try {
   const panel = () => page.locator(".landmarkProposals");
   const row = (layer) => panel().locator("li").filter({ hasText: layer }).first();
   const open = async () => {
-    if ((await button("Setup").getAttribute("aria-pressed")) !== "true") await click("Setup");
-    await click("Head");
+    // Opening a project clears the selection and then returns the workspace to
+    // Animate. Either reset can land between the two clicks below, so repeat
+    // them until the panel really is on screen instead of reading a half
+    // applied switch.
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      if ((await button("Setup").getAttribute("aria-pressed")) !== "true") await click("Setup");
+      // A joint and its name can appear in more than one panel, so pick the
+      // hierarchy entry explicitly instead of the first matching button.
+      await page
+        .locator(".tree")
+        .getByRole("button", { name: "Head", exact: true })
+        .click();
+      if (await panel().waitFor({ timeout: 1500 }).then(() => true, () => false)) break;
+      await page.waitForTimeout(200);
+    }
     await panel().waitFor();
     // The title button is the only localized toggle; read the panel state
     // instead of a label so the same helper works in either language.
