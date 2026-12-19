@@ -65,9 +65,10 @@ function cellOf(image, layout, column, row) {
   const { width, pixels } = image;
   const cellWidth = layout.cell_width;
   const cellHeight = layout.cell_height;
+  const band = layout.caption_height ?? 0;
   const rgba = Buffer.alloc(cellWidth * cellHeight * 4);
   for (let y = 0; y < cellHeight; y += 1) {
-    const from = ((row * cellHeight + y) * width + column * cellWidth) * 4;
+    const from = ((row * (cellHeight + band) + y) * width + column * cellWidth) * 4;
     pixels.copy(rgba, y * cellWidth * 4, from, from + cellWidth * 4);
   }
   return {
@@ -259,6 +260,19 @@ try {
   const cells = cellsOf(pngOf(sheet), layout);
   assert.equal(new Set(cells.map((cell) => cell.hash)).size, cells.length, "two cells repeated");
   for (const cell of cells) assert.ok(cell.paint.coverage > 0, "a cell painted nothing");
+  sheet.body.frames.forEach((frame, index) => {
+    const artworkTop = frame.cell.row * (layout.cell_height + layout.caption_height);
+    assert.equal(frame.label_chip.y, artworkTop + layout.cell_height);
+    assert.equal(frame.label_chip.height, layout.caption_height);
+    assert.ok(
+      cells[index].paint.bbox[3] >= layout.cell_height - 16,
+      `${index} lost the feet row of its artwork`
+    );
+    assert.ok(
+      frame.label_chip.y > artworkTop + cells[index].paint.bbox[3],
+      `${index} label reaches into the artwork`
+    );
+  });
   assert.equal(sheet.body.loop_end, true);
   assert.deepEqual(
     sheet.body.frames.map((frame) => frame.time_s),
@@ -400,8 +414,9 @@ try {
   assert.equal(oneFrame.time_s, 0.75);
   assert.equal(oneFrame.label, "#18 0.750s");
   const onePng = decodePng(Buffer.from(pngOf(one), "base64"));
-  assert.equal(onePng.width, one.body.layout.cell_width);
-  assert.equal(onePng.height, one.body.layout.cell_height);
+  assert.equal(onePng.width, one.body.layout.width);
+  assert.equal(onePng.height, one.body.layout.height);
+  assert.ok(one.body.layout.caption_height > 0);
 
   // --- 4b. a tight byte budget still returns one labelled sheet
   const narrow = await storyboard({
@@ -423,7 +438,7 @@ try {
     clip: "wave",
     times_s: [0.5],
     layout: { cell_width: 64, cell_height: 64 },
-    image_budget: { max_bytes: narrowBytes + 64, max_pixels: 4_096 },
+    image_budget: { max_bytes: narrowBytes + 64, max_pixels: narrow.body.layout.pixels },
   });
   assert.equal(tight.result.isError, false, tight.result.content[0].text);
   assert.equal(tight.body.image.labels_painted, true);

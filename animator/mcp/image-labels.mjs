@@ -4,10 +4,11 @@
 // `animator_native_preview` return exactly the cells and the framing they
 // always did. This module decorates that returned PNG in one place, so the
 // bridge and standalone paths produce the same labelled image and no preview
-// schema changes. Each cell keeps every artwork pixel; a small opaque chip in
-// its bottom-left corner carries the frame number, the sampled time and an
-// explicit irregular-sampling marker, drawn from a bundled 5x7 bitmap font at a
-// whole-pixel scale so the label is readable, high contrast and reproducible.
+// schema changes. Each cell becomes taller: the artwork is copied unchanged into
+// the top and a caption band below it carries the frame number, the sampled time
+// and an explicit irregular-sampling marker, drawn from a bundled 5x7 bitmap
+// font at a whole-pixel scale so the label is readable, high contrast and
+// reproducible without ever covering the rendered pose.
 //
 // The PNG reader here accepts what both renderers emit (8-bit truecolour, with
 // or without alpha, non-interlaced) and the writer produces 8-bit RGBA, so a
@@ -207,19 +208,21 @@ export function encodePng({ width, height, pixels }) {
 /**
  * Whole-pixel label geometry for one sheet.
  *
- * The scale follows the cell side, then steps down until the widest label fits
- * the cell, so a 64px cell still carries a readable label and a 512px cell does
- * not grow an unreadable blob. Every value is an integer, which keeps painting
- * and `readLabelText` aligned to the same pixels.
+ * The caption lives in its own band below the artwork, so the scale only has
+ * to stay compact and legible rather than cover the pose. Two font pixels per
+ * cell pixel is the ceiling, one is the floor, and the widest label steps the
+ * scale down until it fits the cell width. Every value is an integer, which
+ * keeps painting and `readLabelText` aligned to the same pixels.
  */
 export function labelGeometry({ cell_width: cellWidth, cell_height: cellHeight, max_chars: maxChars }) {
-  let scale = Math.max(1, Math.min(6, Math.floor(cellHeight / 64) + 1));
+  let scale = Math.min(cellWidth, cellHeight) >= 128 ? 2 : 1;
   let inset = 2 * scale;
-  const chipWidth = () => maxChars * ADVANCE * scale - scale + 2 * PADDING * scale;
-  while (scale > 1 && chipWidth() > cellWidth - 2 * inset) {
+  const textWidth = () => maxChars * ADVANCE * scale - scale + 2 * PADDING * scale;
+  while (scale > 1 && textWidth() > cellWidth - 2 * inset) {
     scale -= 1;
     inset = 2 * scale;
   }
+  const textHeight = 2 * GLYPH_HEIGHT * scale + LINE_GAP * scale;
   return {
     scale,
     inset,
@@ -228,23 +231,30 @@ export function labelGeometry({ cell_width: cellWidth, cell_height: cellHeight, 
     glyph_height: GLYPH_HEIGHT * scale,
     line_gap: LINE_GAP * scale,
     padding: PADDING * scale,
-    chip_width: chipWidth(),
-    chip_height: 2 * GLYPH_HEIGHT * scale + LINE_GAP * scale + 2 * PADDING * scale,
+    text_width: textWidth(),
+    chip_width: textWidth(),
+    chip_height: textHeight + 2 * PADDING * scale,
+    band_height: textHeight + 2 * PADDING * scale,
     ink: INK,
     ink_irregular: INK_IRREGULAR,
     chip: CHIP,
   };
 }
 
-/** The chip rect of one row-major cell inside the sheet. */
+/**
+ * The caption band of one row-major cell inside the composed sheet.
+ *
+ * The band starts where the preview's artwork cell ends, so no label pixel can
+ * reach the pose even when the renderer draws the feet on the last cell row.
+ */
 export function labelChip(layout, geometry, index) {
   const column = index % layout.columns;
   const row = Math.floor(index / layout.columns);
   return {
-    x: column * layout.cell_width + geometry.inset,
-    y: row * layout.cell_height + layout.cell_height - geometry.inset - geometry.chip_height,
-    width: geometry.chip_width,
-    height: geometry.chip_height,
+    x: column * layout.cell_width,
+    y: row * (layout.cell_height + geometry.band_height) + layout.cell_height,
+    width: layout.cell_width,
+    height: geometry.band_height,
   };
 }
 
@@ -296,9 +306,15 @@ function drawText(pixels, width, geometry, text, originX, originY, color) {
 }
 
 /**
- * Paint the labels of every cell into one decoded sheet, in place.
+ * Compose one captioned sheet from the preview's artwork sheet.
  *
- * @returns {{geometry: object, chips: object[], texts: string[][]}}
+ * Every preview cell is copied pixel-for-pixel into the top of a taller cell
+ * and the rows below it become the caption band. The pose keeps the shared
+ * preview camera and is never scaled or cropped by this step, so feet stay
+ * visible and the label cannot overlap them. Trailing empty cells get a band
+ * too, keeping the grid uniform.
+ *
+ * @returns {{image: object, geometry: object, chips: object[], texts: string[][]}}
  */
 export function paintLabels(image, { layout, frames }) {
   const linesOf = (decimals) =>
@@ -312,23 +328,41 @@ export function paintLabels(image, { layout, frames }) {
       max_chars: widest(lines),
     });
   // A narrow cell that cannot hold three decimals drops to two and then one, so
-  // a long clip still carries a complete label inside its own cell.
+  // a long clip still carries a complete label inside its own caption band.
   let lines = linesOf(3);
   let geometry = geometryOf(lines);
   for (const decimals of [2, 1]) {
-    if (geometry.chip_width + 2 * geometry.inset <= layout.cell_width) break;
+    if (geometry.text_width + 2 * geometry.inset <= layout.cell_width) break;
     lines = linesOf(decimals);
     geometry = geometryOf(lines);
+  }
+  const cellHeight = layout.cell_height;
+  const band = geometry.band_height;
+  const rowBytes = image.width * 4;
+  const composed = {
+    width: image.width,
+    height: layout.rows * (cellHeight + band),
+    pixels: Buffer.alloc(image.width * layout.rows * (cellHeight + band) * 4),
+  };
+  for (let row = 0; row < layout.rows; row += 1) {
+    image.pixels.copy(
+      composed.pixels,
+      row * (cellHeight + band) * rowBytes,
+      row * cellHeight * rowBytes,
+      (row + 1) * cellHeight * rowBytes,
+    );
+    for (let column = 0; column < layout.columns; column += 1) {
+      fillRect(composed.pixels, composed.width, labelChip(layout, geometry, row * layout.columns + column), CHIP);
+    }
   }
   const chips = [];
   lines.forEach((pair, index) => {
     const chip = labelChip(layout, geometry, index);
-    fillRect(image.pixels, image.width, chip, CHIP);
     const originX = chip.x + geometry.padding;
     const originY = chip.y + geometry.padding;
     drawText(
-      image.pixels,
-      image.width,
+      composed.pixels,
+      composed.width,
       geometry,
       pair[0],
       originX,
@@ -336,8 +370,8 @@ export function paintLabels(image, { layout, frames }) {
       frames[index].irregular === true ? INK_IRREGULAR : INK,
     );
     drawText(
-      image.pixels,
-      image.width,
+      composed.pixels,
+      composed.width,
       geometry,
       pair[1],
       originX,
@@ -346,7 +380,7 @@ export function paintLabels(image, { layout, frames }) {
     );
     chips.push(chip);
   });
-  return { geometry, chips, texts: lines };
+  return { image: composed, geometry, chips, texts: lines };
 }
 
 /**

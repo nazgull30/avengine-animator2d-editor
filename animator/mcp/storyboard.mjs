@@ -25,6 +25,8 @@ import {
   contrastRatio,
   decodePng,
   encodePng,
+  labelGeometry,
+  labelLines,
   paintLabels,
 } from "./image-labels.mjs";
 
@@ -506,12 +508,16 @@ export function gridOf(count, columns) {
  * The cell side stays at least `MIN_CELL_PX`, so an image the budget cannot hold
  * is refused instead of silently rendered smaller than the preview tools accept.
  */
-export function fitLayout({ count, layout, budget }) {
+export function fitLayout({ count, layout, budget, max_chars: maxChars = 0 }) {
   const grid = gridOf(count, layout.columns);
   const requestedWidth = layout.cell_width ?? DEFAULT_CELL_PX;
   const requestedHeight = layout.cell_height ?? DEFAULT_CELL_PX;
+  const bandFor = (width, height) =>
+    maxChars > 0
+      ? labelGeometry({ cell_width: width, cell_height: height, max_chars: maxChars }).band_height
+      : 0;
   const pixels = (width, height, columns) =>
-    columns * width * Math.ceil(count / columns) * height;
+    columns * width * Math.ceil(count / columns) * (height + bandFor(width, height));
   let width = requestedWidth;
   let height = requestedHeight;
   let columns = grid.columns;
@@ -529,7 +535,7 @@ export function fitLayout({ count, layout, budget }) {
       if (columns === 1) {
         throw new StoryboardError(
           "image_budget_exceeded",
-          `a ${count}-cell sheet at ${MIN_CELL_PX}px cells needs ${pixels(width, height, columns)} pixels, over the ${budget.max_pixels} budget`,
+          `a ${count}-cell sheet at ${MIN_CELL_PX}px cells with captions needs ${pixels(width, height, columns)} pixels, over the ${budget.max_pixels} budget`,
         );
       }
       columns = 1;
@@ -539,21 +545,25 @@ export function fitLayout({ count, layout, budget }) {
       if (columns === 1) {
         throw new StoryboardError(
           "image_budget_exceeded",
-          `a ${count}-cell sheet needs more than the ${budget.max_pixels} pixel budget`,
+          `a ${count}-cell sheet with captions needs more than the ${budget.max_pixels} pixel budget`,
         );
       }
       columns = 1;
     }
   }
   const rows = Math.ceil(count / columns);
+  const captionHeight = bandFor(width, height);
   return {
     columns,
     rows,
     cell_width: width,
     cell_height: height,
+    caption_height: captionHeight,
+    artwork_width: columns * width,
+    artwork_height: rows * height,
     width: columns * width,
-    height: rows * height,
-    pixels: columns * width * rows * height,
+    height: rows * (height + captionHeight),
+    pixels: columns * width * rows * (height + captionHeight),
     clamped: width !== requestedWidth || height !== requestedHeight || columns !== grid.columns,
   };
 }
@@ -691,7 +701,7 @@ function decoratedSheet(image, { layout, frames }) {
   const painted = paintLabels(decoded, { layout, frames });
   return {
     ok: true,
-    data: encodePng(decoded).toString("base64"),
+    data: encodePng(painted.image).toString("base64"),
     geometry: painted.geometry,
     chips: painted.chips,
     texts: painted.texts,
@@ -796,10 +806,15 @@ export function composeStoryboard(
       }
     }
     const plan = planStoryboard(request, meta);
+    const labelMaxChars = plan.plan.reduce((longest, entry) => {
+      const lines = labelLines(frameOf(entry.time_s), entry.time_s, entry.irregular === true, 3);
+      return Math.max(longest, ...lines.map((line) => line.length));
+    }, 1);
     const layout = fitLayout({
       count: plan.times.length,
       layout: request.layout,
       budget: request.image_budget,
+      max_chars: labelMaxChars,
     });
     const forwarded = {
       ...(mode === "standalone" ? { project: request.project } : {}),
@@ -850,12 +865,13 @@ export function composeStoryboard(
     if (sheet === null) {
       return fail(revision, "preview_mismatch", "the preview returned bytes without a PNG header");
     }
-    if (sheet.width !== layout.width || sheet.height !== layout.height) {
+    if (sheet.width !== layout.artwork_width || sheet.height !== layout.artwork_height) {
       return fail(
         revision,
         "preview_mismatch",
         `the preview returned ${sheet.width}x${sheet.height}, but the ${layout.columns}x${layout.rows}` +
-          ` layout of ${layout.cell_width}x${layout.cell_height} cells is ${layout.width}x${layout.height}`,
+          ` artwork grid of ${layout.cell_width}x${layout.cell_height} cells is` +
+          ` ${layout.artwork_width}x${layout.artwork_height}`,
       );
     }
     const frames = plan.plan.map((entry, index) => {
@@ -910,7 +926,9 @@ export function composeStoryboard(
         font: "5x7",
         scale: labelled.geometry.scale,
         geometry: labelled.geometry,
-        chip: { width: labelled.geometry.chip_width, height: labelled.geometry.chip_height },
+        chip: { width: layout.cell_width, height: layout.caption_height },
+        caption_height: layout.caption_height,
+        placement: "below_artwork",
         chip_color: labelled.geometry.chip,
         ink: labelled.geometry.ink,
         irregular_ink: labelled.geometry.ink_irregular,

@@ -152,16 +152,27 @@ function chunk(type, data) {
   return Buffer.concat([length, body, crc]);
 }
 
-/** One opaque PNG of the requested size. */
-function png(width, height) {
+/** One opaque PNG of the requested size, with an optional foot marker row. */
+function png(width, height, { feet = 0 } = {}) {
   const header = Buffer.alloc(13);
   header.writeUInt32BE(width, 0);
   header.writeUInt32BE(height, 4);
   header[8] = 8;
   header[9] = 6;
-  const row = Buffer.alloc(1 + width * 4, 0xff);
-  row[0] = 0;
-  const rows = Buffer.concat(Array.from({ length: height }, () => row));
+  const rows = Buffer.concat(
+    Array.from({ length: height }, (_, y) => {
+      const row = Buffer.alloc(1 + width * 4, 0xff);
+      row[0] = 0;
+      if (y >= height - feet) {
+        for (let x = 0; x < width; x += 1) {
+          row[1 + x * 4] = 200;
+          row[2 + x * 4] = 40;
+          row[3 + x * 4] = 40;
+        }
+      }
+      return row;
+    }),
+  );
   return Buffer.concat([
     Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
     chunk("IHDR", header),
@@ -182,8 +193,7 @@ const failureOf = (result) => {
   return body;
 };
 
-/** A stub sidecar renderer that records every forwarded preview request. */
-function stubRenderer({ size } = {}) {
+function stubRenderer({ size, feet = 0 } = {}) {
   const calls = [];
   const render = async (name, args) => {
     calls.push({ name, args });
@@ -191,7 +201,7 @@ function stubRenderer({ size } = {}) {
       width: args.columns * args.cell_width,
       height: Math.ceil(args.times_s.length / args.columns) * args.cell_height,
     };
-    const bytes = png(at.width, at.height);
+    const bytes = png(at.width, at.height, { feet });
     return {
       content: [
         {
@@ -514,10 +524,14 @@ describe("composed storyboard tool over a real document", () => {
       const chip = frame.label_chip;
       assert.ok(chip.x >= 0 && chip.y >= 0);
       assert.ok(chip.x + chip.width <= layout.columns * layout.cell_width);
-      const cellRight = (frame.cell.column + 1) * layout.cell_width;
-      const cellBottom = (frame.cell.row + 1) * layout.cell_height;
-      assert.ok(chip.x + chip.width <= cellRight, `${frame.index} label leaves its cell`);
-      assert.ok(chip.y + chip.height <= cellBottom, `${frame.index} label leaves its cell`);
+      const cellLeft = frame.cell.column * layout.cell_width;
+      const cellTop = frame.cell.row * (layout.cell_height + layout.caption_height);
+      assert.ok(layout.caption_height > 0, "the sheet reserves no caption band");
+      assert.equal(chip.x, cellLeft, `${frame.index} caption left edge`);
+      assert.equal(chip.y, cellTop + layout.cell_height, `${frame.index} caption is not below the artwork`);
+      assert.equal(chip.width, layout.cell_width, `${frame.index} caption width`);
+      assert.equal(chip.height, layout.caption_height, `${frame.index} caption height`);
+      assert.ok(chip.y + chip.height <= cellTop + layout.cell_height + layout.caption_height);
     }
     const read = readLabelText(image, {
       layout,
@@ -559,6 +573,57 @@ describe("composed storyboard tool over a real document", () => {
     console.log(
       `labels: ${read.map((pair) => pair.join(" ")).join(" | ")}, contrast ${envelope.labels.contrast}:1, ` +
         `scale ${geometry.scale}, chip ${geometry.chip_width}x${geometry.chip_height}`,
+    );
+  });
+
+  test("caption bands keep the rendered feet visible at 64px", async () => {
+    const feetStub = stubRenderer({ feet: 4 });
+    const feetTool = composeStoryboard(
+      {
+        async call(name, args) {
+          if (name === "animator_native_preview") return feetStub.render(name, args);
+          return store.call(name, args);
+        },
+      },
+      { mode: "standalone" },
+    );
+    const result = await feetTool.call(STORYBOARD_TOOL, {
+      project: "storyboard",
+      clip: "wave",
+      times_s: [0, 0.5],
+      layout: { columns: 2, cell_width: 64, cell_height: 64 },
+    });
+    const envelope = envelopeOf(result);
+    const layout = envelope.layout;
+    const image = decodePng(Buffer.from(result.content[1].data, "base64"));
+    assert.equal(layout.cell_width, 64);
+    assert.equal(layout.cell_height, 64);
+    assert.ok(layout.caption_height > 0, "no caption band was reserved");
+    assert.equal(image.height, layout.height);
+    assert.equal(image.width, layout.width);
+    for (const frame of envelope.frames) {
+      const left = frame.cell.column * layout.cell_width;
+      const artworkTop = frame.cell.row * (layout.cell_height + layout.caption_height);
+      const foot = artworkTop + layout.cell_height - 1;
+      const at = (foot * image.width + left + 8) * 4;
+      assert.deepEqual(
+        [image.pixels[at], image.pixels[at + 1], image.pixels[at + 2]],
+        [200, 40, 40],
+        `${frame.index} lost the last artwork row`
+      );
+      assert.equal(frame.label_chip.y, artworkTop + layout.cell_height);
+      for (let y = artworkTop; y < artworkTop + layout.cell_height; y += 1) {
+        const caption = (y * image.width + left + 1) * 4;
+        assert.notDeepEqual(
+          [image.pixels[caption], image.pixels[caption + 1], image.pixels[caption + 2]],
+          envelope.labels.chip_color,
+          `${frame.index} label overlaps artwork row ${y - artworkTop}`
+        );
+      }
+    }
+    console.log(
+      `64px feet: caption ${layout.caption_height}px below ${layout.cell_height}px artwork, ` +
+        `${envelope.frames.length} cells`
     );
   });
 

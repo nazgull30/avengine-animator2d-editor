@@ -79,9 +79,10 @@ function cellOf(image, layout, column, row) {
   const { width, height, pixels } = image;
   const cellWidth = layout.cell_width;
   const cellHeight = layout.cell_height;
+  const band = layout.caption_height ?? 0;
   const rgba = Buffer.alloc(cellWidth * cellHeight * 4);
   for (let y = 0; y < cellHeight; y += 1) {
-    const from = ((row * cellHeight + y) * width + column * cellWidth) * 4;
+    const from = ((row * (cellHeight + band) + y) * width + column * cellWidth) * 4;
     pixels.copy(rgba, y * cellWidth * 4, from, from + cellWidth * 4);
   }
   return {
@@ -170,6 +171,19 @@ describe("storyboard over the native preview sidecar", () => {
     for (const cell of measuredCells) {
       assert.ok(cell.paint.coverage > 0, "a cell painted nothing");
     }
+    body.frames.forEach((frame, index) => {
+      const artworkTop = frame.cell.row * (layout.cell_height + layout.caption_height);
+      assert.equal(frame.label_chip.y, artworkTop + layout.cell_height);
+      assert.equal(frame.label_chip.height, layout.caption_height);
+      assert.ok(
+        measuredCells[index].paint.bbox[3] >= layout.cell_height - 16,
+        `${index} lost the feet row of its artwork`
+      );
+      assert.ok(
+        frame.label_chip.y > artworkTop + measuredCells[index].paint.bbox[3],
+        `${index} label reaches into the artwork`
+      );
+    });
     assert.equal(sidecarSpawns - before.spawns, 1, "one sheet is one sidecar render");
     const discovery = metadataCalls.slice(before.discovery);
     assert.deepEqual(
@@ -349,7 +363,7 @@ describe("storyboard over the native preview sidecar", () => {
       clip: "wave",
       times_s: [0.5],
       layout: { cell_width: 64, cell_height: 64 },
-      image_budget: { max_bytes: measured + 64, max_pixels: 4_096 },
+      image_budget: { max_bytes: measured + 64, max_pixels: narrowBody.layout.pixels },
     });
     assert.equal(tight.isError, false, tight.content[0].text);
     assert.equal(bodyOf(tight).image.labels_painted, true);
@@ -358,7 +372,7 @@ describe("storyboard over the native preview sidecar", () => {
       clip: "wave",
       times_s: [0.5],
       layout: { cell_width: 64, cell_height: 64 },
-      image_budget: { max_bytes: measured - 1, max_pixels: 4_096 },
+      image_budget: { max_bytes: measured - 1, max_pixels: narrowBody.layout.pixels },
     });
     assert.equal(refused.isError, true);
     assert.equal(bodyOf(refused).error.code, "image_budget_exceeded");
@@ -387,8 +401,9 @@ describe("storyboard over the native preview sidecar", () => {
     assert.equal(frame.label, "#18 0.750s");
     assert.deepEqual(frame.label_lines, ["#18", "0.750s"]);
     const image = decodePng(Buffer.from(imageOf(result).data, "base64"));
-    assert.equal(image.width, body.layout.cell_width);
-    assert.equal(image.height, body.layout.cell_height);
+    assert.equal(image.width, body.layout.width);
+    assert.equal(image.height, body.layout.height);
+    assert.equal(body.layout.caption_height > 0, true);
   });
 
   test("the handle replays, goes stale and expires", async () => {
