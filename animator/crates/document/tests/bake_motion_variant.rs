@@ -73,6 +73,7 @@ fn document_with_periodic_clip() -> AnimDocument {
         locked_time_ranges: Vec::new(),
         locked_color_keys: Vec::new(),
         locked_attachments: Vec::new(),
+        locked_assets: Vec::new(),
     };
     doc.validate().expect("fixture validates");
     let clip = generate_periodic_motion_clip(

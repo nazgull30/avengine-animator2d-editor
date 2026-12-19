@@ -297,6 +297,7 @@ fn asset_rows_are_optional_and_rename_with_the_region() {
             asset: asset("spineboy.chest"),
             path: None,
             source: Some(AtlasSize::new(10, 20)),
+            extra: Default::default(),
         }]
     );
     let mut plain = AtlasMetadata::parse_json(V1).expect("v1 record parses");
@@ -355,6 +356,143 @@ fn placement_refuses_an_undeclared_region() {
         trim: None,
         rotated: None,
         pivot: None,
+        extra: Default::default(),
     };
     assert_eq!(region.source_size(), AtlasSize::new(4, 4));
+}
+
+const FUTURE: &str = r#"{
+  "format": "avengine.texture-atlas",
+  "version": 2,
+  "image": "hero.atlas.png",
+  "size": { "width": 128, "height": 64 },
+  "padding": 2,
+  "generator": { "tool": "packer", "build": 7 },
+  "regions": [
+    {
+      "asset": "hero.torso",
+      "path": "textures/torso.png",
+      "x": 8,
+      "y": 8,
+      "width": 20,
+      "height": 10,
+      "source": { "width": 20, "height": 10 },
+      "trim": { "x": 2, "y": 2, "width": 16, "height": 6 },
+      "note": "kept for the art pass",
+      "nine_slice": [1, 2, 3, 4]
+    },
+    {
+      "asset": "hero.arm",
+      "x": 40,
+      "y": 8,
+      "width": 8,
+      "height": 8
+    },
+    {
+      "asset": "hero.unused",
+      "x": 60,
+      "y": 8,
+      "width": 4,
+      "height": 4,
+      "future_member": true
+    }
+  ],
+  "assets": [
+    { "asset": "hero.torso", "path": "textures/torso.png", "license": "CC0" }
+  ],
+  "page_layout": "shelf"
+}"#;
+
+#[test]
+fn unmodelled_members_survive_parse_and_reserialize() {
+    let record = AtlasMetadata::parse_json(FUTURE).expect("future record parses");
+    assert_eq!(record.extra.get("page_layout"), Some(&serde_json::json!("shelf")));
+    assert_eq!(
+        record.regions[0].extra.get("note"),
+        Some(&serde_json::json!("kept for the art pass"))
+    );
+    assert_eq!(
+        record.regions[0].extra.get("nine_slice"),
+        Some(&serde_json::json!([1, 2, 3, 4]))
+    );
+    assert_eq!(
+        record.regions[2].extra.get("future_member"),
+        Some(&serde_json::json!(true))
+    );
+    assert_eq!(
+        record.assets.as_ref().expect("assets")[0]
+            .extra
+            .get("license"),
+        Some(&serde_json::json!("CC0"))
+    );
+    let text = record.to_json_pretty().expect("writes");
+    let written: serde_json::Value = serde_json::from_str(&text).expect("valid json");
+    assert_eq!(written["page_layout"], serde_json::json!("shelf"));
+    assert_eq!(written["generator"]["build"], serde_json::json!(7));
+    assert_eq!(written["regions"][0]["note"], serde_json::json!("kept for the art pass"));
+    assert_eq!(written["regions"][2]["future_member"], serde_json::json!(true));
+    assert_eq!(written["assets"][0]["license"], serde_json::json!("CC0"));
+    // A second round trip is idempotent: nothing is gained or lost.
+    assert_eq!(AtlasMetadata::parse_json(&text).expect("reparses"), record);
+    assert_eq!(
+        AtlasMetadata::parse_json(
+            &record.to_json_pretty().expect("writes again")
+        )
+        .expect("reparses again"),
+        record
+    );
+}
+
+#[test]
+fn editing_one_region_leaves_every_other_declaration_untouched() {
+    let mut record = AtlasMetadata::parse_json(FUTURE).expect("future record parses");
+    let arm = serde_json::to_value(&record.regions[1]).expect("region serializes");
+    let unused = serde_json::to_value(&record.regions[2]).expect("region serializes");
+    let assets = serde_json::to_value(record.assets.as_ref().expect("assets")).expect("assets");
+    record
+        .crop(&asset("hero.torso"), AtlasRect::new(4, 4, 8, 4))
+        .expect("crop applies");
+    record
+        .set_pivot(&asset("hero.torso"), AtlasPivot::new(1.0, 2.0))
+        .expect("pivot applies");
+    // Unused declarations and unmodelled members are not pruned or rewritten.
+    assert_eq!(record.regions.len(), 3);
+    assert_eq!(
+        serde_json::to_value(&record.regions[1]).expect("region serializes"),
+        arm
+    );
+    assert_eq!(
+        serde_json::to_value(&record.regions[2]).expect("region serializes"),
+        unused
+    );
+    assert_eq!(
+        serde_json::to_value(record.assets.as_ref().expect("assets")).expect("assets"),
+        assets
+    );
+    assert_eq!(
+        record.regions[0].extra.get("note"),
+        Some(&serde_json::json!("kept for the art pass"))
+    );
+    record.validate().expect("the edited record is still valid");
+    // The declaration nothing samples is still reported, not dropped.
+    let unused_regions: Vec<&str> = record
+        .regions
+        .iter()
+        .map(|region| region.asset.as_str())
+        .collect();
+    assert_eq!(
+        unused_regions,
+        vec!["hero.torso", "hero.arm", "hero.unused"]
+    );
+}
+
+#[test]
+fn an_unused_declaration_needs_no_attachment_and_stays_valid() {
+    let record = AtlasMetadata::parse_json(FUTURE).expect("future record parses");
+    record.validate().expect("a declaration with no attachment is valid");
+    // Nothing in the record requires an attachment, a pivot or a size.
+    for asset_id in ["hero.arm", "hero.unused"] {
+        let placement = record.placement(&asset(asset_id)).expect("placement resolves");
+        assert!(placement.region[2] > 0 && placement.region[3] > 0);
+    }
 }

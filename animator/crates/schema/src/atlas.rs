@@ -26,7 +26,7 @@
 //! a region back into a document attachment placement. It reads no document,
 //! opens no file and samples no pose.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
@@ -269,6 +269,11 @@ pub struct AtlasRegionRecord {
     /// Pivot in source pixels; absent means the source centre.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pivot: Option<AtlasPivot>,
+    /// Every member this version does not model, kept exactly as the reader
+    /// parsed it and written back unchanged, so a newer record loses nothing
+    /// when an older tool edits one region.
+    #[serde(flatten, default)]
+    pub extra: BTreeMap<String, serde_json::Value>,
 }
 
 impl AtlasRegionRecord {
@@ -414,6 +419,9 @@ pub struct AtlasAssetRecord {
     pub path: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<AtlasSize>,
+    /// Members this version does not model, written back unchanged.
+    #[serde(flatten, default)]
+    pub extra: BTreeMap<String, serde_json::Value>,
 }
 
 /// One parsed `avengine.texture-atlas` metadata record.
@@ -433,6 +441,10 @@ pub struct AtlasMetadata {
     /// Optional page-level asset index; regions stay the only index.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub assets: Option<Vec<AtlasAssetRecord>>,
+    /// Every page-level member this version does not model, kept exactly as the
+    /// reader parsed it and written back unchanged.
+    #[serde(flatten, default)]
+    pub extra: BTreeMap<String, serde_json::Value>,
 }
 
 const fn default_padding() -> u32 {

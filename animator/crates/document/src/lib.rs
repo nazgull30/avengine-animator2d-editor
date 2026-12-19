@@ -47,10 +47,11 @@ pub use key_lock::{
     ensure_locked_keys_unchanged, is_locked_key, snapshot_locked_color_keys, snapshot_locked_keys,
 };
 pub use lock::{
-    LockedAttachmentState, LockedBoneState, LockedTrackState, ensure_locked_attachments_unchanged,
-    ensure_locked_bones_unchanged, ensure_locked_tracks_unchanged, is_locked_attachment,
-    is_locked_bone, is_locked_track, snapshot_locked_attachments, snapshot_locked_bones,
-    snapshot_locked_tracks,
+    LockedAssetState, LockedAttachmentState, LockedBoneState, LockedTrackState,
+    ensure_locked_assets_unchanged, ensure_locked_attachments_unchanged,
+    ensure_locked_bones_unchanged, ensure_locked_tracks_unchanged, is_locked_asset,
+    is_locked_attachment, is_locked_bone, is_locked_track, snapshot_locked_assets,
+    snapshot_locked_attachments, snapshot_locked_bones, snapshot_locked_tracks,
 };
 pub use mass::{
     SegmentMassEditError, find_segment_mass, remove_segment_mass, segment_mass,
@@ -298,6 +299,28 @@ pub enum Command {
     /// rejected step. The list is version-neutral and omitted from the document
     /// while empty.
     SetLockedAttachments { attachments: Vec<AttachmentId> },
+    /// Replace the whole list of authoring-locked assets.
+    ///
+    /// Each entry names one declared texture or one asset sampled by at least
+    /// one attachment, and protects that asset's whole texture-side state: its
+    /// `textures` path entry and every attachment that samples it, so those
+    /// attachments' regions, pivots, sizes and mesh geometry come along. This is
+    /// the asset-wide gate, separate from the per-attachment
+    /// [`Command::SetLockedAttachments`]: a shared asset rename in either
+    /// direction, a bulk atlas import that would add, replace or drop its path
+    /// entry or place a region on it, and a whole `replace_document` are refused
+    /// atomically while the asset is listed, even when no attachment samples it
+    /// and some of the sheet's regions stay unused. An unlocked asset of the
+    /// same slot or skin stays editable.
+    ///
+    /// Every id must be known and may appear at most once. An empty list
+    /// unlocks every asset, so locking never traps a document; this command is
+    /// the only path that may change the list and is never refused by an
+    /// existing lock. A batch is checked command by command on the same staged
+    /// clone, so unlocking, editing and re-locking in one batch does not survive
+    /// a rejected step. The list is version-neutral and omitted from the
+    /// document while empty.
+    SetLockedAssets { assets: Vec<AssetId> },
     /// Replace the whole list of authoring-locked keyframe time ranges.
     ///
     /// Every entry must name an existing clip and an inclusive
@@ -1757,6 +1780,7 @@ fn apply_command(
             | Command::SetLockedColorKeys { .. }
             | Command::SetLockedTimeRanges { .. }
             | Command::SetLockedAttachments { .. }
+            | Command::SetLockedAssets { .. }
             | Command::Batch { .. }
     );
     let bones = guard.then(|| snapshot_locked_bones(document));
@@ -1765,6 +1789,7 @@ fn apply_command(
     let color_keys = guard.then(|| snapshot_locked_color_keys(document));
     let ranges = guard.then(|| snapshot_locked_time_ranges(document));
     let attachments = guard.then(|| snapshot_locked_attachments(document));
+    let assets = guard.then(|| snapshot_locked_assets(document));
     apply_command_unlocked(document, command, metrics)?;
     if let Some(before) = bones {
         ensure_locked_bones_unchanged(document, &before)?;
@@ -1783,6 +1808,9 @@ fn apply_command(
     }
     if let Some(before) = attachments {
         ensure_locked_attachments_unchanged(document, &before)?;
+    }
+    if let Some(before) = assets {
+        ensure_locked_assets_unchanged(document, &before)?;
     }
     Ok(())
 }
@@ -2616,6 +2644,7 @@ pub(crate) fn apply_command_unlocked(
         Command::SetLockedAttachments { attachments } => {
             crate::lock::set_locked_attachments(document, attachments)
         }
+        Command::SetLockedAssets { assets } => crate::lock::set_locked_assets(document, assets),
         Command::Batch { commands } => {
             for command in commands {
                 apply_command(document, command, metrics)?;

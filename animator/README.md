@@ -256,7 +256,7 @@ MCP server suites live in `animator/mcp/tests` and are listed in the
   empty, and an older document that keys a mask is rejected with
   `VersionRestricted { minimum_version: 9, .. }`.
 - Any further additive field change is a schema version bump; consumers reject
-  versions they do not know. There are twelve deliberate exceptions: `textures`
+  versions they do not know. There are thirteen deliberate exceptions: `textures`
   (see [Texture references](#texture-references)), `Slot::blend_mode` (see
   [Slots, skins, attachments and pivots](#slots-skins-attachments-and-pivots)),
   `annotations` (see [Object annotations](#object-annotations)),
@@ -266,9 +266,10 @@ MCP server suites live in `animator/mcp/tests` and are listed in the
   [Track locks](#track-locks)), `locked_keys` (see [Key locks](#key-locks)),
   `locked_time_ranges` (see [Time range locks](#time-range-locks)),
   `locked_color_keys` (see [Key locks](#key-locks)),
-  `locked_attachments` (see [Attachment locks](#attachment-locks)) and
+  `locked_attachments` (see [Attachment locks](#attachment-locks)),
+  `locked_assets` (see [Asset locks](#asset-locks)) and
   `clip_notes` (see [Clip notes](#clip-notes)).
-  All twelve are optional fields accepted at every supported version and skipped
+  All thirteen are optional fields accepted at every supported version and skipped
   at their default, so older documents keep their exact bytes and a version bump
   would not prevent older consumers from rejecting them anyway.
 - Parse helpers (`AnimDocument::from_ron`, `from_json`) parse **and validate**.
@@ -415,6 +416,19 @@ stable codes `invalid_atlas`, `unsupported_version`, `region_out_of_bounds`,
 `trim_out_of_bounds`, `rotated_dimensions`, `duplicate_asset` and
 `too_many_regions`. A consumer that does not understand a member falls back to
 the whole untrimmed cell and `rotated: 0`, which is what v1 already describes.
+
+A record is also durable metadata for declarations no attachment uses. A region
+with no attachment stays in `regions`, is legal in validation, and is reported as
+unused rather than pruned, so a project never has to create a placeholder
+attachment to keep a sheet's unused art. Members this crate does not model are
+kept in the page-level, per-region and per-asset `extra` maps and written back
+unchanged when a record is re-serialized, so an older tool editing one region
+loses nothing a newer one wrote; only member order and indentation are
+normalized, and `trim`, `pivot` and `source` stay closed shapes with the exact
+members above. The record file remains the single source of truth: no document
+member stores a declaration, the document layer creates or updates only the
+attachments a placement names, and undo, redo and reopening move the record's own
+bytes with the host's history state.
 
 `AtlasMetadata::placement(asset)` resolves one region into the placement a
 document attachment needs: the visible page cell as the source-pixel `region`,
@@ -1163,6 +1177,45 @@ list unlocks every attachment.
   round-trips exactly, so legacy rigs keep validating and keep their bytes.
   Bone locks, track locks, key locks, time range locks and attachment locks stay
   independent authoring gates.
+
+### Asset locks
+
+`locked_assets` is an optional top-level list of asset ids whose whole
+texture-side state is protected from document commands. It is a list of stable
+`AssetId` references, never array indices or file names, and its order is the
+authored order: `set_locked_assets` replaces the whole list and an empty list
+unlocks every asset.
+
+```json
+{ "locked_assets": ["orbit.sheet", "unused.sheet"] }
+```
+
+- An asset is both the key of a `textures` entry and the `asset` an image, mesh
+  or linked-mesh attachment samples. A protected asset's captured state is its
+  declared `textures` path plus every attachment that samples it, with each
+  attachment's owning slot, so the regions, pivots, sizes and mesh geometry of
+  those attachments are protected together with the sheet they draw from.
+- This is the asset-wide gate, separate from [Attachment locks](#attachment-locks),
+  which protects one attachment record and leaves its siblings editable. A
+  shared asset rename, a bulk atlas import that would add, replace or drop the
+  path entry or place a region on the asset, a region edit on an attachment that
+  samples it and a whole `replace_document` are refused atomically as
+  `invalid_argument` naming `set_locked_assets`, while an unlocked asset of the
+  same slot or sheet stays editable.
+- A declared sheet no attachment samples is a valid lock target, so unused data
+  stays protected: its path cannot be renamed away and an import cannot grant it
+  a new path. Unused regions of a packed sheet are external metadata, and a lock
+  on the sheet's asset protects the import that would remap them.
+- Unlocking is always possible because `set_locked_assets` is the one command the
+  asset guard never refuses, and a batch that unlocks, renames and re-locks
+  commits as one revision while a batch that edits a still-locked asset is
+  rejected whole.
+- Validation rejects an unknown id (`UnknownReference { kind: "asset", .. }`) and
+  a repeated id (`DuplicateReference { kind: "locked asset", .. }`). The list is
+  version-neutral, omitted while empty, and a document without asset locks
+  round-trips exactly, so legacy rigs keep validating and keep their bytes. Bone,
+  track, key, time range, attachment and asset locks stay independent authoring
+  gates.
 
 ### Constraints, IK and the modifier stack
 

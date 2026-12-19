@@ -34,8 +34,8 @@
 use std::collections::BTreeMap;
 
 use avengine_animator_schema::{
-    AnimDocument, Attachment, AttachmentId, ClipId, LockedTrack, Node, NodeId, NodeTransformTrack,
-    PoseId, SlotId, Transform2d,
+    AnimDocument, AssetId, Attachment, AttachmentId, ClipId, LockedTrack, Node, NodeId,
+    NodeTransformTrack, PoseId, SlotId, Transform2d,
 };
 
 use crate::{check_node_exists, CommandError};
@@ -351,5 +351,118 @@ fn locked_attachment_state(
     LockedAttachmentState {
         attachment: attachment.clone(),
         state: found,
+    }
+}
+
+/// Authored texture-side state of one protected asset.
+///
+/// The declared `textures` path and every attachment that samples the asset are
+/// captured together, including their owning slot, so a sheet with no
+/// attachment, a sheet whose regions a command would rewrite and a sheet an
+/// import would regrant all compare as one state. A `None` path or an empty
+/// attachment map is a real captured value: adding the path or the first
+/// attachment differs from it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LockedAssetState {
+    asset: AssetId,
+    path: Option<String>,
+    attachments: BTreeMap<AttachmentId, (SlotId, Attachment)>,
+}
+
+/// Whether `asset` is currently protected by the document's lock list.
+#[must_use]
+pub fn is_locked_asset(document: &AnimDocument, asset: &AssetId) -> bool {
+    document.locked_assets.iter().any(|entry| entry == asset)
+}
+
+/// Capture the authored state of every protected asset before a command runs.
+///
+/// An empty lock list returns an empty vector, which makes the post-command
+/// comparison a no-op for documents without asset locks.
+#[must_use]
+pub fn snapshot_locked_assets(document: &AnimDocument) -> Vec<LockedAssetState> {
+    document
+        .locked_assets
+        .iter()
+        .map(|asset| locked_asset_state(document, asset))
+        .collect()
+}
+
+/// Reject the staged command when it changed any protected asset.
+///
+/// The error names the first changed asset in lock-list order and is
+/// `invalid_argument`, so callers see the same wire code as other refused
+/// authoring edits. The caller discards the staged clone, which keeps the
+/// document, revision and both history stacks untouched.
+pub fn ensure_locked_assets_unchanged(
+    document: &AnimDocument,
+    before: &[LockedAssetState],
+) -> Result<(), CommandError> {
+    for captured in before {
+        if locked_asset_state(document, &captured.asset) != *captured {
+            return Err(CommandError::invalid_argument(format!(
+                "asset {:?} is locked; unlock it with set_locked_assets before editing",
+                captured.asset.as_str()
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Replace the whole asset lock list.
+///
+/// Every id must name a declared texture or an asset sampled by an attachment,
+/// and may appear only once. An empty list unlocks every asset. Supplied order is
+/// kept, so `set_locked_assets` output round-trips exactly.
+pub(crate) fn set_locked_assets(
+    document: &mut AnimDocument,
+    assets: Vec<AssetId>,
+) -> Result<(), CommandError> {
+    let mut seen = Vec::with_capacity(assets.len());
+    for asset in &assets {
+        let state = locked_asset_state(document, asset);
+        if state.path.is_none() && state.attachments.is_empty() {
+            return Err(CommandError::unknown_id("asset", asset.as_str()));
+        }
+        if seen.contains(&asset) {
+            return Err(CommandError::invalid_argument(format!(
+                "set_locked_assets repeats asset {:?}",
+                asset.as_str()
+            )));
+        }
+        seen.push(asset);
+    }
+    document.locked_assets = assets;
+    Ok(())
+}
+
+fn locked_asset_state(document: &AnimDocument, asset: &AssetId) -> LockedAssetState {
+    let mut attachments = BTreeMap::new();
+    for skin in &document.skins {
+        for slot_skin in &skin.slots {
+            for attachment in &slot_skin.attachments {
+                let sampled = match &attachment.kind {
+                    avengine_animator_schema::AttachmentKind::Image { asset, .. }
+                    | avengine_animator_schema::AttachmentKind::Mesh { asset, .. }
+                    | avengine_animator_schema::AttachmentKind::LinkedMesh { asset, .. } => {
+                        Some(asset)
+                    }
+                    avengine_animator_schema::AttachmentKind::Rect { .. }
+                    | avengine_animator_schema::AttachmentKind::Circle { .. }
+                    | avengine_animator_schema::AttachmentKind::Polygon { .. } => None,
+                };
+                if sampled == Some(asset) {
+                    attachments.insert(
+                        attachment.id.clone(),
+                        (slot_skin.slot.clone(), attachment.clone()),
+                    );
+                }
+            }
+        }
+    }
+    LockedAssetState {
+        asset: asset.clone(),
+        path: document.textures.get(asset).cloned(),
+        attachments,
     }
 }
