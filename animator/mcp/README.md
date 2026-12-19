@@ -4229,7 +4229,10 @@ and `sha256`, and a record written outside the session refuses the step with
 `atlas_changed`, while a state the journal cannot pair refuses with
 `atlas_unreconciled` instead of guessing. A record-only edit commits no
 revision, so it is outside document history and reports `record.undo: false`,
-but when its page is already journaled its bytes become the current state, so
+but it still rejects a stale `base_revision` before any file changes and
+answers the same `stale_revision` envelope as a placement edit, with
+`error.document.base_revision`, `expected` and `actual`; when its page is
+already journaled its bytes become the current state, so
 a later step restores the bytes before it and redo restores it. A paired
 `animator_checkpoint` restore is a forward revision: it is planned like a new
 edit, restores the record bytes it was saved beside, and afterward undoes and
