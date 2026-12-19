@@ -80,7 +80,7 @@ host sets these; no tool argument chooses the executable or the root.
 | `image-labels.mjs` | PNG reader/writer, 5x7 label font and the caption bands a storyboard cell or a comparison sheet composes around artwork, plus the crop and onion detail renderers |
 | `image-alpha.mjs` | Independent PNG alpha coverage for standalone conversion: header bounds, row-major decoding with `node:zlib`, explicit-region checks and the conversion cap |
 | `assets.mjs` | Standalone `animator_assets`: project-relative listing, binding, byte replacement, region checks, unbinding and alpha-extracted image-to-mesh conversion over the shared project guards |
-| `atlas.mjs` | Standalone `animator_atlas`: bounded summaries, region pages, search, one labelled PNG preview over project atlas records, and a read-only bidirectional region-to-attachment join across skins, with the shared project guards, trim and quarter-turn reconstruction and measured alpha |
+| `atlas.mjs` | Standalone `animator_atlas`: bounded summaries, region pages, search, one labelled PNG preview, a read-only bidirectional region-to-attachment join across skins, and version-safe region authoring (`create`, `crop`, `rename`, `adjust`, `import`) over project atlas records and their document attachments, with the shared project guards, trim and quarter-turn reconstruction, measured alpha, an in-memory state-by-state record journal that keeps `animator_undo`, `animator_redo` and a paired `animator_checkpoint` restore in step, and `lock`/`unlock` of attachment authoring locks in the same batch |
 | `frame-selection.mjs` | Representative frame selection for `animator_storyboard`: category mapping over summary peaks, motion-report findings and contact windows, an even-context reservation and a bounded cell budget |
 | `tools.json` | The single copy of the twenty-two `tools/list` definitions |
 | `tests/` | Node test suites, including the optional external-oracle parity check |
@@ -3545,13 +3545,18 @@ before any byte is read or written.
    cannot hold an explicit `image`, `mesh` or `linked_mesh` region is refused
    with `region_out_of_bounds` and the owning `slot / attachment`, the region
    and the new image size; the failure happens before the target is touched,
-   so the previous bytes stay exactly as they were. The write itself is a
-   temporary sibling, `fsync` and `rename`, so a reader sees the old or the new
-   image, never a partial one. `changed: false` means the bytes were already
-   identical.
+   so the previous bytes stay exactly as they were. A target listed in
+   `document.locked_assets` is refused with `invalid_argument` before the source
+   is read, and so is every other asset id whose declared path resolves to the
+   same file, so an alias cannot rewrite locked bytes. The refusal leaves the
+   bytes, the revision and both history stacks exactly as they were. The write
+   itself is a temporary sibling, `fsync` and `rename`, so a reader sees the old
+   or the new image, never a partial one. `changed: false` means the bytes were
+   already identical.
 4. `{"action":"unbind", base_revision, asset, remove_file?}` removes the
    declaration. `remove_file: true` also deletes the image, but refuses a path
-   another declared asset shares (`shared_path`) and reports
+   another declared asset shares (`shared_path`), refuses a file any locked
+   asset declares on the same resolved path (`invalid_argument`), and reports
    `file_removed: false` if the unlink fails; undo restores the declaration, not
    the deleted file.
 5. `{"action":"convert", base_revision, slot, attachment, threshold?,
@@ -3582,10 +3587,12 @@ A packed atlas is a sheet plus one `avengine.texture-atlas` JSON record. The
 editor downloads that pair from the Project menu; standalone `animator_atlas`
 reads the same record from project files, under the same
 `AVENGINE_ANIMATOR_MCP_PROJECT_ROOT` guard and the same relative-path rules as
-`animator_project` and `animator_assets`. The record actions are read-only: no
-document is opened, no revision moves, and no rig snapshot is returned. The
-`links` action is the one exception: it reads the already-open document with
-one read-only `animator_inspect` snapshot and never writes a revision either.
+`animator_project` and `animator_assets`. `pages`, `regions` and `preview` are
+read-only: no document is opened, no revision moves, and no rig snapshot is
+returned. `links` reads the already-open document with one read-only
+`animator_inspect` snapshot and never writes a revision either. `apply` authors
+one record and, when `placements` name attachments, writes them through the
+shared command layer at the caller's `base_revision`.
 
 A region is identified by its asset id inside one sheet, never by a file name,
 index or coordinate, so a region id is `<record path>#<asset>` and survives a
@@ -3647,6 +3654,25 @@ same rectangle; only the asset id tells them apart.
    `slot`, `bone` or `attachment` filter that selects no image attachment is
    `not_found`, and `links` without an open document is `not_loaded`.
 
+
+5. `{"operation":"apply", path, base_revision, preview?, changes, sheet?,
+   sheet_path?, skin?, placements?, lock?, unlock?}` edits one record in place
+   and, when placements are named, the attachments that sample its sheet.
+   `changes` is an ordered 1..32 list of `create` (`asset`, `x`, `y`,
+   `width`, `height`, optional `path`, `source`, `trim`, `rotated`, `pivot`),
+   `crop` (`asset`,
+   `rect` or `null` to clear the trim), `rename` (`from`, `to`, optional
+   `document: true` to move the same asset id across textures and attachments),
+   `adjust` (`asset` plus any of `x`, `y`, `source`, `rotated`, `trim`,
+   `pivot`) and `import` (`from` another packed record, replacing the whole
+   record). Each step is validated against the same contract the reader
+   applies, so a record the tool would refuse to read is never written. A
+   `create` or `adjust` re-derives the cell from the source and its quarter
+   turn, exactly like the schema's own rotation edit, and a rename keeps the
+   region key and the page `assets` index in step. `lock` and `unlock` name up
+   to 32 attachment ids each to authoring-lock or unlock in the same batch, so
+   one call can unlock, edit and re-lock without leaving a window open.
+
 The advertised `limit` property keeps one schema range, 1..64, so a client that
 validates its own arguments against `tools/list` still reaches every operation.
 The schema description and each reply's `limits` block state the operation's
@@ -3671,13 +3697,71 @@ printf '%s\n%s\n%s\n' \
   '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"animator_atlas","arguments":{"operation":"pages","path":"atlas/hero.json"}}}' \
   '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"animator_atlas","arguments":{"operation":"regions","path":"atlas/hero.json","query":"arm","limit":5}}}' \
   '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"animator_atlas","arguments":{"operation":"preview","path":"atlas/hero.json","regions":["atlas/hero.json#arm.L"],"cell_width":128,"cell_height":128}}}' \
+  '{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"animator_atlas","arguments":{"operation":"apply","path":"atlas/hero.json","base_revision":0,"preview":true,"sheet":"hero","skin":"default","sheet_path":"atlas/hero.png","changes":[{"kind":"crop","asset":"leg.R","rect":{"x":2,"y":2,"width":6,"height":6}}],"placements":[{"attachment":"body_image","slot":"body","asset":"leg.R"}]}}}' \
   | node animator/mcp/server.mjs
 ```
 
+`apply` answers to the document's attachment locks. Every reply states
+`guard.lock_kinds`, the `locked_attachments` it found on the placements the
+edit names, and whether the caller asked for a lock: a locked attachment
+refuses any image-side change with `invalid_argument` and the store's own
+message, so the batch writes neither side, while an unlocked attachment of the
+same slot, asset or sheet stays editable. When no attachment the edit names is
+locked, `guard.lock_kinds` is `"none"` and the `base_revision` check plus the
+atomic batch are the guard. `placements` need both `sheet` (the asset id the
+attachments sample) and `skin`, and one batch creates or re-points every one of
+them: a `create` change adds the region and its placement creates the
+attachment, a `crop` or `adjust` re-points an existing attachment to the moved
+cell, and `import` applies every named placement in one revision. Regions no
+placement names stay in the record untouched and gain no attachment. Only a readable sheet whose
+measured size matches the record is edited, so a record can never point at the
+wrong pixels; a sheet that is missing stays authorable and is reported as
+`readable: false`.
+
+`preview: true` runs the identical record edits and the identical document batch
+on a throwaway store, so it refuses with the same codes as the commit and writes
+neither side. A commit proves the document batch against the live revision
+first, re-reads the record and compares its digest with the bytes the edit was
+planned against, writes the record through the same atomic step as a project
+save, and then commits one revision; a refusal before the write leaves both
+sides untouched, and a store refusal afterwards restores the previous record
+bytes. A record another editor wrote between the read and the write is refused
+with `atlas_changed` and both sides keep the newer bytes, because overwriting an
+authored record is data loss even when the document revision still matches.
+
+The record file is not part of the store's history, so `animator_atlas` keeps
+one journal state per document state, each carrying the record bytes authored
+with it, and `animator_undo` and `animator_redo` move the record with the
+attachments they restore. The journal mirrors the store's history state by
+state, so an unrelated edit between two atlas edits keeps its place on the
+timeline and two edits that leave identical placements stay distinct. A step is
+planned from the state it returns to before the document moves: the history
+reply gains an `atlas_record` block per page with `restored`, `written`, `bytes`
+and `sha256`, and a record written outside the session refuses the step with
+`atlas_changed`, while a state the journal cannot pair refuses with
+`atlas_unreconciled` instead of guessing. A record-only edit commits no
+revision, so it is outside document history and reports `record.undo: false`,
+but when its page is already journaled its bytes become the current state, so
+a later step restores the bytes before it and redo restores it. A paired
+`animator_checkpoint` restore is a forward revision: it is planned like a new
+edit, restores the record bytes it was saved beside, and afterward undoes and
+redoes like any other step; a checkpoint saved before the journal paired its
+bytes refuses the restore with `atlas_unreconciled` before the document moves.
+The journal is in memory, covers this session only, and keeps 64 states, so a
+page older than that reports `restored: false` with its reason. Version 1 records
+written by the planner import unchanged — a missing `source` means the cell
+extents, a missing `padding` means the default, and neither is written back, so
+a legacy record round-trips member for member. Strict scoped editing
+(`AVENGINE_ANIMATOR_MCP_SCOPED_EDITING=1`) refuses the batch with
+`unscoped_write`, because an image edit cannot be proven inside one layer's
+clip.
+
 Bounds, all reported in `limits`: 24 records per call, 8 MiB of metadata and
 16 MiB per sheet, 512 regions per record, 64 region rows, 12 preview cells and
-12 named link regions per reply, 32 link rows within 16 KiB of serialized
-rows, and a preview PNG under 4 718 592 bytes; a request over a bound is
+12 named link regions per reply, 32 link rows within 16 KiB of serialized rows,
+a preview PNG under 4 718 592 bytes, 32 changes (or none beside a `lock` or
+`unlock`), 32 placements and 32 ids per `lock` or `unlock` in one `apply`; a
+request over a bound is
 refused rather than truncated silently. Only PNG sheets are decoded — alpha
 coverage and a preview need pixels, and there is no WebP decoder in Node —
 while a WebP header is still measured for `pages`. The

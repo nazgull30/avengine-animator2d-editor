@@ -350,8 +350,12 @@ function sha256(bytes) {
  * @param {import('node:fs').Stats|null} existing Current stat, or null when the
  *   target does not exist yet.
  * @returns {Promise<{bytes: number, sha256: string}>} Written size and digest.
+ *
+ * Exported so a composed tool that owns a sidecar file beside the document (the
+ * atlas record reader and author) writes through the same atomic step and the
+ * same root guards as a document save, instead of a second private writer.
  */
-async function writeAtomically(target, text, existing) {
+export async function writeAtomically(target, text, existing) {
   const directory = dirname(target);
   const name = basename(target);
   const temporary = join(

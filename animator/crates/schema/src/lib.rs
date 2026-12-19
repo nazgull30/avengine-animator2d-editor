@@ -18,6 +18,7 @@
 //! validation.
 
 pub mod annotation;
+pub mod atlas;
 pub mod color;
 pub mod document;
 pub mod geometry;
@@ -32,6 +33,12 @@ pub mod validate;
 pub use annotation::{
     MAX_ANNOTATION_LABEL_LEN, MIN_ANNOTATION_LABEL_LEN, ObjectAnnotation, ObjectKind, ObjectRef,
     is_valid_annotation_label,
+};
+pub use atlas::{
+    ATLAS_FORMAT, ATLAS_MAX_DIMENSION, ATLAS_MAX_PADDING, ATLAS_MAX_PIXELS, ATLAS_MAX_REGIONS,
+    ATLAS_MIN_VERSION, ATLAS_PADDING, ATLAS_VERSION, AtlasAssetRecord, AtlasErrorCode,
+    AtlasMetadata, AtlasPivot, AtlasRecordError, AtlasRect, AtlasRegionPlacement,
+    AtlasRegionRecord, AtlasSize, source_point_to_cell, source_rect_to_cell,
 };
 pub use color::{
     SlotColor, SlotColorKey, SlotColorTrack, SlotTintLayer, TINT_LUMINANCE_B, TINT_LUMINANCE_G,

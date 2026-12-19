@@ -144,6 +144,34 @@ RON:
   `set_locked_keys` is the explicit unlock path and is never refused by an
   existing lock, and a batch applies its commands in order on one clone, so an
   unlock, an edit and a re-lock commit as one undo step.
+- `set_locked_attachments { attachments }` — replace the whole top-level
+  `locked_attachments` list with stable attachment ids. Each id must name an
+  existing attachment in any skin and may appear at most once, and an empty list
+  unlocks every attachment. The list is version-neutral and omitted while empty.
+  It is the narrow authoring lock that covers image-side state: while an id is
+  listed, the whole `Attachment` record — `name`, `pivot`, the image `region`,
+  the displayed `size`, the sampled `asset` and mesh geometry, weights and
+  corrective shapes — is protected, so a crop, a region or pivot edit, a shared
+  asset rename, a bulk atlas import, a mesh vertex, weight or corrective write
+  and a whole `replace_document` are refused atomically as `invalid_argument`
+  naming `set_locked_attachments`. It names one attachment, never a slot, asset
+  or clip, so an unlocked attachment of the same slot, asset or sheet stays
+  editable. It is the explicit unlock path and is never refused by an existing
+  lock, and a batch unlocks, edits and re-locks as one undo step.
+- `set_locked_assets { assets }` — replace the whole top-level `locked_assets`
+  list with stable asset ids. Each id must be declared in `textures` or sampled
+  by at least one attachment and may appear at most once, and an empty list
+  unlocks every asset. The list is version-neutral and omitted while empty. It
+  is the asset-wide gate: while an id is listed, its declared `textures` path and
+  every attachment that samples it (with its owning slot) are protected, so a
+  shared asset rename, a bulk atlas import that would add, replace or drop the
+  path or place a region on it, a region, pivot or size edit on a sampling
+  attachment and a whole `replace_document` are refused atomically as
+  `invalid_argument` naming `set_locked_assets`. A declared sheet no attachment
+  samples is a valid target, so unused data stays protected. The lock names one
+  asset, never a slot or clip, so an unlocked asset of the same slot or sheet
+  stays editable. It is the explicit unlock path and is never refused by an
+  existing lock, and a batch unlocks, renames and re-locks as one undo step.
 - `set_locked_time_ranges { ranges }` — replace the whole top-level
   `locked_time_ranges` list with `{ clip, start_s, end_s }` entries that
   protect an inclusive per-clip interval. Every entry must name an existing
@@ -164,6 +192,22 @@ RON:
   unlock path and is never refused by an existing lock, and a batch applies
   its commands in order on one clone, so an unlock, a retime and a re-lock
   commit as one undo step.
+- `create_image_attachment { slot, id, name, asset, region, pivot, size }` —
+  add one `image` attachment at an explicit source-pixel `region` (`None`
+  samples the whole image) with an optional `pivot` and a displayed `size` in
+  rig units. `id` is the caller's stable identity and must be new; see
+  [Image region authoring and atlas import](#image-region-authoring-and-atlas-import).
+- `crop_image_attachment_region { slot, attachment, region }` — crop one image
+  attachment to a sub-rectangle of its current region, recomputing the displayed
+  size and the pivot offset so the sampled pixels keep their size and place.
+- `set_image_attachment_region { slot, attachment, region, pivot, size }` —
+  keep, drop or replace one image attachment's region, and optionally replace
+  its pivot and displayed size.
+- `rename_asset { from, to }` — rename one asset id in `textures` and in every
+  attachment that samples it, leaving every attachment id untouched.
+- `import_atlas_metadata { atlas, sheet, sheet_path, skin, placements }` — apply
+  one packed `avengine.texture-atlas` record as one revision, creating or
+  updating one image attachment per placement.
 - `batch { commands }` — atomic ordered commands committed as one revision and
   one notification; any failure rolls back the whole batch. A committed batch is
   one history step, so a single undo reverts every command it contained and one
@@ -930,6 +974,88 @@ or retarget a link source is `replace_document`. That path is protected by
 validation: a replacement whose source is missing, no longer a concrete mesh or
 owned by another slot is rejected as `invalid_document` and commits nothing, so
 a dangling link cannot be persisted.
+
+### Image region authoring and atlas import
+
+Document regions are source pixels, not sheet metadata: `image`, `mesh` and
+`linked_mesh` attachments all carry `region: Option<[u16; 4]>` and the schema
+only checks that a region has a positive area. Five commands author that field
+through the shared atlas record in `avengine-animator-schema::atlas`:
+
+- `create_image_attachment` adds an `image` attachment with the caller's stable
+  id, name, asset, region, pivot and displayed size. The attachment joins the
+  skin that already places `slot`, or the default skin when no skin references
+  it yet. A taken id, an unknown slot or a non-positive size is refused
+  atomically.
+- `crop_image_attachment_region` shrinks the sampled rectangle without moving
+  the artwork. The displayed size scales with the crop, and the pivot offset
+  follows the crop centre, so source pixel `(x, y)` renders at the same
+  attachment-local point before and after the crop. The rectangle must lie
+  inside the attachment's current region, and an attachment that samples its
+  whole image must record a region first, because a whole-image attachment does
+  not store the decoded source size.
+- `set_image_attachment_region` replaces the region (`keep`, `whole` or an
+  explicit rectangle), the whole pivot and the displayed size, and leaves any
+  member it does not name alone. Clearing a region needs an explicit `size`,
+  since the drawn extent of the whole image is not recorded. A `mesh` or
+  `linked_mesh` attachment is refused as `invalid_argument`: its region follows
+  its UVs and vertices, which this command does not touch.
+- `rename_asset` rewrites the `textures` key and the asset of every attachment
+  that samples it in one revision. Attachment ids, names, pivots, regions, sizes,
+  slot bindings and every track that names an attachment stay byte for byte
+  unchanged, so a rename never renumbers artwork identity. An unknown source
+  asset is `unknown_id`; a target that already exists is `invalid_argument`.
+- `import_atlas_metadata` applies one `AtlasMetadata` record. `sheet` becomes
+  the asset every placement samples and `sheet_path`, when present, adds or
+  replaces that asset's `textures` entry. Each `AtlasPlacement { attachment,
+  name, slot, asset, pivot?, size? }` names one attachment id and one region key
+  of the record. The record is validated first; a region resolves to its
+  visible page cell (the trimmed sub-rectangle when the record trims it),
+  its size in source pixels and an attachment rotation that undoes the packing
+  quarter turn, so a trimmed or rotated region draws exactly where the
+  untrimmed source would. A placement whose id already exists in that slot on
+  the same sheet is updated in place, so re-importing a corrected sheet keeps
+  every id; a mismatched attachment, a duplicate placement, an undeclared
+  region, an unknown slot and an unreadable record are all refused atomically.
+  Regions the record declares but no placement names are left unused: they are
+  never pruned and never turned into placeholder attachments, because the record
+  file is the single source of truth for them and the document layer only writes
+  attachments a placement names.
+
+Two placements may share one region and a region no placement names stays
+unused and untouched, because a region is never identified by its rectangle,
+slot or file name: on the document side identity is the attachment id, and on
+the sheet side it is the region asset. Every one of these commands is a single
+revision and a single undo step, and a refusal leaves the document, revision and
+both history stacks untouched.
+
+Image-side state has two narrow locks that stack independently.
+`set_locked_attachments` lists stable attachment ids whose whole record is
+protected, so a crop, a region, pivot or size edit, a shared asset rename, a bulk
+import, a mesh vertex, weight or corrective write and a whole `replace_document`
+are refused atomically while that id is listed. `set_locked_assets` lists stable
+asset ids and protects the sheet instead: its declared `textures` path and every
+attachment that samples it, so a rename in either direction, an import that
+would grant, replace or drop its path or place a region on it, a region edit on
+a sampling attachment and a whole `replace_document` are refused. Both name one
+attachment or one asset, never a slot or a clip, so an unlocked sibling of the
+same slot or sheet stays editable and shared rectangles stay separately
+authorable; a declared sheet no attachment samples is a valid asset target, which
+keeps unused data protected.
+
+Their relationship to the other five guards is measured rather than assumed.
+`locked_bones`, `locked_tracks`, `locked_keys`, `locked_color_keys`,
+`locked_time_ranges`, `locked_attachments` and `locked_assets` are snapshotted
+before every command except the lock setters and a `batch`, and compared
+afterwards, so each lock refuses a change to the state it protects and nothing
+else. The attachment guard runs before the asset guard, so a refusal names the
+narrower lock first. Each traversal of a `batch` re-guards every inner command on
+the same staged clone, so an import that runs before a refused locked edit is
+discarded with the rest of the batch, while unlocking, editing and re-locking in
+one batch commits as a single revision. A per-vertex mesh weight lock lives
+inside the locked mesh record, so it is protected together with the geometry it
+belongs to.
+
 ### Mesh vertex and diagonal editing
 
 Four commands edit the geometry of an existing `mesh` attachment. `slot` and
@@ -1126,6 +1252,13 @@ and are never downgraded:
   because a keyed path position or spacing is the only v8 construct.
   `remove_path_key` leaves the document at v8, and undo restores the previous
   version exactly.
+- `create_image_attachment`, `crop_image_attachment_region`,
+  `set_image_attachment_region`, `rename_asset`, `import_atlas_metadata`,
+  `set_locked_attachments` and `set_locked_assets` write only v1 fields (`region`, `pivot`, `size`,
+  `textures` keys, asset ids) and the version-neutral lock lists, so they never
+  change `schema_version`. An atlas import into a v1 project therefore keeps
+  `schema_version: 1`, and undo restores the previous version and bytes exactly
+  like every other command.
 - `replace_document` never auto-upgrades: a replacement document declares its
   own version, so a v1 replacement carrying v2 or v3 content fails with
   `invalid_document` / `VersionRestricted`.

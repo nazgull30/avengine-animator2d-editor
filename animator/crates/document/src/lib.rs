@@ -16,6 +16,7 @@ pub mod authorship;
 pub mod auto_weights;
 mod contact_drift_edit;
 pub mod image_mesh;
+pub mod image_region_edit;
 mod key_lock;
 pub mod lock;
 pub mod mass;
@@ -46,9 +47,11 @@ pub use key_lock::{
     ensure_locked_keys_unchanged, is_locked_key, snapshot_locked_color_keys, snapshot_locked_keys,
 };
 pub use lock::{
-    LockedBoneState, LockedTrackState, ensure_locked_bones_unchanged,
-    ensure_locked_tracks_unchanged, is_locked_bone, is_locked_track, snapshot_locked_bones,
-    snapshot_locked_tracks,
+    LockedAssetState, LockedAttachmentState, LockedBoneState, LockedTrackState,
+    ensure_locked_assets_unchanged, ensure_locked_attachments_unchanged,
+    ensure_locked_bones_unchanged, ensure_locked_tracks_unchanged, is_locked_asset,
+    is_locked_attachment, is_locked_bone, is_locked_track, snapshot_locked_assets,
+    snapshot_locked_attachments, snapshot_locked_bones, snapshot_locked_tracks,
 };
 pub use mass::{
     SegmentMassEditError, find_segment_mass, remove_segment_mass, segment_mass,
@@ -89,7 +92,8 @@ use avengine_animator_runtime::{
     reparent_local, rest_skeleton, sample_skeleton, simplify_clip_motion,
 };
 use avengine_animator_schema::{
-    AnimDocument, AssetId, Attachment, AttachmentId, AttachmentKind, Clip, ClipId, ClipMaskId,
+    AnimDocument, AssetId, AtlasMetadata, Attachment, AttachmentId, AttachmentKind, Clip,
+    ClipId, ClipMaskId,
     Constraint, ConstraintId, ConstraintKind, ContactPoint, ContactPointId, ContactPointKind,
     DEFAULT_BLEND, InfluenceTrack, Interpolation, LockedColorKey, LockedKey, LockedTimeRange,
     LockedTrack, MaskClipKey, MaskClipTrack, NodeId,
@@ -274,6 +278,49 @@ pub enum Command {
     /// of the layer defaults to light, and an empty list unlocks every slot tint
     /// key. Requires schema v7 because the key it names lives on a v7 track.
     SetLockedColorKeys { keys: Vec<LockedColorKey> },
+    /// Replace the whole list of authoring-locked attachments.
+    ///
+    /// Each entry names one existing attachment by its document-wide stable id
+    /// whose whole record - `name`, `pivot` and every member of `kind`, so the
+    /// image `region`, the displayed `size`, the sampled `asset` and mesh
+    /// geometry and weights - is protected from authored edits. This is the one
+    /// narrow lock that covers image-side state: a region, pivot or size edit, a
+    /// crop, a shared asset rename, a bulk atlas import and a whole
+    /// `replace_document` are all refused atomically while the attachment is
+    /// listed. An unlocked attachment of the same slot, asset or sheet stays
+    /// editable, so it is neither a slot, asset nor clip lock.
+    ///
+    /// Every id must name an existing attachment and may appear at most once.
+    /// An empty list unlocks every attachment, so locking never traps a
+    /// document; this command is the only path that may change the list and is
+    /// never refused by an existing lock, which keeps explicit unlocking
+    /// possible. A batch is checked command by command on the same staged clone,
+    /// so unlocking, editing and re-locking in one batch does not survive a
+    /// rejected step. The list is version-neutral and omitted from the document
+    /// while empty.
+    SetLockedAttachments { attachments: Vec<AttachmentId> },
+    /// Replace the whole list of authoring-locked assets.
+    ///
+    /// Each entry names one declared texture or one asset sampled by at least
+    /// one attachment, and protects that asset's whole texture-side state: its
+    /// `textures` path entry and every attachment that samples it, so those
+    /// attachments' regions, pivots, sizes and mesh geometry come along. This is
+    /// the asset-wide gate, separate from the per-attachment
+    /// [`Command::SetLockedAttachments`]: a shared asset rename in either
+    /// direction, a bulk atlas import that would add, replace or drop its path
+    /// entry or place a region on it, and a whole `replace_document` are refused
+    /// atomically while the asset is listed, even when no attachment samples it
+    /// and some of the sheet's regions stay unused. An unlocked asset of the
+    /// same slot or skin stays editable.
+    ///
+    /// Every id must be known and may appear at most once. An empty list
+    /// unlocks every asset, so locking never traps a document; this command is
+    /// the only path that may change the list and is never refused by an
+    /// existing lock. A batch is checked command by command on the same staged
+    /// clone, so unlocking, editing and re-locking in one batch does not survive
+    /// a rejected step. The list is version-neutral and omitted from the
+    /// document while empty.
+    SetLockedAssets { assets: Vec<AssetId> },
     /// Replace the whole list of authoring-locked keyframe time ranges.
     ///
     /// Every entry must name an existing clip and an inclusive
@@ -1033,8 +1080,140 @@ pub enum Command {
         #[serde(default)]
         target: Option<NodeId>,
     },
+    /// Create one external image attachment at an explicit source-pixel region.
+    ///
+    /// `region` is `[x, y, width, height]` in source pixels, `None` samples the
+    /// whole image, `pivot` defaults to no offset and `size` is the displayed
+    /// size in rig units. The caller supplies the stable `id`, so creating the
+    /// same region twice is refused instead of renumbering artwork identity.
+    /// The attachment joins `slot` in the skin that already places that slot,
+    /// or in the default skin when no skin references it yet. Nothing else in
+    /// the document changes, so this is one revision and one undo step.
+    /// Refused atomically as `unknown_id` for an unknown slot and as
+    /// `invalid_argument` for a taken id, a zero-area region or a non-positive
+    /// size.
+    CreateImageAttachment {
+        slot: SlotId,
+        id: AttachmentId,
+        #[serde(default)]
+        name: String,
+        asset: AssetId,
+        #[serde(default)]
+        region: Option<[u16; 4]>,
+        #[serde(default)]
+        pivot: Option<Pivot>,
+        size: Vec2,
+    },
+    /// Crop one image attachment to a sub-rectangle of its current region.
+    ///
+    /// The displayed size and the pivot offset are recomputed from the crop so
+    /// the sampled pixels keep their size and their place on the stage: only
+    /// the visible part of the source changes. The rectangle must lie inside
+    /// the attachment's current region, and an attachment that samples its
+    /// whole image has to record a region first with
+    /// [`Command::SetImageAttachmentRegion`], because a whole-image attachment
+    /// does not store the decoded source size. Refused atomically as
+    /// `unknown_id` for an unknown attachment and as `invalid_argument` for a
+    /// mesh or linked mesh, a rectangle outside the current region or a
+    /// non-positive size.
+    CropImageAttachmentRegion {
+        slot: SlotId,
+        attachment: AttachmentId,
+        region: [u16; 4],
+    },
+    /// Replace one image attachment's region, pivot or displayed size.
+    ///
+    /// `region` keeps the current region, drops it so the whole image is
+    /// sampled, or names an explicit source-pixel rectangle. `pivot` and `size`
+    /// replace the whole pivot, offset and displayed size when present, and
+    /// leave them alone otherwise. Clearing a region needs an explicit `size`
+    /// because the drawn extent of the whole image is not recorded in the
+    /// document. Attachments other than `image` are refused with
+    /// `invalid_argument`, since a mesh or linked mesh region follows geometry
+    /// that this command does not touch.
+    SetImageAttachmentRegion {
+        slot: SlotId,
+        attachment: AttachmentId,
+        #[serde(default)]
+        region: ImageRegionChange,
+        #[serde(default)]
+        pivot: Option<Pivot>,
+        #[serde(default)]
+        size: Option<Vec2>,
+    },
+    /// Rename one asset id in the textures map and in every attachment.
+    ///
+    /// The rename touches only the asset key: attachment ids, names, pivots,
+    /// regions, sizes, slot bindings and every animation track that names an
+    /// attachment stay byte-for-byte unchanged, so identity and undo history
+    /// are preserved. `from` must be declared in `textures` or sampled by at
+    /// least one attachment; `to` must be a valid asset id that the document
+    /// does not already use. Refused atomically with `unknown_id` or
+    /// `invalid_argument`.
+    RenameAsset { from: AssetId, to: AssetId },
+    /// Apply one packed `avengine.texture-atlas` record in one revision.
+    ///
+    /// `sheet` becomes the asset every placement samples, and `sheet_path`
+    /// adds or replaces its document-relative entry in `textures` when
+    /// present. Each [`AtlasPlacement`] names one attachment, slot and region
+    /// asset. A placement that already exists in that slot on the same asset is
+    /// updated in place, so re-importing a corrected sheet keeps every stable
+    /// id, and a placement that does not exist yet creates an image attachment
+    /// with the region, size and pivot the record resolves to. Two placements
+    /// may share one region, and a region no placement names is left unused
+    /// rather than pruned, because identity is the attachment id. The record is
+    /// validated first, and the whole batch is refused atomically with
+    /// `invalid_argument` for an unreadable record, an undeclared region, a
+    /// duplicate placement, a mismatched existing attachment or an unknown
+    /// slot.
+    ImportAtlasMetadata {
+        atlas: AtlasMetadata,
+        sheet: AssetId,
+        #[serde(default)]
+        sheet_path: Option<String>,
+        skin: SkinId,
+        placements: Vec<AtlasPlacement>,
+    },
     /// Apply commands in order as one atomic revision.
     Batch { commands: Vec<Command> },
+}
+
+/// How a region edit treats the current source-pixel region.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ImageRegionChange {
+    /// Leave the sampled region exactly as it is.
+    #[default]
+    Keep,
+    /// Sample the whole image, dropping any crop.
+    Whole,
+    /// Sample one explicit source-pixel rectangle.
+    Region { region: [u16; 4] },
+}
+
+/// One attachment an atlas record should place, in one slot.
+///
+/// `attachment` is the caller's stable id: an existing image attachment of that
+/// id and asset is updated in place, and a missing one is created. `pivot` and
+/// `size` override the placement the record resolves to, for callers that scale
+/// pixels into rig units themselves.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AtlasPlacement {
+    /// Stable attachment id this placement owns.
+    pub attachment: AttachmentId,
+    /// Display name for a newly created attachment.
+    #[serde(default)]
+    pub name: String,
+    /// Slot the attachment belongs to.
+    pub slot: SlotId,
+    /// Region key inside the atlas record.
+    pub asset: AssetId,
+    /// Explicit pivot; defaults to the record's resolved pivot.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pivot: Option<Pivot>,
+    /// Explicit displayed size; defaults to the record's resolved size.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<Vec2>,
 }
 
 /// Measured change reported by one motion-correction command in a successful
@@ -1600,6 +1779,8 @@ fn apply_command(
             | Command::SetLockedKeys { .. }
             | Command::SetLockedColorKeys { .. }
             | Command::SetLockedTimeRanges { .. }
+            | Command::SetLockedAttachments { .. }
+            | Command::SetLockedAssets { .. }
             | Command::Batch { .. }
     );
     let bones = guard.then(|| snapshot_locked_bones(document));
@@ -1607,6 +1788,8 @@ fn apply_command(
     let keys = guard.then(|| snapshot_locked_keys(document));
     let color_keys = guard.then(|| snapshot_locked_color_keys(document));
     let ranges = guard.then(|| snapshot_locked_time_ranges(document));
+    let attachments = guard.then(|| snapshot_locked_attachments(document));
+    let assets = guard.then(|| snapshot_locked_assets(document));
     apply_command_unlocked(document, command, metrics)?;
     if let Some(before) = bones {
         ensure_locked_bones_unchanged(document, &before)?;
@@ -1622,6 +1805,12 @@ fn apply_command(
     }
     if let Some(before) = ranges {
         ensure_locked_time_ranges_unchanged(document, &before)?;
+    }
+    if let Some(before) = attachments {
+        ensure_locked_attachments_unchanged(document, &before)?;
+    }
+    if let Some(before) = assets {
+        ensure_locked_assets_unchanged(document, &before)?;
     }
     Ok(())
 }
@@ -2452,6 +2641,10 @@ pub(crate) fn apply_command_unlocked(
         Command::SetLockedTimeRanges { ranges } => {
             crate::time_range_lock::set_locked_time_ranges(document, ranges)
         }
+        Command::SetLockedAttachments { attachments } => {
+            crate::lock::set_locked_attachments(document, attachments)
+        }
+        Command::SetLockedAssets { assets } => crate::lock::set_locked_assets(document, assets),
         Command::Batch { commands } => {
             for command in commands {
                 apply_command(document, command, metrics)?;
@@ -2546,6 +2739,43 @@ pub(crate) fn apply_command_unlocked(
         Command::DetachLinkedMeshAttachment { slot, attachment } => {
             detach_linked_mesh_attachment(document, &slot, &attachment)
         }
+        Command::CreateImageAttachment {
+            slot,
+            id,
+            name,
+            asset,
+            region,
+            pivot,
+            size,
+        } => crate::image_region_edit::create_image_attachment(
+            document, &slot, &id, name, asset, region, pivot, size,
+        ),
+        Command::CropImageAttachmentRegion {
+            slot,
+            attachment,
+            region,
+        } => crate::image_region_edit::crop_image_attachment(document, &slot, &attachment, region),
+        Command::SetImageAttachmentRegion {
+            slot,
+            attachment,
+            region,
+            pivot,
+            size,
+        } => crate::image_region_edit::set_image_attachment_region(
+            document, &slot, &attachment, region, pivot, size,
+        ),
+        Command::RenameAsset { from, to } => {
+            crate::image_region_edit::rename_asset(document, &from, &to)
+        }
+        Command::ImportAtlasMetadata {
+            atlas,
+            sheet,
+            sheet_path,
+            skin,
+            placements,
+        } => crate::image_region_edit::import_atlas_metadata(
+            document, &atlas, &sheet, sheet_path, &skin, &placements,
+        ),
         Command::MoveMeshVertex {
             slot,
             attachment,

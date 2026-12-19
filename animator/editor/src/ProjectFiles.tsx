@@ -1,23 +1,37 @@
-import { useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from "react";
+import {
+  useEffect,
+  useImperativeHandle,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { newRig } from "./RigSetup";
 import { Shortcuts } from "./shortcuts/Shortcuts";
 import { Help } from "./help/Help";
 import { CharacterPicker, exampleLabel } from "./CharacterPicker";
-import type { ImageAssets } from "./imageAssets";
+import { adoptAssetRenames, type ImageAssets } from "./imageAssets";
 import { ProjectMenu } from "./projectUi/ProjectMenu";
 import { ProjectLoading, type LoadingState } from "./projectUi/Loading";
 import { AtlasDialog } from "./projectUi/AtlasDialog";
-import { AtlasViewer } from "./projectUi/AtlasViewer";
+import { AtlasViewer, type AtlasViewerEdit } from "./projectUi/AtlasViewer";
 import type { AtlasHighlight } from "./projectUi/atlasPages";
+import type { Command } from "./session/commands";
 import {
   directoryPicker,
   downloadBlob,
   prepareWrite,
   projectLicense,
+  projectRecords,
   readImages,
   type Folder,
   type OpenPortable,
 } from "./projectUi/transfer";
+import {
+  savedAtlasRecords,
+  type SavedAtlasRecord,
+} from "./projectUi/atlasRecords";
+import { readLockedAssets } from "./projectUi/atlasLocks";
 import {
   buildProjectZip,
   ensureWritePermission,
@@ -26,6 +40,7 @@ import {
   openProjectFileList,
   openProjectZip,
   writeProjectDirectory,
+  type ProjectWriteFile,
 } from "./portable/io";
 import {
   createBundledPackAssets,
@@ -56,6 +71,19 @@ export type Project = {
    * save and export writes them beside the document unchanged.
    */
   license?: Uint8Array;
+  /**
+   * Atlas record sidecars the project was opened with, byte for byte. A save
+   * rewrites the same bytes beside the document, so members this editor does
+   * not model, and declarations with no attachment, survive the handoff.
+   */
+  records?: readonly ProjectWriteFile[];
+  /**
+   * Saved atlas records summarised for the viewer, read-only. A reopened
+   * folder or package surfaces every explicit declaration here, including an
+   * entry that packs no region, without importing it or binding a dummy
+   * attachment. Nothing in this list is ever written back.
+   */
+  atlasRecords?: readonly SavedAtlasRecord[];
   /** One-off message the opened project wants shown above the workspace. */
   notice?: string;
 };
@@ -171,6 +199,86 @@ export function ProjectFiles({
   const [folder, setFolder] = useState(project.folder);
   const [atlasOpen, showAtlas] = useState(false);
   const [viewerOpen, showViewer] = useState(false);
+  // The atlas viewer writes through the shared document store like every other
+  // panel. Both depth counters live here so the undo and redo buttons stay
+  // honest without a second history, and every change republishes this file so
+  // the viewer re-reads the snapshot and keeps its selection.
+  const atlasHistory = useRef({ undo: 0, redo: 0 });
+  // Textures map before the last atlas write, so an asset rename can move the
+  // browser binding to the new id without re-reading unchanged bytes.
+  const atlasTextures = useRef<Readonly<Record<string, string>>>(
+    session.snapshot().document.textures ?? {},
+  );
+  const [atlasHistoryState, setAtlasHistoryState] = useState({
+    undo: false,
+    redo: false,
+  });
+  // A new project starts from its own textures; no rename crosses projects.
+  useEffect(() => {
+    atlasTextures.current = session.snapshot().document.textures ?? {};
+  }, [session]);
+  const atlasEditApi = useMemo<AtlasViewerEdit>(() => {
+    const sync = () =>
+      setAtlasHistoryState({
+        undo: atlasHistory.current.undo > 0,
+        redo: atlasHistory.current.redo > 0,
+      });
+    const publish = () => {
+      const next = session.snapshot().document.textures ?? {};
+      adoptAssetRenames(registry, atlasTextures.current, next);
+      atlasTextures.current = next;
+    };
+    return {
+      apply(command: Command) {
+        try {
+          session.apply(session.revision, command);
+        } catch (failure) {
+          return {
+            ok: false as const,
+            message: failure instanceof Error ? failure.message : String(failure),
+          };
+        }
+        atlasHistory.current.undo += 1;
+        atlasHistory.current.redo = 0;
+        publish();
+        sync();
+        return { ok: true as const };
+      },
+      undo() {
+        try {
+          session.undo(session.revision);
+        } catch {
+          atlasHistory.current.undo = 0;
+          sync();
+          return;
+        }
+        atlasHistory.current.undo = Math.max(0, atlasHistory.current.undo - 1);
+        atlasHistory.current.redo += 1;
+        publish();
+        sync();
+      },
+      redo() {
+        try {
+          session.redo(session.revision);
+        } catch {
+          atlasHistory.current.redo = 0;
+          sync();
+          return;
+        }
+        atlasHistory.current.redo = Math.max(0, atlasHistory.current.redo - 1);
+        atlasHistory.current.undo += 1;
+        publish();
+        sync();
+      },
+      get canUndo() {
+        return atlasHistoryState.undo;
+      },
+      get canRedo() {
+        return atlasHistoryState.redo;
+      },
+    };
+  }, [session, atlasHistoryState]);
+
   const folderInput = useRef<HTMLInputElement>(null);
   const zipInput = useRef<HTMLInputElement>(null);
   const stamp = () => ({
@@ -354,6 +462,19 @@ export function ProjectFiles({
       const license = portable
         ? await projectLicense(portable.source)
         : await exampleLicense(characterId);
+      const records = portable
+        ? await projectRecords(portable.source)
+        : undefined;
+      // The saved records are only described: their bytes stay untouched and
+      // the document learns nothing, so reopening a folder or a package never
+      // imports a sidecar, invents a placement or asks to reimport.
+      const atlasRecords = records
+        ? savedAtlasRecords(
+            records,
+            document.textures ?? {},
+            readLockedAssets(document),
+          )
+        : undefined;
       await recovery.flush();
       // A remote replacement can remount us while the file is being read.
       if (!picker.current?.isConnected) return;
@@ -369,6 +490,8 @@ export function ProjectFiles({
         filename,
         characterId,
         license,
+        records,
+        atlasRecords,
         folder: portable?.folder,
         fresh: !source || !!draft || !!imported,
         initialClip,
@@ -411,7 +534,12 @@ export function ProjectFiles({
         await ensureWritePermission(target);
         check();
       }
-      const plan = await prepareWrite(session, registry, project.license);
+      const plan = await prepareWrite(
+        session,
+        registry,
+        project.license,
+        project.records,
+      );
       check();
       if (target) {
         await writeProjectDirectory(target, plan, {
@@ -603,10 +731,12 @@ export function ProjectFiles({
           skin={skin}
           selectBone={select}
           onHighlight={onAtlasHighlight}
+          records={project.atlasRecords ?? []}
           close={() => {
             onAtlasHighlight?.(null);
             showViewer(false);
           }}
+          edit={atlasEditApi}
         />
       )}
       <Recovery

@@ -327,6 +327,7 @@ describe("animator_atlas discovery", () => {
       "regions",
       "preview",
       "links",
+      "apply",
     ]);
     // `limit` stays at the widest runtime cap so a client that validates its
     // own arguments against the schema keeps working; the description names

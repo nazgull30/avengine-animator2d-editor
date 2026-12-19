@@ -1,0 +1,208 @@
+/* Authoring controls of the atlas viewer. The panel sits under the region
+   details in the sidebar, one block per edit, so a drawing or an import is
+   always visible next to the rectangle it changes. */
+.atlasAuthoring {
+  display: flex;
+  flex-flow: column;
+  gap: 8px;
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+.atlasAuthoringHead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.atlasAuthoringHead button {
+  padding: 4px 8px;
+  border: 1px solid #404957;
+  border-radius: 6px;
+  color: #c7d0dc;
+  font-size: 12px;
+}
+.atlasAuthoringHead button:hover:not(:disabled) {
+  background: #303946;
+  color: #eef4fa;
+}
+.atlasAuthoringHead button[aria-pressed="true"] {
+  border-color: var(--mint);
+  background: #73e5c422;
+  color: var(--mint);
+}
+.atlasAuthoringToggle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-right: auto;
+  color: #d9dce4;
+  font-size: 12px;
+  cursor: pointer;
+}
+.atlasAuthoringToggle input {
+  accent-color: var(--mint);
+}
+.atlasAuthoringBlock {
+  display: flex;
+  flex-flow: column;
+  gap: 6px;
+  padding: 8px;
+  border: 1px solid #333b47;
+  border-radius: 8px;
+  background: #1a1f28;
+}
+.atlasAuthoringBlock h3,
+.atlasAuthoringBlock h4 {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin: 0;
+  color: #eef4fa;
+  font-size: 12px;
+  font-weight: 600;
+}
+.atlasAuthoringBlock h4 {
+  color: #c7d0dc;
+  font-weight: 500;
+}
+.atlasAuthoringFields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+.atlasAuthoringFields label,
+.atlasAuthoringRow {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--muted);
+  font-size: 11px;
+}
+.atlasAuthoringFields input,
+.atlasAuthoringFields select,
+.atlasAuthoringRow select {
+  flex: 1;
+  min-width: 0;
+  width: 100%;
+  padding: 3px 6px;
+  border: 1px solid #404957;
+  border-radius: 5px;
+  background: #141920;
+  color: inherit;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.atlasAuthoringButtons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.atlasAuthoringButtons button {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 9px;
+  border: 1px solid #404957;
+  border-radius: 6px;
+  color: #c7d0dc;
+  font-size: 12px;
+}
+.atlasAuthoringButtons button:hover:not(:disabled) {
+  background: #303946;
+  color: #eef4fa;
+}
+.atlasAuthoringButtons button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.atlasAuthoringButtons .atlasAuthoringPrimary {
+  border-color: var(--mint);
+  background: #73e5c422;
+  color: var(--mint);
+}
+.atlasAuthoringNote,
+.atlasAuthoringMeta {
+  margin: 0;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.4;
+}
+.atlasAuthoringError {
+  margin: 0;
+  padding: 5px 7px;
+  border: 1px solid #b4573f;
+  border-radius: 6px;
+  background: #3a201a;
+  color: #ffc9b8;
+  font-size: 11px;
+  line-height: 1.4;
+}
+.atlasAuthoringErrors ul {
+  margin: 0;
+  padding-left: 16px;
+  color: #ffc9b8;
+  font-size: 11px;
+  line-height: 1.45;
+}
+.atlasAuthoringErrors code {
+  color: #ffd166;
+}
+.atlasAuthoringTable {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+.atlasAuthoringTable caption {
+  padding-bottom: 4px;
+  color: var(--muted);
+  text-align: left;
+}
+.atlasAuthoringTable th {
+  color: #9aa4b2;
+  font-weight: 500;
+  text-align: left;
+}
+.atlasAuthoringTable th,
+.atlasAuthoringTable td {
+  padding: 2px 4px;
+  border-bottom: 1px solid #2a313c;
+}
+.atlasAuthoringTable tr[data-status="invalid"] td {
+  color: #ff9c85;
+}
+.atlasAuthoringTable tr[data-status="create"] td:last-child {
+  color: var(--mint);
+}
+.atlasAuthoringTable tr[data-status="update"] td:last-child {
+  color: #ffd166;
+}
+.atlasAuthoring :focus-visible {
+  outline: 2px solid var(--mint);
+  outline-offset: 1px;
+}
+.atlasAuthoringLoaded {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 2px 8px;
+  margin: 0;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+.atlasAuthoringLoaded dt {
+  color: #9aa4b2;
+}
+.atlasAuthoringLoaded dd {
+  margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: #d9dce4;
+}
+.atlasAuthoringDone {
+  margin: 0;
+  color: var(--mint);
+  font-size: 12px;
+  font-weight: 600;
+}
