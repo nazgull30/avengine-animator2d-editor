@@ -1030,17 +1030,18 @@ All constraint math is deterministic and platform independent.
     nodes; the runtime repeats that check and reports
     `SampleError::InvalidConstraint`.
   - **Tangent mode does not stretch.** `mode` defaults to `tangent`, where only
-    local translation and rotation change; every local scale and every bone
-    `length` is preserved. Solved rotations land on the nearest
-    `2*pi`-equivalent branch to the incoming local.
+    local translation and rotation change; every local scale, every sampled
+    shear and every bone `length` is preserved. Solved rotations land on the
+    nearest `2*pi`-equivalent branch to the incoming local, reduced by
+    `atan2(shear.y, 1)` so a sheared joint still points along the tangent.
   - **Chain-scale mode (`"chain_scale"`).** The opt-in mode keeps the chain's
     authored segment lengths instead: the root joint is pinned to the first
     sample and every non-terminal bone rotates and scales until its tip reaches
     the next sampled point. Its child offset already resolves the authored
-    local offset in the parent frame, so one extra length factor applied to both
-    local scale axes and a rotation that turns that offset onto the sampled
-    chord spans the point exactly, while solving inside the parent frame keeps
-    an inherited ancestor scale from compounding. The terminal bone has no next
+    local offset, shear included, in the parent frame, so one extra length
+    factor applied to both local scale axes and a rotation that turns that
+    offset onto the sampled chord spans the point exactly, while solving inside
+    the parent frame keeps an inherited ancestor scale from compounding. The terminal bone has no next
     sample, so it keeps its sampled scale and follows the path tangent at its
     own distance. A coincident next sample, a zero authored offset, a mirrored
     scale (whose sign is kept) and a singular parent frame fall back to the

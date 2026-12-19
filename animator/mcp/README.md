@@ -2844,6 +2844,8 @@ node --test animator/mcp/tests/standalone-mesh-correctives.mjs # corrective shap
 node --test animator/mcp/tests/standalone-linked-mesh.mjs   # linked mesh commands over real WASM
 node --test animator/mcp/tests/standalone-bone-path.mjs     # bone path constraint over real WASM
 node --test animator/mcp/tests/standalone-weighted-path.mjs # weighted path drivers and chain-scale placement over real WASM
+node --test animator/mcp/tests/standalone-shear-path-tint.mjs # combined shear, path deformation and two-color tint over real WASM
+node --test animator/mcp/tests/standalone-combined-acceptance.mjs # all four features in one project, refinement, undo, versions and export over real WASM
 node --test animator/mcp/tests/standalone-two-bone-switch.mjs # IK/FK switch commands over real WASM
 node --test animator/mcp/tests/standalone-inheritance.mjs   # inheritance flags over real WASM
 node --test animator/mcp/tests/standalone-reparent.mjs      # set_node_parent over real WASM
@@ -2916,6 +2918,29 @@ export is byte-identical, that omitted defaults stay omitted and that the
 exported text is still a closed schema: an appended unknown member is refused
 as `parse_error` with the loaded document and revision unchanged, while unknown
 export argument fields and formats stay refused as before.
+
+`standalone-shear-path-tint.mjs` authors shear, keyed path deformation and both
+tint ends in one `animator_apply` batch on an in-memory v8 fixture: one revision
+and one measured reply, an off-chain bone and a constrained chain joint that
+both keep their sampled shear while the chain stays on its arc-length samples,
+one undo and redo step, a save and reopen with the same document and pose, a
+legacy v1 document that keeps its bytes and rises to v7 and then v8 one feature
+at a time, and a v7 document refused for its v8 path tracks.
+
+`standalone-combined-acceptance.mjs` puts all four animated features in one
+project built from [`tests/combined-project.mjs`](tests/combined-project.mjs):
+an animated range mask over a tinted slot, keyed shear on an off-chain bone and
+on a constrained chain joint, keyed path placement and deformation, and both
+tint ends. It checks the compact reply sizes, the sampled pose and outline, two
+manual refinement edits as their own undo steps, a save and reopen in RON and
+JSON with the same bytes and pose, and the version boundaries in both
+directions: a legacy v1 document gains one minimum version per feature, a v8
+document refuses the v9 mask keys, and the same project without them still
+loads as v8 with its shear, path tracks and tint. The browser twin
+`animator/editor/tests/combined-stage.mjs` renders that exported project on
+WebGPU and on the WebGL2 fallback and judges mask activation, the keyed
+offset, the interpolated tint, the path and shear silhouettes and the PNG and
+sprite-sheet exports as text probes.
 
 Parity with the removed Rust implementation is checked differentially against
 an externally built binary. The Rust binary is a read-only oracle: it is spawned
