@@ -242,3 +242,30 @@ fn a_clip_without_mask_keys_keeps_the_static_mask() {
     assert_eq!(static_mix.slot_clips.len(), 1);
     approx(static_mix.slot_clips[0].polygon[0], Vec2::new(2.0, 0.0));
 }
+
+#[test]
+fn a_mix_without_an_active_layer_does_not_run_a_clip_driven_mask() {
+    let doc = animated_document(vec![key(0.0, true, Vec::new())]);
+    let silent = mix(&doc, &mix_request(Vec::new())).expect("empty mix");
+    assert!(silent.slot_clips.is_empty());
+
+    // A weight-zero or disabled layer is inert, so it drives no mask either.
+    let mut zero = layer("reveal", 0.0, 1.0);
+    zero.weight = 0.0;
+    assert!(mix(&doc, &mix_request(vec![zero])).expect("zero mix").slot_clips.is_empty());
+    let mut disabled = layer("reveal", 0.0, 1.0);
+    disabled.enabled = false;
+    assert!(
+        mix(&doc, &mix_request(vec![disabled]))
+            .expect("disabled mix")
+            .slot_clips
+            .is_empty()
+    );
+
+    // Sampling the clip itself still applies the mask.
+    assert_eq!(sample_at(&doc, "reveal", 0.0).slot_clips.len(), 1);
+
+    // A mask without clip tracks is static and still applies to an empty mix.
+    let static_mix = mix(&fixture_v4(), &mix_request(Vec::new())).expect("static empty mix");
+    assert_eq!(static_mix.slot_clips.len(), 1);
+}

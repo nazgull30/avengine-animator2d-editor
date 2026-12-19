@@ -2348,6 +2348,21 @@ fn clip_discrete_tracks(
 ) -> DiscreteTracks {
     let mut tracks = DiscreteTracks::default();
     let Some(clip) = clip else {
+        // The rest pose runs no clip, so a mask that only its clip tracks
+        // activate has nothing driving it: it must not clip the bind pose.
+        // A mask without clip tracks is authored static and stays in place,
+        // exactly as it does for a clip that does not key it.
+        for mask in &document.slot_range_masks {
+            if !mask.clip_tracks.is_empty() {
+                tracks.masks.insert(
+                    mask.id.clone(),
+                    ResolvedMask {
+                        active: false,
+                        polygon: mask.polygon.clone(),
+                    },
+                );
+            }
+        }
         return tracks;
     };
     for track in &clip.attachment_tracks {

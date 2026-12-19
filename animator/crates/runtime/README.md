@@ -1265,6 +1265,13 @@ non-finite or area-less falls back to the static polygon. Mask activation is
 sampled fresh on every evaluation, so seeking or switching clips never reuses a
 previous activation.
 
+A mask that only `clip_tracks` activate is part of those clips, so a sample
+without a clip leaves it out of the rest pose, which is what the editor shows
+in Setup. A mask without `clip_tracks` is authored static and still applies to
+the rest pose and to any clip that does not key it. The same rule holds for a
+layered mix: with no active layer nothing drives the mask, so only static masks
+remain.
+
 ## Layered mixing
 
 `mix` composes ordered clip layers over a base pose (node defaults plus an
