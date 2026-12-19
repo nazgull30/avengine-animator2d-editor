@@ -123,6 +123,7 @@ export const inspectModes = [
   "contact_points",
   "symmetry",
   "rig",
+  "contact_windows",
   "clip_notes",
   "clip_keys",
 ];
@@ -136,6 +137,7 @@ export const inspectFields = {
   contact_points: ["clip", "time_s"],
   symmetry: ["target", "suffixes", "candidates", "limit"],
   rig: ["limit"],
+  contact_windows: ["clip", "sample_count", "max_slide_units", "limit"],
   clip_notes: ["clip", "cursor", "limit"],
   clip_keys: ["clip", "node", "channels", "cursor", "limit"],
 };
@@ -151,6 +153,8 @@ export const validInspectArgs = {
   candidates: [{ kind: "node", node: "head" }],
   limit: 4,
   channels: ["rotation"],
+  sample_count: 32,
+  max_slide_units: 0.5,
 };
 
 /**

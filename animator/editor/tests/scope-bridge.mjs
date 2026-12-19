@@ -113,7 +113,9 @@ try {
 
   browser = await chromium.launch({
     executablePath: process.env.CHROMIUM_PATH,
-    args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"],
+    // Let Chromium pick its own graphics backend; the only flag enables WebGPU
+    // in automation, as the other stage tests do.
+    args: ["--enable-unsafe-webgpu"],
   });
   const context = await browser.newContext({ viewport: { width: 1280, height: 720 } });
   context.setDefaultTimeout(15000);
@@ -125,6 +127,20 @@ try {
 
   await page.goto(launcher.url);
   await page.locator(".stage canvas").waitFor();
+  // The status line leaves `loading` only once the Rust stage has opened its
+  // device, so wait for the presented backend instead of racing that state.
+  await page.waitForFunction(
+    () =>
+      document.querySelector("[data-renderer-status]")?.dataset.rendererBackend ===
+      "webgpu",
+    undefined,
+    { timeout: 60_000 },
+  );
+  assert.equal(
+    await page.locator("[data-renderer-status]").getAttribute("data-renderer-backend"),
+    "webgpu",
+    "the launcher presents the WebGPU backend on the actual stage canvas",
+  );
   await button("MCP · Connected").waitFor();
   const connectedRevision = (await call("animator_inspect", { mode: "summary" })).revision;
   assert.equal(connectedRevision, 0);
@@ -132,12 +148,16 @@ try {
 
   // Open the fixture through the editor's own file dialog so the document is a
   // user action, not an MCP write that strict mode would refuse.
-  const previous = await page.locator(".stage canvas").elementHandle();
   const chooser = page.waitForEvent("filechooser");
   await button("Open").click();
   await (await chooser).setFiles(FIXTURE);
-  await previous.waitForElementState("hidden");
-  await page.locator(".stage canvas").waitFor();
+  // The opened document replaces the example in place; the stage keeps its
+  // canvas, so the Clip selector is what proves the fixture is live.
+  await page.waitForFunction(
+    (clip) => document.querySelector('select[aria-label="Clip"]')?.value === clip,
+    CLIP,
+    { timeout: 60_000 },
+  );
   assert.equal(await clipSelect().inputValue(), CLIP);
   let snapshot = (await call("animator_inspect", { mode: "snapshot" })).document;
   assert.equal(snapshot.clips.find((clip) => clip.id === CLIP).mask, "wave.mask");
