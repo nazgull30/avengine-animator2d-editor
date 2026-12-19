@@ -47,6 +47,7 @@ pub mod rig_landmark_adapter;
 pub mod rig_landmarks;
 pub mod rig_from_landmarks;
 mod rig_roles;
+pub mod webp_decode;
 
 /// Maximum integer exactly representable by a JS `number`.
 const MAX_JS_SAFE_INTEGER: f64 = 9_007_199_254_740_991.0;

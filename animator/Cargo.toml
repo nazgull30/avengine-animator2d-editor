@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/schema", "crates/runtime", "crates/document", "crates/render", "crates/wasm", "crates/wasm-render", "crates/cli"]
+members = ["crates/schema", "crates/runtime", "crates/document", "crates/render", "crates/image", "crates/wasm", "crates/wasm-render", "crates/cli"]
 resolver = "3"
 
 [workspace.package]
@@ -12,6 +12,7 @@ serde = { version = ">=1.0.229, <=1.0.230", features = ["derive"] }
 serde_json = ">=1.0.154, <=1.0.157"
 ron = "=0.12.3"
 wasm-bindgen = "=0.2.130"
+image-webp = "=0.2.4"
 # Optional, off by default: only the native render crate's `wgpu` feature
 # enables it, and then only for types. The host picks backends and features.
 wgpu = { version = "=30.0.1", default-features = false, features = ["std"] }

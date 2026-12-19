@@ -12,6 +12,8 @@ crate-type = ["cdylib", "rlib"]
 avengine-animator-document = { path = "../document" }
 avengine-animator-runtime = { path = "../runtime" }
 avengine-animator-schema = { path = "../schema" }
+avengine-animator-image = { path = "../image" }
 serde.workspace = true
 serde_json.workspace = true
+js-sys = "=0.3.107"
 wasm-bindgen.workspace = true

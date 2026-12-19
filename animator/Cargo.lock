@@ -42,6 +42,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "avengine-animator-image"
+version = "1.2.0"
+dependencies = [
+ "image-webp",
+]
+
+[[package]]
 name = "avengine-animator-render"
 version = "1.2.0"
 dependencies = [
@@ -76,8 +83,10 @@ name = "avengine-animator-wasm"
 version = "1.2.0"
 dependencies = [
  "avengine-animator-document",
+ "avengine-animator-image",
  "avengine-animator-runtime",
  "avengine-animator-schema",
+ "js-sys",
  "serde",
  "serde_json",
  "wasm-bindgen",
@@ -157,6 +166,12 @@ dependencies = [
  "quote",
  "syn 3.0.10",
 ]
+
+[[package]]
+name = "byteorder-lite"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8f1fe948ff07f4bd06c30984e69f5b4899c516a3ef74f34df92a2df2ab535495"
 
 [[package]]
 name = "cfg-if"
@@ -331,6 +346,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "735eaa21a6a5ffb2e84362faaeb90c05ba8e19797ca30428478cb6ea3a4921bc"
 dependencies = [
  "foldhash",
+]
+
+[[package]]
+name = "image-webp"
+version = "0.2.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "525e9ff3e1a4be2fbea1fdf0e98686a6d98b4d8f937e1bf7402245af1909e8c3"
+dependencies = [
+ "byteorder-lite",
+ "quick-error",
 ]
 
 [[package]]
@@ -699,6 +724,12 @@ name = "profiling"
 version = "1.0.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3d595e54a326bc53c1c197b32d295e14b169e3cfeaa8dc82b529f947fba6bcf5"
+
+[[package]]
+name = "quick-error"
+version = "2.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a993555f31e5a609f617c12db6250dedcac1b0a85076912c436e6fc9b2c8e6a3"
 
 [[package]]
 name = "quote"

@@ -1,6 +1,14 @@
 /* tslint:disable */
 /* eslint-disable */
 
+export interface DecodedWebp {
+    width: number;
+    height: number;
+    rgba: Uint8Array;
+}
+
+
+
 /**
  * JS-facing handle around at most one Rust [`DocumentStore`].
  *
@@ -468,6 +476,15 @@ export class Animator {
     undo(base_revision: number): string;
 }
 
+/**
+ * Decode one static WebP buffer into dimensions and straight RGBA8 bytes.
+ *
+ * Returns `{ width, height, rgba }` on success. Invalid, animated, truncated
+ * or oversized inputs throw an `Error` whose `code` property is the stable
+ * [`ImageDecodeError::code`] value.
+ */
+export function decode_webp(bytes: Uint8Array | number[]): DecodedWebp;
+
 export type InitInput = RequestInfo | URL | Response | BufferSource | WebAssembly.Module;
 
 export interface InitOutput {
@@ -514,10 +531,14 @@ export interface InitOutput {
     readonly animator_start_events_json: (a: number, b: number, c: number) => [number, number];
     readonly animator_symmetry_json: (a: number, b: number, c: number) => [number, number];
     readonly animator_undo: (a: number, b: number) => [number, number];
+    readonly decode_webp: (a: number, b: number) => [number, number, number];
+    readonly __wbindgen_exn_store: (a: number) => void;
+    readonly __externref_table_alloc: () => number;
     readonly __wbindgen_externrefs: WebAssembly.Table;
     readonly __wbindgen_malloc: (a: number, b: number) => number;
     readonly __wbindgen_realloc: (a: number, b: number, c: number, d: number) => number;
     readonly __wbindgen_free: (a: number, b: number, c: number) => void;
+    readonly __externref_table_dealloc: (a: number) => void;
     readonly __wbindgen_start: () => void;
 }
 
