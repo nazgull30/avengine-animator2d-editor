@@ -16,6 +16,13 @@ const { chromium } = createRequire(import.meta.url)("playwright");
 const dir = process.argv[2];
 assert(dir, "Usage: node tests/connect.mjs <capture-dir>");
 await mkdir(dir, { recursive: true });
+// A deterministic binding fixture: one solid opaque magenta 8x8 PNG, so the
+// bound preview is visibly distinct from the white missing-asset texel.
+const bindingPng = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAYAAADED76LAAAAFklEQVR4nGO8o7HlPwMewIRPcvgoAADO2gLHliJwLgAAAABJRU5ErkJggg==",
+  "base64",
+);
+await writeFile(join(dir, "binding.png"), bindingPng);
 async function freePort() {
   const server = createServer().listen(0, "127.0.0.1");
   await once(server, "listening");
@@ -94,9 +101,13 @@ try {
   browser = await chromium.launch({
     executablePath: process.env.CHROMIUM_PATH,
     args: [
-      // Let Chromium pick its own graphics backend; the only flag enables WebGPU
-      // in automation, as the other stage tests do.
+      // Enables WebGPU in automation. The software ANGLE backend keeps the
+      // composited stage stable while the test reads its canvas: on a real
+      // Metal adapter the first capture can lose the device before the
+      // screenshots below finish.
       "--enable-unsafe-webgpu",
+      "--use-angle=swiftshader",
+      "--enable-unsafe-swiftshader",
       `--unsafely-treat-insecure-origin-as-secure=${origin}`,
       `--ip-address-space-overrides=${host}:${port}=public,${host}:${bridgePort}=public`,
     ],
@@ -125,6 +136,11 @@ try {
   const rotation = page.getByLabel("Rotation", { exact: true });
   const canvas = page.locator(".stage canvas");
   await canvas.waitFor();
+  const canvasShot = async () => {
+    const box = await canvas.boundingBox();
+    assert(box, "the stage canvas has a box");
+    return page.screenshot({ animations: "disabled", clip: box });
+  };
   // The status line leaves `loading` only once the Rust stage has opened its
   // device, so wait for the presented backend instead of racing that state.
   await page.waitForFunction(
@@ -171,8 +187,8 @@ try {
         secret,
       )),
     );
-    const pixels = await canvas.screenshot();
-    await page.screenshot({ path: join(dir, `${name}.png`) });
+    const pixels = await canvasShot();
+    await page.screenshot({ animations: "disabled", path: join(dir, `${name}.png`) });
     return pixels;
   };
   // The editor does not redraw between these reads, so a canvas comparison
@@ -237,8 +253,8 @@ try {
       [a.toString("base64"), b.toString("base64")],
     );
   const baseline = async (name) => {
-    const first = await canvas.screenshot();
-    const second = await canvas.screenshot();
+    const first = await canvasShot();
+    const second = await canvasShot();
     const diff = await canvasDiff(first, second);
     assert.deepEqual(diff.size, diff.other, `${name}: canvas size changed`);
     if (diff.differing)
@@ -264,10 +280,13 @@ try {
   // match the first frame under the same one-step capture rule, so a paint
   // that lands later fails instead of being tolerated by a quiet window.
   const assertFirstPaintFinal = async (name, reads = 8) => {
-    const first = await canvas.screenshot();
+    const first = await canvasShot();
     for (let read = 0; read < reads; read += 1) {
       await page.waitForTimeout(100);
-      const diff = await canvasDiff(first, await canvas.screenshot());
+      const diff = await canvasDiff(
+        first,
+        await canvasShot(),
+      );
       assert.deepEqual(diff.size, diff.other, `${name}: canvas size changed`);
       if (diff.differing)
         assertNoVisibleChange(
@@ -363,7 +382,7 @@ try {
     await previewPng("bones", 0, { ...single, bones: true }),
     wave,
   );
-  const diamonds = page.locator(".lanes i");
+  const diamonds = page.locator(".trackDot");
   const initial = await diamonds.count();
   const before = await capture("before");
   await rotation.fill("77"); // uncommitted draft must not survive the new base
@@ -537,9 +556,13 @@ try {
   assert.deepEqual(await names(), []);
   assert.equal((await checkpoint("save", "replacement")).ok, true);
   await button("Setup").click();
+  // The example document asks for several images, and the replacement slot's
+  // `local` asset is not the first required id. Select it explicitly so the
+  // bytes below bind the attachment that the preview actually draws.
+  await page.getByLabel("Asset ID", { exact: true }).selectOption("local");
   await page
     .locator('.image-bindings input[type="file"]')
-    .setInputFiles(join(dir, "before.png"));
+    .setInputFiles(join(dir, "binding.png"));
   // The count of required assets moves with the example document, so only the
   // bound one is pinned.
   await page.getByText(/^1 \/ \d+ bound$/).waitFor();
