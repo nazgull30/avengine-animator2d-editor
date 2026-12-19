@@ -91,6 +91,26 @@ function cellOf(image, layout, column, row) {
   };
 }
 
+/** One row-major cell rectangle of a labelled sheet, caption band included. */
+function rect(layout, index) {
+  return {
+    x: (index % layout.columns) * layout.cell_width,
+    y: Math.floor(index / layout.columns) * (layout.cell_height + layout.caption_height),
+    width: layout.cell_width,
+    height: layout.cell_height + layout.caption_height,
+  };
+}
+
+/** Read one rectangle out of a decoded RGBA image. */
+function region(image, box) {
+  const pixels = Buffer.alloc(box.width * box.height * 4);
+  for (let y = 0; y < box.height; y += 1) {
+    const from = ((box.y + y) * image.width + box.x) * 4;
+    image.pixels.copy(pixels, y * box.width * 4, from, from + box.width * 4);
+  }
+  return { width: box.width, height: box.height, pixels };
+}
+
 /** Everything one storyboard answer measured, kept as text only. */
 function receipt(result, layout) {
   const image = imageOf(result);
@@ -404,6 +424,99 @@ describe("storyboard over the native preview sidecar", () => {
     assert.equal(image.width, body.layout.width);
     assert.equal(image.height, body.layout.height);
     assert.equal(body.layout.caption_height > 0, true);
+  });
+
+  test("detail requests crop, poses and onion skin from the stored capture", async () => {
+    // One real sheet over the Orbit wave clip, then three details served from
+    // the pixels it already rendered: no sidecar spawn, one bounded read.
+    const sheetResult = await tool.call(STORYBOARD_TOOL, {
+      project: "orbit",
+      clip: "wave",
+      times_s: [0, 0.5, 1, 1.5],
+      layout: { columns: 4, cell_width: 192, cell_height: 192 },
+    });
+    assert.equal(sheetResult.isError, false, sheetResult.content[0].text);
+    const sheetBody = bodyOf(sheetResult);
+    const layout = sheetBody.layout;
+    const sheetImage = decodePng(Buffer.from(imageOf(sheetResult).data, "base64"));
+    const spawns = sidecarSpawns;
+    const cropResult = await tool.call(STORYBOARD_TOOL, {
+      handle: sheetBody.handle,
+      detail: { kind: "crop", cell: 1 },
+    });
+    assert.equal(cropResult.isError, false, cropResult.content[0].text);
+    const crop = bodyOf(cropResult);
+    assert.equal(crop.cached, true);
+    assert.equal(crop.reused_capture, true);
+    assert.deepEqual(crop.discovery, ["animator_inspect"]);
+    assert.deepEqual(crop.cells, [1]);
+    assert.equal(crop.frames[0].time_s, 0.5);
+    assert.equal(crop.frames[0].frame, 12);
+    assert.equal(crop.frames[0].label, "#12 0.500s");
+    const cropImage = decodePng(Buffer.from(imageOf(cropResult).data, "base64"));
+    assert.equal(cropImage.width, layout.cell_width);
+    assert.equal(cropImage.height, layout.cell_height + layout.caption_height);
+    const stored = region(sheetImage, crop.crop);
+    assert.deepEqual(crop.crop, rect(layout, 1));
+    assert.ok(cropImage.pixels.equals(stored.pixels), "the crop is not the stored cell");
+    assert.equal(paintMetrics(stored).coverage > 0, true, "the cropped cell painted nothing");
+
+    const posesResult = await tool.call(STORYBOARD_TOOL, {
+      handle: sheetBody.handle,
+      detail: { kind: "poses", cell: 1 },
+    });
+    assert.equal(posesResult.isError, false, posesResult.content[0].text);
+    const poses = bodyOf(posesResult);
+    assert.deepEqual(poses.cells, [0, 1, 2]);
+    assert.equal(poses.center, 1);
+    const stripImage = decodePng(Buffer.from(imageOf(posesResult).data, "base64"));
+    assert.equal(stripImage.width, 3 * layout.cell_width);
+    for (const [position, index] of poses.cells.entries()) {
+      const expected = region(sheetImage, rect(layout, index));
+      const actual = region(stripImage, {
+        x: position * layout.cell_width,
+        y: 0,
+        width: layout.cell_width,
+        height: layout.cell_height + layout.caption_height,
+      });
+      assert.ok(actual.pixels.equals(expected.pixels), `cell ${index} moved in the strip`);
+    }
+
+    const onionResult = await tool.call(STORYBOARD_TOOL, {
+      handle: sheetBody.handle,
+      detail: { kind: "onion", cell: 1 },
+    });
+    assert.equal(onionResult.isError, false, onionResult.content[0].text);
+    const onion = bodyOf(onionResult);
+    assert.deepEqual(onion.ghosts.map((ghost) => ghost.index), [0, 2]);
+    const onionImage = decodePng(Buffer.from(imageOf(onionResult).data, "base64"));
+    assert.equal(onionImage.width, layout.cell_width);
+    assert.notDeepEqual(onionImage.pixels, stored.pixels, "the onion skin is the bare anchor cell");
+    assert.equal(paintMetrics(onionImage).coverage > 0, true);
+    assert.equal(sidecarSpawns, spawns, "a detail request spawned the sidecar");
+
+    await writeFile(join(captureDir, "detail-crop.png"), Buffer.from(imageOf(cropResult).data, "base64"));
+    await writeFile(join(captureDir, "detail-poses.png"), Buffer.from(imageOf(posesResult).data, "base64"));
+    await writeFile(join(captureDir, "detail-onion.png"), Buffer.from(imageOf(onionResult).data, "base64"));
+    await writeFile(
+      join(captureDir, "detail-receipt.json"),
+      JSON.stringify(
+        {
+          handle: sheetBody.handle,
+          layout: crop.layout,
+          crop: { ...crop.detail, crop: crop.crop, cells: crop.cells, frames: crop.frames, image: crop.image },
+          poses: { center: poses.center, cells: poses.cells, image: poses.image },
+          onion: { ghosts: onion.ghosts, tint: onion.tint, image: onion.image },
+          sidecar_spawns: spawns,
+        },
+        null,
+        2,
+      ),
+    );
+    console.log(
+      `detail: crop 192px cell ${crop.image.bytes} B, poses ${stripImage.width}px ${poses.image.bytes} B, ` +
+        `onion ${onion.ghosts.length} ghosts ${onion.image.bytes} B, ${spawns} sidecar spawns`
+    );
   });
 
   test("the handle replays, goes stale and expires", async () => {
