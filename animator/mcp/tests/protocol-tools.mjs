@@ -1466,14 +1466,12 @@ test('the advertised list stays inside its size budget', () => {
   // definition) to both projections, so both stay under the same 42 KiB and
   // 66 KiB ceilings without another step instead of hiding the repair switch.
   //
-  // The composed walk-cycle gait controls then add six optional properties to
-  // the `animator_generate` request (236 B measured on the legacy projection and
-  // 1 B on the bridge one, which cross the 43008 B and 67584 B lines by 215 B
-  // and 1 B), so each ceiling takes one measured 1 KiB step to 43 KiB
-  // (44032 B) and 67 KiB (68608 B) instead of dropping a control from
-  // discovery. The more headroom the next addition needs, the more bytes it
-  // must reclaim.
-  const legacyKiB = 43; // 44032 B; four animator_generate request kinds widen it
+  // The planted gait controls on `walk_cycle` add their closed request members
+  // to the `animator_generate` definition in both projections, so the merged
+  // lists measure 43223 B and 67585 B and each ceiling takes one measured
+  // 1 KiB step, to 43 KiB (44032 B) and 67 KiB (68608 B), instead of dropping
+  // the gait or a definition.
+  const legacyKiB = 43; // 44032 B; the gait controls widened the generate request
   const checkpointKiB = 2; // 2048 B, 191 B of headroom over 1857 B
   const reachKiB = 2; // 2048 B, 953 B of headroom over 1095 B
   const variantKiB = 2; // 2048 B, 381 B of headroom over 1667 B
@@ -1481,7 +1479,7 @@ test('the advertised list stays inside its size budget', () => {
   const comparisonKiB = 4; // 4096 B, the comparison planner is a compact closed schema
   const nativeKiB = 2; // 2048 B, the native preview is a compact closed schema
   const libraryKiB = 6; // 6144 B, the motion library advertises one closed shape per action
-  const bridgeKiB = 67; // 68608 B; the generator kinds and the added planners widen it
+  const bridgeKiB = 67; // 68608 B; the generator kinds, planners and gait controls widen it
   const motionKiB = 2; // 2048 B, the parametric motion tool is a compact closed schema
   const bridgeSurface = tools.filter(
     (tool) =>
