@@ -1651,6 +1651,8 @@ function AnimatorEditor({
               sample={meshPreview ?? sample}
               draftRon={stageDraft?.ron}
               revision={revision}
+              skeleton={doc.skeleton.nodes}
+              boneTargets={setup && bones && !pan && !preview && !painting}
               select={select}
               onStatus={setRendererStatus}
               onFallback={(failure, detail) => {

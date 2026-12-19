@@ -51,10 +51,12 @@ import { keepStageHost, takeStageHost } from "./stageHost";
 import { uploadBytes } from "./textures";
 import type { DecodedImage } from "../decodedImage";
 import { pickDrawable } from "./pick";
+import { boneHitAt, boneHits } from "./overlays/bones";
 import {
   boundedBackingRatio,
   presentationOf,
   screenToWorld,
+  overlayTransform,
   stageView,
   zoomBy,
   type Camera,
@@ -117,6 +119,13 @@ export type WebGpuStageProps = {
   draftRon?: string;
   /** Editor revision this stage presents, exposed for browser checks. */
   revision?: number;
+  /** Authored lengths, so a bone the stage cannot name is still hit-testable. */
+  skeleton?: readonly { id: string; length?: number | null }[];
+  /**
+   * Let the drawn skeleton take the pointer before the artwork. The setup
+   * select tool sets this; a pose drag and preview leave it off.
+   */
+  boneTargets?: boolean;
   select(id: string): void;
   setCamera(camera: Camera): void;
   onStatus(status: RendererStatus): void;
@@ -754,6 +763,16 @@ export function WebGpuStage(props: WebGpuStageProps) {
     const shared = view();
     const world = screenToWorld(shared, at);
     const hit = pickDrawable(props.sample, world);
+    // Setup has no pose gizmo, so a joint has to be reachable from the stage
+    // itself: the nearest bone the skeletal layer draws wins over the artwork,
+    // which cannot name a joint without a slot and cannot name the joint under
+    // an overlapping sprite at all.
+    const bone = props.boneTargets
+      ? boneHitAt(
+          boneHits(props.skeleton, props.sample.nodes, overlayTransform(shared)),
+          at,
+        )
+      : null;
     if (host.current) {
       host.current.dataset.pick = JSON.stringify({
         bone: hit?.slot.bone ?? "",
@@ -764,8 +783,12 @@ export function WebGpuStage(props: WebGpuStageProps) {
         y: at.y,
         world: [world.x, world.y],
       });
+      // What the pointer resolved, for browser checks: the bone the stage
+      // selected, or the drawn skeleton's own verdict when it took the click.
+      host.current.dataset.pickBone = bone || (hit?.slot.bone ?? "");
     }
-    if (hit?.slot.bone) props.select(hit.slot.bone);
+    const target = bone ?? hit?.slot.bone;
+    if (target) props.select(target);
   };
 
   return (

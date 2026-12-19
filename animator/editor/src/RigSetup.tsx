@@ -36,6 +36,7 @@ export function SetupBones({
             return (
               <g
                 key={id}
+                data-bone={id}
                 transform={`translate(${world.tx * scale},${-world.ty * scale})`}
               >
                 {p && (
