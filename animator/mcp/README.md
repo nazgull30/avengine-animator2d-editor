@@ -3573,4 +3573,3 @@ Alpha extraction accepts 8-bit, non-interlaced PNG color types 0, 2, 3, 4 and
 region. A WebP header is measured for the listing, but conversion refuses it
 with `unsupported_format` because the sidecar and the standalone decoder read
 PNG only.
-
