@@ -10,8 +10,8 @@ use std::collections::BTreeMap;
 use std::fs;
 
 use avengine_animator_document::rig_from_landmarks::{
-    RigConstraint, RigNodeAction, RigOmissionKind, RigOmissionReason, RigRequest, RigSlotBinding,
-    plan,
+    RigAnchor, RigConstraint, RigNodeAction, RigOmissionKind, RigOmissionReason, RigRequest,
+    RigSlotBinding, plan,
 };
 use avengine_animator_document::{Command, CommandError, DocumentStore};
 use avengine_animator_runtime::rest_skeleton;
@@ -548,4 +548,212 @@ fn stale_revision_and_duplicate_ids_are_refused_atomically() {
         avengine_animator_document::ErrorCode::InvalidArgument
     );
     assert!(matches!(error, CommandError { .. }));
+}
+
+const ORBIT: &str = "../../editor/demo/orbit.json";
+
+fn orbit_document() -> AnimDocument {
+    serde_json::from_value(read(ORBIT)).expect("the Orbit demo document parses")
+}
+
+/// The Setup panel draft: one anchor per slot bone at its rest origin, in
+/// document order, with no links and no orientation of its own.
+fn orbit_anchors(document: &AnimDocument) -> Vec<RigAnchor> {
+    let worlds = base_origins(document);
+    let mut seen = std::collections::BTreeSet::new();
+    document
+        .slots
+        .iter()
+        .filter(|slot| seen.insert(slot.bone.clone()))
+        .map(|slot| {
+            let origin = worlds[&slot.bone];
+            RigAnchor {
+                id: slot.bone.clone(),
+                x: origin.x,
+                y: origin.y,
+                rotation_rad: None,
+                scale: None,
+            }
+        })
+        .collect()
+}
+
+fn orbit_request(document: &AnimDocument) -> RigRequest {
+    let anchors = orbit_anchors(document);
+    // The confirmed hierarchy the panel's role inference reproduces for Orbit:
+    // every anchored joint keeps the parent it already has in the document.
+    let links = anchors
+        .iter()
+        .filter_map(|anchor| {
+            let parent = node(document, anchor.id.as_str()).parent.clone()?;
+            Some(avengine_animator_document::rig_from_landmarks::RigLink {
+                parent,
+                child: anchor.id.clone(),
+            })
+        })
+        .collect();
+    RigRequest {
+        anchors,
+        links,
+        slots: Vec::new(),
+        constraints: Vec::new(),
+        locked: Vec::new(),
+        selection: None,
+    }
+}
+
+fn assert_worlds_match(before: &AnimDocument, after: &AnimDocument) {
+    let expected = rest_skeleton(before);
+    let actual = rest_skeleton(after);
+    assert_eq!(expected.len(), actual.len(), "no joint is added or dropped");
+    for sample in &expected {
+        let now = actual
+            .iter()
+            .find(|entry| entry.id == sample.id)
+            .unwrap_or_else(|| panic!("{} still exists", sample.id.as_str()));
+        let (want, got) = (sample.world, now.world);
+        for (name, left, right) in [
+            ("m11", want.m11, got.m11),
+            ("m12", want.m12, got.m12),
+            ("m21", want.m21, got.m21),
+            ("m22", want.m22, got.m22),
+            ("tx", want.tx, got.tx),
+            ("ty", want.ty, got.ty),
+        ] {
+            assert!(
+                (left - right).abs() < 1e-9,
+                "{} world {name}: {left} != {right} after the auto-rig apply",
+                sample.id.as_str()
+            );
+        }
+    }
+}
+
+#[test]
+fn an_orbit_rerun_keeps_the_authored_rest_pose_and_orientation() {
+    let document = orbit_document();
+    let request = orbit_request(&document);
+    let plan = plan(&document, &request).expect("the Orbit panel draft plans");
+    assert!(
+        plan.nodes
+            .iter()
+            .all(|node| node.action == RigNodeAction::Update),
+        "a draft over the authored rig creates nothing: {:?}",
+        plan.nodes
+            .iter()
+            .map(|node| (node.id.as_str(), node.action))
+            .collect::<Vec<_>>()
+    );
+
+    // Every planned rest transform equals the authored one, so an apply cannot
+    // re-aim a bone whose artwork the request did not name.
+    for planned in &plan.nodes {
+        let authored = node(&document, planned.id.as_str()).rest;
+        let id = planned.id.as_str();
+        assert_eq!(
+            planned.rest.rotation_rad, authored.rotation_rad,
+            "{id} keeps its authored rest rotation"
+        );
+        assert_eq!(planned.rest.scale, authored.scale, "{id} keeps its rest scale");
+        assert!(
+            (planned.rest.translation.x - authored.translation.x).abs() < 1e-9
+                && (planned.rest.translation.y - authored.translation.y).abs() < 1e-9,
+            "{id} keeps its authored rest translation: {:?} != {:?}",
+            planned.rest.translation,
+            authored.translation
+        );
+    }
+
+    // The reported screen-right forearm: a 92 degree authored rest rotation and
+    // a 54 unit link that the panel anchor names only by its origin.
+    let forearm_r = plan
+        .nodes
+        .iter()
+        .find(|planned| planned.id.as_str() == "forearm.R")
+        .expect("forearm.R is planned");
+    assert!(
+        (forearm_r.rest.rotation_rad - 1.605_702_911_834_783).abs() < 1e-12,
+        "forearm.R keeps its {:.4} rad rest rotation, not a zeroed one",
+        forearm_r.rest.rotation_rad
+    );
+    assert!(
+        (forearm_r.rest.translation.y + 54.0).abs() < 1e-9
+            && forearm_r.rest.translation.x.abs() < 1e-9,
+        "forearm.R keeps its authored (0, -54) local link: {:?}",
+        forearm_r.rest.translation
+    );
+
+    let mut store = DocumentStore::new(document.clone()).expect("store");
+    apply(&mut store, &plan);
+    assert_worlds_match(&document, store.document());
+}
+
+#[test]
+fn an_orbit_selection_leaves_the_other_limbs_unselected() {
+    let document = orbit_document();
+    let mut request = orbit_request(&document);
+    request.selection = Some(vec![NodeId::from("upper_arm.L")]);
+    let plan = plan(&document, &request).expect("a narrowed Orbit draft plans");
+    let selected: Vec<&str> = plan
+        .nodes
+        .iter()
+        .filter(|planned| planned.selected)
+        .map(|planned| planned.id.as_str())
+        .collect();
+    assert_eq!(
+        selected,
+        vec!["pelvis", "chest", "upper_arm.L", "forearm.L"],
+        "the selected chain and the ancestors it needs"
+    );
+    for id in ["upper_arm.R", "forearm.R", "thigh.R", "shin.R", "head"] {
+        assert!(
+            !plan
+                .nodes
+                .iter()
+                .find(|planned| planned.id.as_str() == id)
+                .is_some_and(|planned| planned.selected),
+            "{id} stays outside the selected chain"
+        );
+    }
+    let mut store = DocumentStore::new(document.clone()).expect("store");
+    apply(&mut store, &plan);
+    assert_worlds_match(&document, store.document());
+}
+
+#[test]
+fn an_explicit_anchor_orientation_overrides_the_authored_one() {
+    let document = orbit_document();
+    let mut request = orbit_request(&document);
+    let anchor = request
+        .anchors
+        .iter_mut()
+        .find(|anchor| anchor.id.as_str() == "forearm.R")
+        .expect("forearm.R is anchored");
+    anchor.rotation_rad = Some(-0.25);
+    anchor.scale = Some(Vec2::new(2.0, 3.0));
+    let point = Vec2::new(anchor.x, anchor.y);
+    let plan = plan(&document, &request).expect("an oriented draft plans");
+    let forearm_r = plan
+        .nodes
+        .iter()
+        .find(|planned| planned.id.as_str() == "forearm.R")
+        .expect("forearm.R is planned");
+    assert_eq!(forearm_r.rest.rotation_rad, -0.25);
+    assert_eq!(forearm_r.rest.scale, Vec2::new(2.0, 3.0));
+
+    let mut store = DocumentStore::new(document).expect("store");
+    apply(&mut store, &plan);
+    let world = rest_skeleton(store.document())
+        .into_iter()
+        .find(|sample| sample.id.as_str() == "forearm.R")
+        .expect("forearm.R samples")
+        .world;
+    assert!(
+        (world.tx - point.x).abs() < 1e-9 && (world.ty - point.y).abs() < 1e-9,
+        "an explicit orientation still pivots on its anchor: ({}, {}) != ({}, {})",
+        world.tx,
+        world.ty,
+        point.x,
+        point.y
+    );
 }

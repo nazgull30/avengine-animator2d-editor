@@ -22,7 +22,10 @@
 //   7. a locked rerun preserves the authored correction and recomputes the
 //      child against the locked parent;
 //   8. an empty selection, a missing apply revision, oversized lists, unknown
-//      fields and wrong types are each refused before any write.
+//      fields and wrong types are each refused before any write;
+//   9. the Setup panel's real Orbit draft — positions only, no links and no
+//      orientation — keeps every authored rest transform, so an apply cannot
+//      re-aim the screen-right forearm artwork.
 //
 // Run with: node --test animator/mcp/tests/standalone-rig-from-landmarks.mjs
 
@@ -413,5 +416,80 @@ describe("standalone automatic rig from landmarks", () => {
     const after = await snapshot();
     assert.equal(after.revision, 0);
     assert.deepEqual(after.document, BASE);
+  });
+
+  // The Setup panel's real draft over the committed Orbit project: landmark
+  // positions only, no links and no orientation. Applying it must not re-aim any
+  // bone, so the forearm artwork that detached at 92 degrees stays authored.
+  test("an Orbit panel apply keeps the authored rest pose and forearm orientation", async () => {
+    const orbit = read(new URL("animator/editor/demo/orbit.json", REPO));
+    const opened = await server.call("animator_open", { content: JSON.stringify(orbit) });
+    assert.equal(opened.ok, true);
+    const sample = async () =>
+      (await server.call("animator_sample", { skin: orbit.default_skin, time_s: 0 })).sample;
+    const before = await sample();
+    const world = new Map(before.nodes.map((node) => [node.id, node.world]));
+    const anchors = [];
+    const seen = new Set();
+    for (const slot of orbit.slots) {
+      if (seen.has(slot.bone)) continue;
+      seen.add(slot.bone);
+      const origin = world.get(slot.bone);
+      anchors.push({ id: slot.bone, x: origin.tx, y: origin.ty });
+    }
+    const preview = await server.call("animator_rig", { operation: "preview", anchors });
+    assert.equal(preview.ok, true);
+    const authored = (id) => documentNode(orbit, id).rest;
+    for (const node of preview.plan.nodes) {
+      assert.equal(node.action, "update", `${node.id} updates in place`);
+      assert.ok(
+        Math.abs(node.rest.rotation_rad - authored(node.id).rotation_rad) < 1e-12,
+        `${node.id} keeps its authored ${authored(node.id).rotation_rad} rad rest rotation, got ${node.rest.rotation_rad}`,
+      );
+      assert.deepEqual(node.rest.scale, authored(node.id).scale, `${node.id} rest scale`);
+    }
+    const forearm = nodeById(preview.plan).get("forearm.R");
+    assert.ok(
+      Math.abs(forearm.rest.rotation_rad - 1.605702911834783) < 1e-12,
+      `forearm.R keeps 1.6057 rad, got ${forearm.rest.rotation_rad}`,
+    );
+    assert.ok(
+      Math.abs(forearm.rest.translation.y + 54) < 1e-9 && Math.abs(forearm.rest.translation.x) < 1e-9,
+      `forearm.R keeps its (0, -54) link, got ${JSON.stringify(forearm.rest.translation)}`,
+    );
+
+    const applied = await server.call("animator_rig", {
+      operation: "apply",
+      base_revision: preview.revision,
+      anchors,
+    });
+    assert.equal(applied.ok, true);
+    const after = await sample();
+    for (const node of before.nodes) {
+      const now = after.nodes.find((entry) => entry.id === node.id);
+      assert.ok(
+        Math.abs(now.world.tx - node.world.tx) < 1e-9 && Math.abs(now.world.ty - node.world.ty) < 1e-9,
+        `${node.id} keeps its rest origin`,
+      );
+      for (const key of ["m11", "m12", "m21", "m22"]) {
+        assert.ok(
+          Math.abs(now.world[key] - node.world[key]) < 1e-9,
+          `${node.id} ${key} keeps its rest orientation`,
+        );
+      }
+    }
+    // Artwork hangs off its bone, so a preserved bone keeps its attachment
+    // matrix: the 56.8 unit forearm shift the browser captures showed is zero.
+    const drawn = (slot, list) => list.find((entry) => entry.slot === slot);
+    for (const slot of before.drawables.map((entry) => entry.slot)) {
+      const oldDraw = drawn(slot, before.drawables);
+      const newDraw = drawn(slot, after.drawables);
+      for (const key of ["tx", "ty", "m11", "m12", "m21", "m22"]) {
+        assert.ok(
+          Math.abs(newDraw.attachment_world[key] - oldDraw.attachment_world[key]) < 1e-9,
+          `${slot} attachment ${key} stays authored`,
+        );
+      }
+    }
   });
 });
