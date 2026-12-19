@@ -53,6 +53,57 @@ handoff, each with tested calls.
 
 The meaning of each tool, its arguments, its envelopes and its error codes are in [the MCP guide](../../../animator/mcp/README.md). Documents, commands and revisions are specified in [the format contract](../../../animator/README.md) and the document store guide it links.
 
+## Tool inventory
+
+The twenty-five live tools, grouped by the work they serve:
+
+- Documents and revisions: `animator_open`, `animator_export`,
+  `animator_apply`, `animator_inspect`, `animator_sample`, `animator_generate`,
+  `animator_undo`, `animator_redo`.
+- Addressed edits: `animator_select`, `animator_patch`, `animator_checkpoint`.
+- Rig and skinning: `animator_rig` previews or applies a skeleton built from
+  landmarks, and `animator_mesh` authors one part's weights through `rigid`,
+  `contour`, `paint`, `correct`, `normalize` and `locks`.
+- Motion: `animator_reach` solves one chain onto an IK target,
+  `animator_variants` previews seeded offsets, `animator_motion` lists and
+  applies the parametric templates and pose presets, and
+  `animator_motion_library` saves and transfers motion files.
+- Review: `animator_analyze`, `animator_storyboard`, `animator_compare`,
+  `animator_native_preview`.
+- Project files: `animator_project`, `animator_assets`, `animator_atlas`,
+  `animator_psd`.
+
+The [Tools section](../../../animator/mcp/README.md#tools) of the MCP guide is
+the canonical inventory and `animator/mcp/tools.json` holds the single copy of
+the definitions; the list above only says which tool serves which request.
+
+## Create a clip, save it and preview it
+
+The path from an empty session to a reviewed file, and the prerequisite each
+step needs:
+
+1. The host sets `AVENGINE_ANIMATOR_MCP_PROJECT_ROOT` to an absolute folder;
+   see [Filesystem projects](../../../animator/mcp/README.md#filesystem-projects).
+   That variable is the whole opt-in: without it `animator_project`,
+   `animator_assets`, `animator_atlas` and `animator_psd` answer
+   `project_unavailable` or `no_project`.
+2. `animator_project { operation: "context" }` reports `root`, `formats`,
+   `limits` and the bound file, and `open { path }` binds one `animator.ron` or
+   `.json`. A new file is written with `create: true`.
+3. Author the clip: `animator_patch` `duplicate` copies an existing clip, and
+   `create` with `kind: "clip"` adds one where only `value.id` is required
+   (`name`, `duration_s`, `looping` and `mask` are optional). Then key it with
+   `animator_apply`. Both carry `base_revision`.
+4. `animator_project { operation: "save", base_revision }` writes those exact
+   bytes atomically and adds no revision and no undo state; a file changed on
+   disk answers `external_edit` instead of being replaced.
+5. An image needs the native sidecar as well as a root:
+   `animator_native_preview`, `animator_storyboard` and `animator_compare`
+   render through the binary in `AVENGINE_ANIMATOR_NATIVE_PREVIEW` or the one
+   discovery finds, below `AVENGINE_ANIMATOR_NATIVE_PREVIEW_ROOT`, and a missing
+   sidecar, root or adapter is `native_preview_unavailable` rather than a
+   degraded image. A storyboard handle is bound to the revision it rendered.
+
 ## Revision-safe edits
 
 `animator_apply`, `animator_generate`, `animator_undo` and `animator_redo` carry `base_revision` and return the new revision. `animator_open` is the exception: it takes `content` only (RON or JSON text, format detected from the content) and replaces the store at revision `0` with fresh undo history.
@@ -75,6 +126,36 @@ A `stale_revision` error carries `expected` and `actual` and leaves the store un
 
 A patch needs `base_revision`; a mismatch is `revision_conflict` with `expected` and `actual` and writes nothing. A refused operation returns error codes only and leaves the document and revision as they were, so a failed patch needs no compensation. Ids are stable: there is no rename, and `duplicate` is how a second clip appears. Operation keys, flat field sets, defaults, refusal rules and the full error list are in [the targeted editing guide](../../../animator/mcp/tests/targets.md). Use it instead of hand-writing a `replace_document` for ordinary structural edits.
 To construct skeleton branches from explicit coordinates, pass one `build_skeleton` operation with rest-space `anchors` (`id`, `x`, `y`) and `links` (`parent`, `child`); it compiles to existing node creates, supports branching, rejects invalid links, cycles and duplicate ids atomically, and needs no image recognition. The full shape and placement rules are in the [targeted editing guide](../../../animator/mcp/tests/targets.md#skeleton-construction-from-anchors-and-links).
+
+## Generate, preview variants and reach a target
+
+`animator_generate` authors one `breathing`, `walk_cycle`, `anticipation` or
+`follow_through` clip at `base_revision`. A `walk_cycle` reply adds `feedback`,
+produced by [`generate-feedback.mjs`](../../../animator/mcp/generate-feedback.mjs),
+the one rule the server shares: an entry is
+`{severity, code, binding, node, channels, constraint, target, message}` with
+`code: "ik_overrides_generated_binding"` when an enabled IK constraint re-solves
+a generated track onto a target that keeps its document pose, so the authored
+keys never move the limb. The clip is still written and undoable, so key the
+reported `target` instead of regenerating; `feedback` is `[]` for an ordinary
+walk and `breathing` carries no such field.
+
+`animator_variants { request, times_s?, nodes? }` previews the runtime's
+deterministic seeded offsets without touching the revision: `count` stays in
+1..=16, `times_s` holds at most 16 times and `nodes` at most 32 ids. Baking one
+variant is the `bake_motion_variant` command, not a second tool, and it
+regenerates the same variant from the same `request` as linear keys over
+`start_s`..=`end_s`. See
+[Previewing and baking motion variants](../../../animator/mcp/README.md#previewing-and-baking-motion-variants).
+
+`animator_reach { base_revision, chain, target, skin, time_s }` solves one
+parent-to-child chain to a document-space point and commits one root-parented
+`ik_target` node plus one `ik` constraint as a single revision. It returns the
+evaluated tip `position`, the `residual` and `reached`; an unreachable `target`
+still commits and reports the closest pose, so measure the gap rather than
+retrying. The chain must be contiguous and may not include the skeleton root,
+and `iterations` stays in 1..=1024. See
+[Reaching an IK target](../../../animator/mcp/README.md#reaching-an-ik-target).
 
 ## Animate shear, path deformation and two-color tint
 
@@ -133,6 +214,33 @@ Loose RON and JSON files store image references only, so a document you export
 and reopen can lose its art bindings. Say so instead of implying a portable
 project; a project folder or package keeps the original texture files.
 
+`animator_atlas` reads and authors a packed `avengine.texture-atlas` record
+below the root. `pages` and `regions` summarize and page regions, and a region
+id is `<record path>#<asset>`, never a coordinate or an index. `suggest`
+proposes regions from one page's own pixels with explicit `corrections`,
+`preview` copies regions into one bounded labelled PNG or writes it to
+`save_path` and answers text only, `links` joins regions with the open
+document's skins in both directions, and `apply` writes record changes plus
+`placements` as one revision whose undo and redo move the record in step. The
+read-only operations never move a revision, and a record edited outside the
+session answers `atlas_changed`. See
+[Atlas pages without a browser](../../../animator/mcp/README.md#atlas-pages-without-a-browser).
+
+`animator_psd { operation, path }` imports Photoshop layers without a browser.
+`preview` decodes one project-relative `.psd` and reports the canvas, the
+importable layers, the texture each becomes, the document `apply` would commit
+and the `gaps` codes it cannot express (`adjustment`, `effects`, `mask`,
+`clipping`, `group`, `hidden`, `empty`, `compression`, `blend`), so a partial
+import is never silent. `apply` writes the layer PNGs and commits one
+`replace_document` at `base_revision`, and it needs `replace: true` once the
+document carries slots, clips or textures. An existing texture with different
+bytes, or one a locked asset declares, is refused before any write, and
+identical bytes are reused. Undo restores the document while the written PNGs
+stay on disk, and under strict scoped editing `apply` is refused with
+`unscoped_write` while `preview` still reads. Only 8-bit RGB or RGBA is accepted:
+PSB, 16-bit, CMYK and greyscale answer `unsupported_format`,
+`tests/standalone-psd.mjs` holds the validated round trip.
+
 ## Diagnose, then preview
 
 Work from measurements before editing timing.
@@ -140,7 +248,7 @@ Work from measurements before editing timing.
 1. `animator_analyze` in default summary mode reports velocity and acceleration peaks, loop gaps, contact sliding and joint-limit findings for a clip. Add `thresholds` only for the checks you care about. Use `mode: "issues"` with an optional `limit` (1 to 64, default 16) for one bounded page of findings: it returns a stable `report.issues[N]` detail per entry, the `provided`/`missing` threshold coverage and `truncated`/`issues_truncated` flags, and reports `issue_metrics.available: false` with a reason when no threshold was supplied. Switch to `mode: "full"` only when you need per-node detail.
 2. `animator_sample` at specific `time_s` values shows exact node transforms, which is how you confirm a peak or a contact without guessing.
 3. Make one narrow command batch, then sample and analyze again at the same times to compare before and after. When the batch only corrects one clip's motion, add `motion_delta: { sample_count, skin?, pose?, thresholds?, contact_windows?, joint_limits? }` to the apply so the same reply carries `before_revision`, `after_revision` and one `{ detail, unit, before, after, delta }` row per existing summary metric; rows without both sides, and finding counts without thresholds, are marked `available: false` with a reason, so treat a missing row as unmeasured rather than zero.
-4. `animator_native_preview` renders a bounded grid of times or integer frames as a PNG in the tool result, so you can compare poses without describing them. It needs the native sidecar and a configured project root; omit `framing` for the document camera. Diagnostic overlays and stage screenshots have no MCP replacement, so use the editor UI for those. To audit a motion diagnostic problem, select reference frames from the full report's peaks (error-severity issue `time_s` values first, then warning issues and per-node velocity, acceleration, jerk or path-turn peaks), deduplicate, cap at 12 and sort chronologically, then pass them as `times_s`; every selected frame shows its rounded timestamp, including a single frame.
+4. `animator_native_preview` renders a bounded grid of times or integer frames as a PNG in the tool result, so you can compare poses without describing them. It needs the native sidecar and `AVENGINE_ANIMATOR_NATIVE_PREVIEW_ROOT`, and its `project` argument is relative to that root; omit `framing` for the document camera. Diagnostic overlays and stage screenshots have no MCP replacement, so use the editor UI for those. To audit a motion diagnostic problem, select reference frames from the full report's peaks (error-severity issue `time_s` values first, then warning issues and per-node velocity, acceleration, jerk or path-turn peaks), deduplicate, cap at 12 and sort chronologically, then pass them as `times_s`; every selected frame shows its rounded timestamp, including a single frame.
 5. `animator_storyboard` plans those frames for you and returns one bounded contact sheet with a compact frame map. Name the `clip`; the default plan is four equal intervals over the clip duration, with the end frame kept for a one-shot clip and the loop end dropped for a looping one. Use `start_s`/`end_s` for a window, `sample_count` (1..12), `mode: "events"` for the clip's authored events, `mode: "issues"` for the motion peaks or `mode: "representative"` to keep half the cells as evenly timed context and spend the rest on the extreme poses, timing breaks, contact transitions, loop seam and aggregated motion-report findings the measurements name, `times_s` for exact times, and `layout`/`image_budget` to bound the sheet. Each cell reports `frame` at 24 fps and a `label` like `#18 0.750s`, and the returned PNG already carries that frame number and timestamp painted on the cell in a high-contrast chip, so a sheet can be read without the frame map; `labels.geometry` reports the chip metrics and `frames[].label_chip` its rect. Any interval that is not the nominal step is marked `irregular` and painted with a `!` in warm ink on the frame line, so a peak-sampled sheet is not mistaken for a uniform grid. Keep the returned `handle` to replay the same frame map without rendering again: it is bound to that revision and expires after two minutes. A reply that reports other times or another image size than the plan is refused as `preview_mismatch`, and `image_budget` cannot exceed the transport ceilings (`max_pixels` 12 x 512 x 512, `max_bytes` 4,718,592).
 6. `animator_compare` renders two sides into one comparison sheet when the question is which of two clips, skins or before/after states reads better. Name exactly two `sides` with `clip` and an optional `skin`/`label`; `basis: "auto"` keeps shared seconds for equal durations and switches to normalized `phase` for unequal ones, and each column reports both sides' `times_s`. Use `times_s` or `phase` for explicit positions and `sample_count` (1..6) otherwise. Column headers carry frame and seconds or the percentage, row chips carry the side label and duration, and `image_budget` bounds the one returned image. A time past the shorter clip is refused rather than clamped silently; the reply names the shorter duration. Both rows render with `framing: "document"`, so one camera and one scale serve the whole sheet; the 5x7 label font paints digits, upper and lower case names and `%`, and a label it cannot paint is refused instead of painting blank.
 7. A `handle` from `animator_storyboard` also serves details from the pixels it already returned, with no new render: `detail: { kind: "crop", cell }` copies one captured cell, `cells` or `start_s`/`end_s` copies a rectangle of captured cells, `kind: "poses"` lays the anchor and `neighbors` (1..2) on each side out as a strip, and `kind: "onion"` ghosts those neighbours over the anchor in warm and cool tints. Cells keep their artwork and caption band pixel for pixel, so timing and framing match the sheet. The document must still be at the handle's revision (`handle_stale`) and the handle must not have expired, the reply is bounded by `max_bytes`, and `discovery` is a single `animator_inspect` read.
@@ -210,7 +318,7 @@ Diagnostics go to stderr, so stdout stays parseable.
 
 ## Limits
 
-Every result is bounded so one request cannot flood the channel: `animator_native_preview` keeps cells at or below 512 px per side over at most 12 cells, its sidecar reply is bounded, `animator_storyboard` and `animator_compare` image budgets cannot exceed 4,718,592 bytes, and asset files have their own byte and pixel ceilings. `animator_inspect` in summary mode and truncated `animator_select` pages keep context small. When a call reports a bound, narrow the request rather than retrying larger; the exact figures are in the [MCP guide](../../../animator/mcp/README.md).
+Every result is bounded so one request cannot flood the channel: `animator_native_preview` keeps cells at or below 512 px per side over at most 12 cells, its sidecar reply is bounded, `animator_storyboard` and `animator_compare` image budgets cannot exceed 4,718,592 bytes, an atlas region page caps `limit` at 64, `animator_project` reads at most 32 MiB per file, and `animator_psd` accepts at most 64 MiB, 512 layers, 8192 px per side and 16,777,216 pixels. `animator_inspect` in summary mode and truncated `animator_select` pages keep context small. When a call reports a bound, narrow the request rather than retrying larger; the exact figures are in the [MCP guide](../../../animator/mcp/README.md).
 
 ## Keep the session private
 

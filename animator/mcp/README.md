@@ -65,6 +65,7 @@ host sets these; no tool argument chooses the executable or the root.
 | `protocol.mjs` | JSON-RPC session, error codes, canonical tool envelope and diagnostics |
 | `protocol-stdio.mjs` | Newline framing over stdin/stdout and clean EOF exit |
 | `standalone.mjs` | In-process store over `../crates/wasm/pkg`; `createStandalone()` |
+| `generate-feedback.mjs` | Structured feedback for `animator_generate` walk cycles: the one rule the standalone layer shares, naming each binding whose generated track an enabled IK constraint re-solves so the clip stays generated and one target key is the correction (`ik_overrides_generated_binding`) |
 | `targets.mjs` | Targeted read/patch helpers and their two additive tool definitions |
 | `scope.mjs` | Bounded clip-note and clip-key pages, the authorized-layer gate over the typed selected-edit command and the strict scoped-editing policy |
 | `reach.mjs` | Closed argument, document and sample helpers for the additive `animator_reach` tool |
@@ -85,7 +86,7 @@ host sets these; no tool argument chooses the executable or the root.
 | `atlas-region-eval.mjs` | Evaluation-only comparison of blind segmentation with authored rectangles: per-part ink ownership, padding and two quarter-turn anchorings, matched, split, merge, miss and undeclared classification with ambiguity codes, pixel coverage kept apart from exact rectangle matches, page-qualified identity across a page list with repeated coordinates, explicit bound corrections, a confidence aggregate and a minimum-area recovery ladder; it imports nothing outside the two atlas modules, so it never runs in the editor, the server or a build |
 | `psd.mjs` | Standalone `animator_psd`: a bounded Node decoder for 8-bit RGB PSD with explicit PSB, 16-bit and CMYK refusals, the slot, attachment and texture document shape preview or one revisioned replacement applies, and atomic layer PNG writes under the shared project guards; `tests/standalone-psd.mjs` checks it over real stdio. |
 | `frame-selection.mjs` | Representative frame selection for `animator_storyboard`: category mapping over summary peaks, motion-report findings and contact windows, an even-context reservation and a bounded cell budget |
-| `tools.json` | The single copy of the twenty-three `tools/list` definitions |
+| `tools.json` | The single copy of the twenty-five `tools/list` definitions, the canonical inventory in [Tools](#tools) |
 | `tests/` | Node test suites, including the optional external-oracle parity check |
 
 The owner factory resolves to `{ call(name, args), close() }`, where
@@ -1578,7 +1579,7 @@ same patch again at the revision it produced restores the original pose without
 an undo.
 
 The whole round trip, including the stale preview and both swap paths, is
-exercised by `tests/standalone-preview-rollback.mjs` (see [Tests](#tests)).
+exercised by `node --test animator/mcp/tests/standalone-preview-rollback.mjs`.
 
 ## Reaching an IK target
 
@@ -3231,7 +3232,7 @@ offsets in the same revision.
 Three more `Command` variants edit the rest geometry of one existing mesh
 attachment through the same `animator_apply` route. Fields, topology rules,
 deform-track updates, lock behavior and errors are specified in
-[`../crates/document/README.md#mesh-vertex-editing`](../crates/document/README.md#mesh-vertex-editing).
+[`../crates/document/README.md#mesh-vertex-and-diagonal-editing`](../crates/document/README.md#mesh-vertex-and-diagonal-editing).
 Each call stages one document clone, commits one revision and one undo state,
 and a rejected call leaves document, revision and history untouched; a `batch`
 of them is still one revision. A direct edit on a `linked_mesh` is
@@ -3682,7 +3683,7 @@ Two more `Command` variants move one two-bone chain between IK and FK at a
 single frame through the same `animator_apply` route. The solver, the influence
 resolution and the command contract are specified in
 [`../crates/runtime/README.md`](../crates/runtime/README.md) and
-[`../crates/document/README.md#two-bone-ikfk-switching`](../crates/document/README.md#two-bone-ikfk-switching).
+[`../crates/document/README.md#switching-a-two-bone-chain-between-ik-and-fk`](../crates/document/README.md#switching-a-two-bone-chain-between-ik-and-fk).
 
 | `type` | fields |
 | --- | --- |
@@ -4026,8 +4027,7 @@ reads the same record from project files, under the same
 `AVENGINE_ANIMATOR_MCP_PROJECT_ROOT` guard and the same relative-path rules as
 `animator_project` and `animator_assets`. `pages`, `regions`, `suggest` and
 `preview` are read-only: no document is opened, no revision moves, and no rig
-snapshot is returned.
-returned. `links` reads the already-open document with one read-only
+snapshot is returned. `links` reads the already-open document with one read-only
 `animator_inspect` snapshot and never writes a revision either. `apply` authors
 one record and, when `placements` name attachments, writes them through the
 shared command layer at the caller's `base_revision`.
@@ -4330,3 +4330,52 @@ The fixture, page and correction numbers are asserted by
 `atlas-region-eval.test.mjs`; the sheets already under
 `runs/atlas-suggestions` stay byte-identical, since the new fixtures write new
 file names.
+
+## Photoshop layers without a browser
+
+`animator_psd { operation, path }` is standalone-only and, like
+`animator_project`, `animator_assets` and `animator_atlas`, off until
+`AVENGINE_ANIMATOR_MCP_PROJECT_ROOT` names an absolute folder. `path` is
+project-relative under the same containment rules, so an escape answers
+`path_escape` and an unset root is `no_project`.
+
+The decoder is a bounded Node port of `animator/editor/src/psd/read.ts`, and
+`psdDocument` a port of `animator/editor/src/psd/project.ts`, so a standalone
+import and a browser import produce the same shape: one slot and one image
+attachment per importable layer, in a schema v2 document that keeps each
+layer's bounds, opacity, blend key, visibility and stacking order.
+
+- `preview` reports the canvas, every importable layer, the texture each would
+  become, the document `apply` would commit, and the `gaps` the document cannot
+  express, counted per code: `adjustment`, `effects`, `mask`, `clipping`,
+  `group`, `hidden`, `empty`, `compression` and `blend`. It writes nothing and
+  never changes the revision.
+- `apply` writes the layer PNGs atomically and then commits the document as one
+  `animator_apply` `replace_document` at `base_revision`, so one undo restores
+  the previous document. A document that already carries slots, clips or
+  textures is replaced only with `replace: true`; without that consent the call
+  is refused with `confirmation_required` before the PSD is decoded or a byte is
+  written, and a stale `base_revision` is `revision_conflict` with `expected` and
+  `actual`.
+- An existing texture file with different bytes is `file_exists` before any
+  byte is written, a locked asset is `invalid_argument` naming the asset to
+  unlock, and a byte-identical file is reused instead of rewritten. A failure
+  part-way through the file writes is rolled back, and an unwritable target is
+  `write_failed`.
+- `animator_undo` restores the document but the written layer PNGs stay on disk,
+  because a document step never owns file bytes; a redo re-declares those same
+  textures without rewriting them, and neither removes a texture the previous
+  document declared.
+- Strict scoped editing (`AVENGINE_ANIMATOR_MCP_SCOPED_EDITING=1`) refuses
+  `apply` with `unscoped_write` before the file or the store is touched; a
+  preview stays available because it only reads.
+
+Accepted input is 8-bit RGB or RGBA with raw or PackBits channels. PSB, 16-bit,
+CMYK, greyscale, a non-PSD file and a canvas beyond the pixel bounds all answer
+`unsupported_format`, a truncated or damaged file is `malformed_psd`, and a file
+with no importable layer is `no_layers`. Limits: 64 MiB per file, 512 layers,
+8192 pixels per side, 16 777 216 pixels on the canvas and the same total across
+the imported layers, and an optional `name` of at most 128 characters, refused
+as `invalid_argument` above that.
+`tests/standalone-psd.mjs` covers the round trip over real stdio against an
+independently built fixture, and the browser side stays in `animator/editor/tests`.
