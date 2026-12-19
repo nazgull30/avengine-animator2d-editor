@@ -64,6 +64,8 @@ node --test reference/projects.test.mjs
 node --test reference/review.test.mjs
 node --test animator/mcp/tests/standalone-native-preview.mjs
 node --test animator/mcp/tests/standalone-motion-library.mjs
+node --test animator/mcp/tests/standalone-review-cost.mjs
+node --test animator/mcp/tests/standalone-review-cost-real.mjs
 export CARGO_TARGET_DIR="$PWD/runs/animator/target"
 cargo test --locked --manifest-path animator/Cargo.toml
 cargo test --offline --manifest-path consumers/native-preview/Cargo.toml

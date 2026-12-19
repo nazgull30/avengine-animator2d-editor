@@ -329,13 +329,16 @@ async function readIndex(directory) {
  * @param {number} revision Index revision the caller read.
  * @returns {Promise<number>} Revision of the written index.
  */
-async function writeIndex(directory, entries, revision) {
+async function writeIndex(directory, entries, revision, hooks = {}) {
   const current = await readIndex(directory);
   if (current.revision !== revision) {
     throw new LibraryError("conflict", "the index changed while it was being written; list it again", {
       expected: revision,
       actual: current.revision,
     });
+  }
+  if (typeof hooks.beforeIndexWrite === "function") {
+    await hooks.beforeIndexWrite({ directory, entries, revision });
   }
   const body = {
     record_version: MOTION_LIBRARY_SCHEMA_VERSION,
@@ -467,7 +470,7 @@ async function saveEntry(directory, input, options) {
 async function saveEntryLocked(
   directory,
   input,
-  { overwrite = false, expected_updated_at, generated_id = false, now = Date.now() },
+  { overwrite = false, expected_updated_at, generated_id = false, now = Date.now(), hooks = {} },
 ) {
   const index = await readIndex(directory);
   const labelKey = input.label.trim().toLowerCase();
@@ -554,7 +557,7 @@ async function saveEntryLocked(
       replaced === null
         ? [...index.entries, entry]
         : index.entries.map((item) => (item.id === replaced.id ? entry : item));
-    const revision = await writeIndex(directory, entries, index.revision);
+    const revision = await writeIndex(directory, entries, index.revision, hooks);
     return {
       entry: publicEntry(entry),
       created: replaced === null,
@@ -1077,10 +1080,16 @@ function textResult(body, isError) {
  * clip as one `replace_document` at that same revision.
  *
  * @param {{call: Function, close?: Function}} owner Document owner.
- * @param {{mode?: 'standalone'|'bridge', env?: Record<string, string|undefined>}} [options]
+ * @param {{mode?: 'standalone'|'bridge', env?: Record<string, string|undefined>, hooks?: {beforeIndexWrite?: Function}}} [options]
+ *   `hooks.beforeIndexWrite` is a test seam: it runs inside the index write,
+ *   after the conflict check and before the rename, so a throwing hook exercises
+ *   the payload restore path deterministically. Production callers omit it.
  * @returns {{call: Function, close?: Function}}
  */
-export function composeMotionLibrary(owner, { mode = "standalone", env = process.env } = {}) {
+export function composeMotionLibrary(
+  owner,
+  { mode = "standalone", env = process.env, hooks = {} } = {},
+) {
   if (owner === null || typeof owner !== "object" || typeof owner.call !== "function") {
     throw new TypeError("composeMotionLibrary(owner) requires an owner with { call }");
   }
@@ -1252,6 +1261,7 @@ export function composeMotionLibrary(owner, { mode = "standalone", env = process
         overwrite: request.overwrite === true,
         expected_updated_at: request.expected_updated_at,
         generated_id: request.generated_id === true,
+        hooks,
       },
     );
     return textResult(
@@ -1470,6 +1480,7 @@ export function composeMotionLibrary(owner, { mode = "standalone", env = process
         directory,
         index.entries.filter((item) => item.id !== entry.id),
         index.revision,
+        hooks,
       );
       return { entry, libraryRevision: next };
     });

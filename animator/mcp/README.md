@@ -33,11 +33,16 @@ bridge mode resolves the same scope from the editor selection instead.
 `AVENGINE_ANIMATOR_MCP_SCOPED_EDITING=1` (or `true`) is the host's explicit
 opt-in to strict scoped editing: every write that cannot be proven inside that
 clip and mask is then refused before the store is touched.
-`AVENGINE_ANIMATOR_NATIVE_PREVIEW` names the absolute prebuilt native preview
-sidecar and `AVENGINE_ANIMATOR_NATIVE_PREVIEW_ROOT` the absolute allowed project
-root; when both are set, standalone `animator_native_preview` renders the
-current private document without a browser. `AVENGINE_ANIMATOR_NATIVE_PREVIEW_TIMEOUT_MS`
-optionally bounds one render between 1 and 120000 ms (default 20000), and
+`AVENGINE_ANIMATOR_NATIVE_PREVIEW` optionally names the absolute prebuilt native
+preview sidecar and `AVENGINE_ANIMATOR_NATIVE_PREVIEW_ROOT` the absolute allowed
+project root; with that root, standalone `animator_native_preview` renders the
+current private document without a browser. When the binary variable is unset,
+discovery looks only at this install's own build outputs
+(`runs/target/{debug,release}`, `target/{debug,release}` and the consumer's
+`target`) and then `PATH`, never at a tool argument or the current directory.
+Defining it, even as an empty string, is an explicit host decision that skips
+discovery. `AVENGINE_ANIMATOR_NATIVE_PREVIEW_TIMEOUT_MS` optionally bounds one
+render between 1 and 120000 ms (default 20000), and
 `AVENGINE_ANIMATOR_NATIVE_PREVIEW_BACKEND` selects `metal` (default),
 `primary`, `vulkan`, `dx12` or `gl` in the sidecar's host environment. Only the
 host sets these; no tool argument chooses the executable or the root.
@@ -56,6 +61,7 @@ host sets these; no tool argument chooses the executable or the root.
 | `preview.mjs` | Bounded document diff for `animator_apply { preview: true }` and the two-proposal sample comparison |
 | `native-preview.mjs` | Standalone-only `animator_native_preview`: strict arguments, allowed-root containment and the prebuilt Rust sidecar |
 | `motion-library.mjs` | Standalone-only `animator_motion_library`: the root-contained, lock-serialised snapshot store, joint-map suggestion and the retarget transfer composed over the document tools |
+| `native-preview-discovery.mjs` | Sidecar discovery, the explicit override and the `{"capabilities": true}` probe: `resolveSidecar`, `describeNativePreview` and the diagnostics CLI |
 | `storyboard.mjs` | `animator_storyboard`: pure frame-map planning, image budget and the revision-bound handle over either preview owner |
 | `comparison.mjs` | `animator_compare`: synchronized two-row planning, header/footer labelling and the bounded sheet over either preview owner |
 | `storyboard-detail.mjs` | `animator_storyboard` details: a crop, neighbouring poses or an onion skin copied out of one stored sheet capture without rendering again |
@@ -762,6 +768,25 @@ sheet's own cells and checks that an edited document and an unknown handle are
 refused; it measured a one-cell render at 14,538 B and 350.6 ms against the
 17.7 ms crop. Wall clock varies, and the native lines above replay the same
 detail from one sidecar sheet without spawning it again.
+
+## Review cost budgets
+
+One review pass can sweep every frame, look at one storyboard sheet, read a few
+bounded pages or preview one diff. [Review cost budgets](review-costs.md) measures
+what each of those choices costs through the tools on this page — client calls,
+internal reads, text bytes, image bytes, cached replay, retries and discovery —
+and fixes the measurement as a regression budget that
+`node --test animator/mcp/tests/standalone-review-cost.mjs` enforces. No model or
+paid API is started; provider usage stays unmeasured and separate from the
+text-only token estimates. The same guide also covers a real-artwork pass over a
+scratch copy of the Orbit project: the native preview sidecar renders ten
+authored clips and the harness weighs one preview per frame against one sheet at
+the same eight timestamps, then writes the blinded Astra review samples and a
+separate answer key under `runs/`. Run it with
+`node animator/mcp/tests/review-cost-real-artwork.mjs` after building
+`consumers/native-preview`; the check
+`node --test animator/mcp/tests/standalone-review-cost-real.mjs` skips cleanly
+when the sidecar is absent.
 
 ## Comparing two sides of one document
 
@@ -3377,15 +3402,21 @@ an absolute project or a symlink that resolves outside the allowed root is
 `unsafe_asset` and the sidecar never starts. There is no Chromium fallback in
 a private session.
 
+The same sidecar backs `animator_storyboard` and `animator_compare`, because
+their planners forward to whichever preview owner the mode already has. A
+sidecar found by discovery is used by all three, so one build serves a
+standalone sheet, a comparison and a storyboard without per-tool
+configuration.
+
 Build the sidecar once from the repository root (it is not built implicitly by
-the Node server, which never runs Cargo):
+the Node server, which never runs Cargo). Once it exists at
+`runs/target/debug`, no binary variable is needed:
 
 ```sh
 export CARGO_TARGET_DIR="$PWD/runs/target" CARGO_BUILD_JOBS=2 CARGO_INCREMENTAL=0
 cargo build --offline --manifest-path consumers/native-preview/Cargo.toml
-AVENGINE_ANIMATOR_NATIVE_PREVIEW="$PWD/runs/target/debug/avengine-animator-native-preview" \
 AVENGINE_ANIMATOR_NATIVE_PREVIEW_ROOT="$PWD/examples" \
-node animator/mcp/server.mjs
+  node animator/mcp/server.mjs
 ```
 
 ### Standalone motion library
@@ -3470,6 +3501,25 @@ active source modifier stack needs `bake_fps`, which bakes a scratch copy at tha
 rate, and an enabled target stack needs `target_stack` (`live` or `suppress`),
 exactly as in the bridged tool. Both cases report `retarget_error` with the
 runtime's own `kind` when the caller leaves them out.
+
+Check discovery, the override and the live capability of one host without
+rendering a frame or reading a project:
+
+```sh
+node animator/mcp/native-preview-discovery.mjs
+node animator/mcp/native-preview-discovery.mjs --no-probe
+```
+
+The command prints one JSON object: `sidecar` (`binary`, `source` of
+`override`, `build` or `path`, and the paths that were searched), then
+`configuration` (whether an override was set, the root and whether it is a
+readable directory, the timeout and its error, and the backend family), then
+`capabilities` with the sidecar's protocol revision, limits, framings and the
+adapters the configured backend enumerates without creating a device. `--no-probe`
+answers `capabilities: null`; the exit code is `0` only when a sidecar was
+found and answered. The probe request is the trusted
+`{"capabilities": true}` body on the sidecar's stdin, so it never renders and
+never starts a browser, a launcher server or Playwright.
 
 ### Bridge-only preview tool
 
@@ -3670,6 +3720,7 @@ node --test animator/mcp/tests/standalone-motion-report.mjs # aggregated report 
 node --test animator/mcp/tests/standalone-motion-intents.mjs # composed smooth, reduce, retime, pin, mirror, anticipation and follow-through over real WASM
 node --test animator/mcp/tests/standalone-preview-rollback.mjs # documented inspect, preview, commit and rollback round trip
 node --test animator/mcp/tests/standalone-native-preview.mjs # native preview arguments, containment, failures, immutable store and stdio dispatch
+node --test animator/mcp/tests/native-preview-discovery.mjs # sidecar discovery, explicit override, capability diagnostics and a real textured PNG through stdio (needs the built sidecar for its render step)
 node --test animator/mcp/tests/standalone-storyboard.mjs # storyboard frames, budgets, event/issue sampling and handle expiry
 node --test animator/mcp/tests/standalone-storyboard-detail.mjs # detail crop, poses and onion from a stored sheet, staleness and bounds
 node --test animator/mcp/tests/standalone-storyboard-representative.mjs # representative selection, context reservation, categories and budgets over real WASM

@@ -1,0 +1,272 @@
+{
+  "format": 1,
+  "note": "Measured review cost on one rig and one brief. Every budget is the measurement with a tenth plus 256 B of byte headroom and no call, image or retry headroom; regenerate with REVIEW_COST_UPDATE=1 and review the diff.",
+  "brief": {
+    "document": "flawed",
+    "clip": "limb_collapse",
+    "skin": "bench",
+    "fps": 24,
+    "first_frame": 0,
+    "last_frame": 24,
+    "cell_px": 256,
+    "storyboard": {
+      "mode": "representative",
+      "sample_count": 8,
+      "layout": {
+        "columns": 4,
+        "cell_width": 256,
+        "cell_height": 256
+      }
+    }
+  },
+  "discovery": {
+    "tool_count": 24,
+    "schema_bytes": 84038
+  },
+  "workflows": {
+    "per_frame": {
+      "measured": {
+        "client_calls": 25,
+        "internal_calls": 0,
+        "retries": 0,
+        "failed_calls": 0,
+        "image_count": 25,
+        "image_wire_bytes": 3185468,
+        "image_png_bytes": 2389073,
+        "text_in_bytes": 3276,
+        "text_out_bytes": 1251,
+        "internal_text_bytes": 0
+      },
+      "budget": {
+        "client_calls": 25,
+        "internal_calls": 0,
+        "retries": 0,
+        "failed_calls": 0,
+        "image_count": 25,
+        "text_in_bytes": 3860,
+        "text_out_bytes": 1633,
+        "internal_text_bytes": 256,
+        "image_wire_bytes": 3504271,
+        "image_png_bytes": 2628237
+      }
+    },
+    "storyboard": {
+      "measured": {
+        "client_calls": 1,
+        "internal_calls": 4,
+        "retries": 0,
+        "failed_calls": 0,
+        "image_count": 1,
+        "image_wire_bytes": 277444,
+        "image_png_bytes": 208081,
+        "text_in_bytes": 157,
+        "text_out_bytes": 3620,
+        "internal_text_bytes": 3592
+      },
+      "budget": {
+        "client_calls": 1,
+        "internal_calls": 4,
+        "retries": 0,
+        "failed_calls": 0,
+        "image_count": 1,
+        "text_in_bytes": 429,
+        "text_out_bytes": 4239,
+        "internal_text_bytes": 4208,
+        "image_wire_bytes": 305445,
+        "image_png_bytes": 229146
+      }
+    },
+    "storyboard_replay": {
+      "measured": {
+        "client_calls": 1,
+        "internal_calls": 1,
+        "retries": 0,
+        "failed_calls": 0,
+        "image_count": 0,
+        "image_wire_bytes": 0,
+        "image_png_bytes": 0,
+        "text_in_bytes": 26,
+        "text_out_bytes": 3596,
+        "internal_text_bytes": 471
+      },
+      "budget": {
+        "client_calls": 1,
+        "internal_calls": 1,
+        "retries": 0,
+        "failed_calls": 0,
+        "image_count": 0,
+        "text_in_bytes": 285,
+        "text_out_bytes": 4212,
+        "internal_text_bytes": 775,
+        "image_wire_bytes": 0,
+        "image_png_bytes": 0
+      }
+    },
+    "focused_inspection": {
+      "measured": {
+        "client_calls": 3,
+        "internal_calls": 0,
+        "retries": 0,
+        "failed_calls": 0,
+        "image_count": 0,
+        "image_wire_bytes": 0,
+        "image_png_bytes": 0,
+        "text_in_bytes": 145,
+        "text_out_bytes": 2456,
+        "internal_text_bytes": 0
+      },
+      "budget": {
+        "client_calls": 3,
+        "internal_calls": 0,
+        "retries": 0,
+        "failed_calls": 0,
+        "image_count": 0,
+        "text_in_bytes": 416,
+        "text_out_bytes": 2958,
+        "internal_text_bytes": 256,
+        "image_wire_bytes": 0,
+        "image_png_bytes": 0
+      }
+    },
+    "revision_summary": {
+      "measured": {
+        "client_calls": 2,
+        "internal_calls": 0,
+        "retries": 0,
+        "failed_calls": 0,
+        "image_count": 0,
+        "image_wire_bytes": 0,
+        "image_png_bytes": 0,
+        "text_in_bytes": 203,
+        "text_out_bytes": 807,
+        "internal_text_bytes": 0
+      },
+      "budget": {
+        "client_calls": 2,
+        "internal_calls": 0,
+        "retries": 0,
+        "failed_calls": 0,
+        "image_count": 0,
+        "text_in_bytes": 480,
+        "text_out_bytes": 1144,
+        "internal_text_bytes": 256,
+        "image_wire_bytes": 0,
+        "image_png_bytes": 0
+      }
+    },
+    "retry_probe": {
+      "measured": {
+        "client_calls": 2,
+        "internal_calls": 0,
+        "retries": 1,
+        "failed_calls": 1,
+        "image_count": 0,
+        "image_wire_bytes": 0,
+        "image_png_bytes": 0,
+        "text_in_bytes": 370,
+        "text_out_bytes": 596,
+        "internal_text_bytes": 0
+      },
+      "budget": {
+        "client_calls": 2,
+        "internal_calls": 0,
+        "retries": 1,
+        "failed_calls": 1,
+        "image_count": 0,
+        "text_in_bytes": 664,
+        "text_out_bytes": 912,
+        "internal_text_bytes": 256,
+        "image_wire_bytes": 0,
+        "image_png_bytes": 0
+      }
+    },
+    "reviewer_signal": {
+      "measured": {
+        "client_calls": 7,
+        "internal_calls": 0,
+        "retries": 0,
+        "failed_calls": 0,
+        "image_count": 0,
+        "image_wire_bytes": 0,
+        "image_png_bytes": 0,
+        "text_in_bytes": 28135,
+        "text_out_bytes": 12315,
+        "internal_text_bytes": 0
+      },
+      "budget": {
+        "client_calls": 7,
+        "internal_calls": 0,
+        "retries": 0,
+        "failed_calls": 0,
+        "image_count": 0,
+        "text_in_bytes": 31205,
+        "text_out_bytes": 13803,
+        "internal_text_bytes": 256,
+        "image_wire_bytes": 0,
+        "image_png_bytes": 0
+      }
+    }
+  },
+  "signal": {
+    "timing": {
+      "detected": [
+        "loop_gap",
+        "loop_velocity"
+      ],
+      "expected": [
+        "loop_gap",
+        "loop_velocity"
+      ],
+      "ok": true,
+      "findings": 3,
+      "affected_frames": 1
+    },
+    "silhouette": {
+      "detected": [
+        "ground_penetration",
+        "joint_break",
+        "speed_spike"
+      ],
+      "expected": [
+        "ground_penetration",
+        "joint_break"
+      ],
+      "ok": true,
+      "findings": 4,
+      "affected_frames": 2
+    },
+    "contact": {
+      "detected": [
+        "foot_slide"
+      ],
+      "expected": [
+        "foot_slide"
+      ],
+      "ok": true,
+      "findings": 1,
+      "affected_frames": 1
+    },
+    "accent": {
+      "defect_findings": 0,
+      "defect_clean": true,
+      "polish_findings": 9,
+      "intentional_findings": 9,
+      "stylized": true,
+      "reasons": [
+        "authored snap accent",
+        "the pop enters faster than it leaves"
+      ],
+      "preserved": true
+    }
+  },
+  "estimates": {
+    "setup": 3656,
+    "per_frame": 1132,
+    "storyboard": 945,
+    "storyboard_replay": 906,
+    "focused_inspection": 651,
+    "revision_summary": 253,
+    "retry_probe": 242,
+    "reviewer_signal": 10113
+  }
+}

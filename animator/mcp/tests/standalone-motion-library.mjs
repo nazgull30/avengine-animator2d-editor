@@ -21,7 +21,10 @@
 //      are reported as `retarget_error` without writing, and the documented
 //      `bake_fps` and `target_stack` switches make them transferable;
 //   7. two separate server processes share one root, so a save in the first is
-//      visible to the second over plain stdio.
+//      visible to the second over plain stdio;
+//   8. a deterministic fault in the index write restores the payload it replaced
+//      or removes the one it added, so a retried save and a reopened store see
+//      one state.
 //
 // Run with: node --test animator/mcp/tests/standalone-motion-library.mjs
 
@@ -224,6 +227,7 @@ async function open(options = {}) {
   const tools = composeMotionLibrary(owner, {
     mode: "standalone",
     env: { AVENGINE_ANIMATOR_MCP_PROJECT_ROOT: root },
+    ...(options.hooks === undefined ? {} : { hooks: options.hooks }),
   });
   return {
     root,
@@ -1003,6 +1007,88 @@ describe("standalone motion library", () => {
       );
       assert.equal(read.ok, true);
       assert.equal(read.entry.updated_at, first.updated_at);
+    } finally {
+      await surface.close();
+    }
+  });
+
+  test("restores the replaced payload when the index write fails", async () => {
+    let fault = null;
+    const surface = await open({
+      hooks: {
+        beforeIndexWrite: async () => {
+          if (fault !== null) throw new Error(fault);
+        },
+      },
+    });
+    try {
+      await load(surface, SOURCE);
+      const first = await save(surface, { base_revision: 0, label: "Studio Walk", clip: "walk" });
+      const payload = join(
+        surface.root,
+        ".animator",
+        "motion-library",
+        "payloads",
+        `${first.id}.json`,
+      );
+      const stored = await readFile(payload, "utf8");
+      // A different open document makes the replacement payload differ, so a
+      // restored file is distinguishable from the bytes the fault left behind.
+      const targetRevision = await load(surface, TARGET);
+
+      fault = "injected index write failure";
+      const replaced = bodyOf(
+        await surface.library({
+          action: "save",
+          base_revision: targetRevision,
+          label: "Studio Walk",
+          clip: "idle",
+          overwrite: true,
+          expected_updated_at: first.updated_at,
+        }),
+      );
+      assert.equal(replaced.ok, false);
+      assert.equal(replaced.error.code, "library_error");
+      assert.equal(await readFile(payload, "utf8"), stored, "the replaced payload is restored");
+
+      fault = "injected index write failure";
+      const added = bodyOf(
+        await surface.library({
+          action: "save",
+          base_revision: targetRevision,
+          label: "Injected",
+          clip: "idle",
+          id: "injected-fault",
+        }),
+      );
+      assert.equal(added.ok, false);
+      assert.equal(added.error.code, "library_error");
+      assert.deepEqual(
+        (await payloadsOf(surface.root)).sort(),
+        [`${first.id}.json`],
+        "the payload of a failed new entry is removed",
+      );
+
+      fault = null;
+      const listed = bodyOf(await surface.library({ action: "list" }));
+      assert.equal(listed.total, 1);
+      assert.equal(listed.entries[0].clip_id, "walk");
+      assert.equal(listed.entries[0].updated_at, first.updated_at);
+      const read = bodyOf(
+        await surface.library({ action: "read", id: first.id, include_document: true }),
+      );
+      assert.equal(read.ok, true);
+      assert.ok(read.document.ron.includes("source_rig"), "the stored source text survived");
+
+      const retried = await save(surface, {
+        base_revision: targetRevision,
+        label: "Studio Walk",
+        clip: "idle",
+        overwrite: true,
+        expected_updated_at: first.updated_at,
+      });
+      assert.ok(retried.updated_at > first.updated_at);
+      assert.equal(bodyOf(await surface.library({ action: "list" })).total, 1);
     } finally {
       await surface.close();
     }

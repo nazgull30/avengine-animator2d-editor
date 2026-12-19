@@ -503,10 +503,11 @@ test("archive extracts under a path with spaces and the standalone MCP answers",
       ]);
       assert.equal(answer[0].result.serverInfo.name, "avengine-animator-mcp");
       // Standalone mode advertises the nine document tools, the two additive
-      // target tools, the three shared checkpoint, reach and variant tools and
-      // the standalone native preview; the six bridge-only tools belong to the
+      // target tools, the three shared checkpoint, reach and variant tools, the
+      // standalone native preview, the file-backed motion library and the
+      // storyboard and comparison tools; the six bridge-only tools belong to the
       // live-browser transport.
-      assert.equal(answer[1].result.tools.length, 15);
+      assert.equal(answer[1].result.tools.length, 18);
     } finally {
       await rm(plainParent, { recursive: true, force: true });
     }
