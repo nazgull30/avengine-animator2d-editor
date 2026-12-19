@@ -10,7 +10,7 @@
 import React from "react";
 import { createRoot } from "react-dom/client";
 import "../src/style.css";
-import { ImageAssets } from "../src/imageAssets";
+import { adoptAssetRenames, ImageAssets } from "../src/imageAssets";
 import { AtlasViewer } from "../src/projectUi/AtlasViewer";
 import { createAnimatorSession } from "../src/session";
 import rig from "./fixtures/textured/rig.json";
@@ -19,8 +19,15 @@ let images = new ImageAssets();
 let viewerRoot;
 let session;
 let history = { undo: 0, redo: 0 };
+let knownTextures = {};
 const hosts = new Map();
 const lockRequests = [];
+/** Keep the bound bytes with a renamed asset, as the editor does per write. */
+function syncTextures() {
+  const next = session.snapshot().document.textures ?? {};
+  adoptAssetRenames(images, knownTextures, next);
+  knownTextures = next;
+}
 
 function host(name) {
   let element = hosts.get(name);
@@ -58,6 +65,7 @@ window.fixture = {
   async load() {
     session = await createAnimatorSession();
     session.loadJson(JSON.stringify(rig));
+    knownTextures = session.snapshot().document.textures ?? {};
     await images.load(
       "body",
       await sheet(pageWidth, pageHeight, (context) => {
@@ -107,6 +115,7 @@ window.fixture = {
     }
     history.undo += 1;
     history.redo = 0;
+    syncTextures();
     // The editor republishes the project after every write, which re-renders
     // the viewer with a fresh snapshot; mounting again is the same step.
     if (viewerRoot) this.mount();
@@ -135,12 +144,14 @@ window.fixture = {
             session.undo(session.revision);
             history.undo = Math.max(0, history.undo - 1);
             history.redo += 1;
+            syncTextures();
             window.fixture.mount();
           },
           redo: () => {
             session.redo(session.revision);
             history.redo = Math.max(0, history.redo - 1);
             history.undo += 1;
+            syncTextures();
             window.fixture.mount();
           },
           canUndo: history.undo > 0,
@@ -172,6 +183,21 @@ window.fixture = {
       draft: canvas.dataset.draft ?? "",
     };
   },
+  /**
+   * Straight RGBA of one page pixel as the stage actually painted it. The
+   * dataset view is in CSS pixels, so the device-pixel ratio is applied
+   * before reading the backing canvas.
+   */
+  stagePixel(pageX, pageY) {
+    const canvas = document.querySelector(".atlasViewerStage canvas");
+    const [zoom, x, y] = canvas.dataset.view.split(",").map(Number);
+    const ratio = canvas.width / canvas.clientWidth;
+    const px = Math.floor((x + (pageX + 0.5) * zoom) * ratio);
+    const py = Math.floor((y + (pageY + 0.5) * zoom) * ratio);
+    return [
+      ...canvas.getContext("2d").getImageData(px, py, 1, 1).data,
+    ];
+  },
   revision() {
     return session.revision;
   },
@@ -197,6 +223,7 @@ window.fixture = {
     return createAnimatorSession().then((fresh) => {
       session = fresh;
       session.loadJson(text);
+      knownTextures = session.snapshot().document.textures ?? {};
       window.fixture.mount();
       return { revision: session.revision, bytes: session.exportJson().document };
     });
@@ -220,6 +247,23 @@ window.fixture = {
   },
   textureKeys() {
     return Object.keys(session.snapshot().document.textures ?? {}).sort();
+  },
+  /** Decoded size and exact bound bytes of one asset, or why it has none. */
+  boundImage(id) {
+    const file = images.file(id);
+    const view = images.view(id);
+    return typeof view === "string"
+      ? { problem: view, bytes: file ? file.size : 0 }
+      : {
+          width: view.width,
+          height: view.height,
+          bytes: file ? file.size : 0,
+          type: file?.type ?? "",
+        };
+  },
+  /** Asset ids the browser holds decoded bytes for. */
+  boundAssets() {
+    return images.ids();
   },
   setLanguage(language) {
     localStorage.setItem("avengine.animator.help.language", language);

@@ -10,7 +10,7 @@ import { newRig } from "./RigSetup";
 import { Shortcuts } from "./shortcuts/Shortcuts";
 import { Help } from "./help/Help";
 import { CharacterPicker, exampleLabel } from "./CharacterPicker";
-import type { ImageAssets } from "./imageAssets";
+import { adoptAssetRenames, type ImageAssets } from "./imageAssets";
 import { ProjectMenu } from "./projectUi/ProjectMenu";
 import { ProjectLoading, type LoadingState } from "./projectUi/Loading";
 import { AtlasDialog } from "./projectUi/AtlasDialog";
@@ -171,16 +171,30 @@ export function ProjectFiles({
   // honest without a second history, and every change republishes this file so
   // the viewer re-reads the snapshot and keeps its selection.
   const atlasHistory = useRef({ undo: 0, redo: 0 });
+  // Textures map before the last atlas write, so an asset rename can move the
+  // browser binding to the new id without re-reading unchanged bytes.
+  const atlasTextures = useRef<Readonly<Record<string, string>>>(
+    session.snapshot().document.textures ?? {},
+  );
   const [atlasHistoryState, setAtlasHistoryState] = useState({
     undo: false,
     redo: false,
   });
+  // A new project starts from its own textures; no rename crosses projects.
+  useEffect(() => {
+    atlasTextures.current = session.snapshot().document.textures ?? {};
+  }, [session]);
   const atlasEditApi = useMemo<AtlasViewerEdit>(() => {
     const sync = () =>
       setAtlasHistoryState({
         undo: atlasHistory.current.undo > 0,
         redo: atlasHistory.current.redo > 0,
       });
+    const publish = () => {
+      const next = session.snapshot().document.textures ?? {};
+      adoptAssetRenames(registry, atlasTextures.current, next);
+      atlasTextures.current = next;
+    };
     return {
       apply(command: Command) {
         try {
@@ -193,6 +207,7 @@ export function ProjectFiles({
         }
         atlasHistory.current.undo += 1;
         atlasHistory.current.redo = 0;
+        publish();
         sync();
         return { ok: true as const };
       },
@@ -206,6 +221,7 @@ export function ProjectFiles({
         }
         atlasHistory.current.undo = Math.max(0, atlasHistory.current.undo - 1);
         atlasHistory.current.redo += 1;
+        publish();
         sync();
       },
       redo() {
@@ -218,6 +234,7 @@ export function ProjectFiles({
         }
         atlasHistory.current.redo = Math.max(0, atlasHistory.current.redo - 1);
         atlasHistory.current.undo += 1;
+        publish();
         sync();
       },
       get canUndo() {

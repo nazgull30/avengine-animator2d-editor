@@ -140,8 +140,8 @@ const COPY = {
   loadedTarget: { en: "Target", ru: "Цель" },
   loadedRegions: { en: "Regions", ru: "Области" },
   recordOutside: {
-    en: "The packed record stays a file you opened: the document stores the placed regions, not the sheet record, so undo removes the placements and the preview file stays here to re-apply.",
-    ru: "Упакованная запись остаётся открытым файлом: документ хранит размещённые области, а не запись листа, поэтому отмена убирает размещения, а файл остаётся здесь для повторного применения.",
+    en: "The packed record stays a file you opened: the document stores the placed regions, not the sheet record. Applying an import consumes the preview, so open the file again to apply it or another record; undo still removes the placements.",
+    ru: "Упакованная запись остаётся открытым файлом: документ хранит размещённые области, а не запись листа. Применение импорта расходует предпросмотр, поэтому откройте файл заново, чтобы применить его снова или взять другую запись; отмена по-прежнему убирает размещения.",
   },
   import: { en: "Import metadata", ru: "Импорт метаданных" },
   importHint: {

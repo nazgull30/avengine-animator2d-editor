@@ -617,6 +617,29 @@ test("atlas regions are drawn, adjusted, cropped, renamed and imported", async (
     await dialog
       .getByRole("option", { name: /Body Image/ })
       .waitFor();
+    /**
+     * A deterministic sample: fit the page first, so a rename or a history
+     * step that recentres the view cannot turn the comparison into a no-op.
+     */
+    async function fittedGreen() {
+      await dialog.getByRole("button", { name: "Fit page" }).click();
+      await page.evaluate(
+        () =>
+          new Promise((resolve) =>
+            requestAnimationFrame(() => requestAnimationFrame(resolve)),
+          ),
+      );
+      const pixel = await page.evaluate(() => window.fixture.stagePixel(48, 14));
+      return pixel;
+    }
+    const spotBefore = await fittedGreen();
+    assert.equal(spotBefore[3], 255, "the page pixel is opaque before the rename");
+    assert.ok(
+      spotBefore[1] > 100 &&
+        spotBefore[1] > spotBefore[0] &&
+        spotBefore[1] > spotBefore[2],
+      `the page shows its green block before the rename, got ${spotBefore}`,
+    );
     await page.screenshot({
       path: join(captures, "atlas-authoring-rename-before.png"),
     });
@@ -629,6 +652,18 @@ test("atlas regions are drawn, adjusted, cropped, renamed and imported", async (
       "head",
       "torso",
     ]);
+    assert.deepEqual(
+      await page.evaluate(() => window.fixture.boundAssets()),
+      ["head", "torso"],
+      "the browser binding moves to the renamed asset id",
+    );
+    const torsoImage = await page.evaluate(() =>
+      window.fixture.boundImage("torso"),
+    );
+    assert.equal(torsoImage.problem, undefined);
+    assert.equal(torsoImage.width, 64, "the renamed page keeps its width");
+    assert.equal(torsoImage.height, 48, "the renamed page keeps its height");
+    assert.ok(torsoImage.bytes > 0, "the renamed page keeps its bytes");
     const renamed = await page.evaluate(() =>
       window.fixture
         .attachments()
@@ -669,6 +704,44 @@ test("atlas regions are drawn, adjusted, cropped, renamed and imported", async (
     await page.screenshot({
       path: join(captures, "atlas-authoring-rename.png"),
     });
+    await page.waitForFunction(() =>
+      window.fixture.boundAssets().includes("torso"),
+    );
+    const renamedRed = await fittedGreen();
+    assert.deepEqual(
+      renamedRed,
+      spotBefore,
+      "the renamed stage keeps the same visible pixels",
+    );
+    assert.equal(renamedRed[3], 255, "the renamed page is not blank");
+    // Undo and redo carry the rename; the bound bytes must follow the name in
+    // both directions or the same page turns blank in history.
+    await panel.getByRole("button", { name: "Undo" }).click();
+    await page.waitForFunction(() => window.fixture.textureKeys().includes("body"));
+    await page.waitForFunction(() => window.fixture.boundAssets().includes("body"));
+    assert.deepEqual(
+      await fittedGreen(),
+      spotBefore,
+      "undo keeps the page pixels",
+    );
+    await panel.getByRole("button", { name: "Redo" }).click();
+    await page.waitForFunction(() => window.fixture.textureKeys().includes("torso"));
+    await page.waitForFunction(() => window.fixture.boundAssets().includes("torso"));
+    assert.deepEqual(
+      await fittedGreen(),
+      spotBefore,
+      "redo keeps the page pixels",
+    );
+    // Saving and reopening keeps both the renamed id and the unchanged path,
+    // so the reopened stage paints the same bytes instead of a blank page.
+    const renameReopened = await page.evaluate(() => window.fixture.reopenFromBytes());
+    await page.waitForFunction(() => window.fixture.boundAssets().includes("torso"));
+    assert.match(renameReopened.bytes, /"torso"\s*:\s*"parts\/body\.png"/);
+    assert.deepEqual(
+      await fittedGreen(),
+      spotBefore,
+      "save and reopen keeps the page pixels",
+    );
     // Renaming back keeps the fixture predictable for the import below. The
     // page asset has changed, so the viewer is re-mounted on the renamed page.
     await page.evaluate(() => window.fixture.mount());
