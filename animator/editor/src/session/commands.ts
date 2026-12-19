@@ -534,6 +534,13 @@ export type RigSummaryEnvelope =
     } & import("./types").RigSummary)
   | FailureEnvelope;
 
+export type LandmarkProposalsEnvelope =
+  | ({
+      ok: true;
+      revision: number;
+    } & import("./types").LandmarkProposals)
+  | FailureEnvelope;
+
 export type ContactPointsEnvelope =
   | ({
       ok: true;
