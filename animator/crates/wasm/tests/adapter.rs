@@ -3954,6 +3954,41 @@ fn skeleton_command_contract_reaches_the_adapter_atomically() {
     assert_eq!(undone["ok"], true, "{undone}");
     assert_eq!(parse(&animator.snapshot_json())["document"], empty);
 
+    // An explicit `null` clears the authored length, while an omitted value
+    // leaves it byte-identical through the same generated module.
+    let length_of = |document: &Value| {
+        document["skeleton"]["nodes"]
+            .as_array()
+            .expect("nodes")
+            .iter()
+            .find(|entry| entry["id"] == "upper_arm.L")
+            .expect("upper arm")["length"]
+            .clone()
+    };
+    let original_length = length_of(&empty);
+    let omitted = apply_next(
+        &mut animator,
+        r#"{"type":"set_node_pose","node":"upper_arm.L"}"#,
+    );
+    assert_eq!(omitted["ok"], true, "{omitted}");
+    assert_eq!(
+        length_of(&parse(&animator.snapshot_json())["document"].clone()),
+        original_length,
+        "an omitted length leaves the authored value"
+    );
+    let cleared = apply_next(
+        &mut animator,
+        r#"{"type":"set_node_pose","node":"upper_arm.L","length":null}"#,
+    );
+    assert_eq!(cleared["ok"], true, "{cleared}");
+    assert!(
+        length_of(&parse(&animator.snapshot_json())["document"].clone()).is_null(),
+        "an explicit null clears the authored length"
+    );
+    assert_eq!(undo_next(&mut animator)["ok"], true);
+    assert_eq!(undo_next(&mut animator)["ok"], true);
+    assert_eq!(parse(&animator.snapshot_json())["document"], empty);
+
     // `set_node_parent` with `keep_world` compensates the moved subtree under a
     // rotated new parent at every reference frame.
     let mover_base = sampled_world(&animator, "orbit", "forearm.L", None, 0.0);

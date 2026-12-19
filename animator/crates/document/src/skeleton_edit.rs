@@ -10,11 +10,15 @@
 //!   addition, because the lock protects the chain below the bone as well as the
 //!   record.
 //! - `set_node_pose` rewrites one joint's `local`, `rest` and `length` without
-//!   touching any other document byte. With `keep_world` the direct children are
-//!   re-solved so their sampled worlds, and therefore their chains, do not move:
-//!   at the base pose, at the bind pose and at every reference time of every
-//!   clip. A clip that keys every edited channel leaves the child byte-identical;
-//!   a clip that leaves a changed channel unkeyed gains the compensation keys.
+//!   touching any other document byte; an explicit `null` clears the authored
+//!   length. With `keep_world` the direct children are re-solved so their
+//!   sampled worlds, and therefore their chains, do not move: at the base pose,
+//!   at the bind pose and at every reference time of every clip. A clip is a
+//!   reference frame through the tracks its mask allows, including a clip whose
+//!   mask excludes the edited joint but animates a neighbour. A clip that keys
+//!   every edited channel leaves the child byte-identical; an unkeyed changed
+//!   channel gains compensation keys. A frame that would need a key on a
+//!   mask-excluded joint is refused instead of drifting silently.
 //! - `mirror_nodes` mirrors the base-pose `local` of every selected joint exactly
 //!   like the editor's `RigSetup.mirrorRig`, with an explicit `rest` policy.
 //! - `set_attachment_pivot` rewrites only one attachment's pivot, so the drawn
@@ -22,7 +26,9 @@
 //! - `set_slot_default_attachment` selects the drawn part of one slot without
 //!   rewriting the slot, skin or attachment records.
 
-use avengine_animator_runtime::{compose_world, reparent_local, rest_skeleton, sample_skeleton};
+use avengine_animator_runtime::{
+    clip_mask_allows_node, compose_world, reparent_local, rest_skeleton, sample_skeleton,
+};
 use avengine_animator_schema::{
     AnimDocument, AttachmentId, AttachmentKind, Node, NodeId, Pivot, SkinId, SlotId, Transform2d,
 };
@@ -65,7 +71,7 @@ pub(crate) fn add_node(
     check_transform("local", local)?;
     let rest = rest.unwrap_or(local);
     check_transform("rest", rest)?;
-    check_length(length)?;
+    check_length(length.map(Some))?;
     document.skeleton.nodes.push(Node {
         id,
         name,
@@ -85,7 +91,7 @@ pub(crate) fn set_node_pose(
     node_id: &NodeId,
     local: Option<Transform2d>,
     rest: Option<Transform2d>,
-    length: Option<f64>,
+    length: Option<Option<f64>>,
     keep_world: bool,
 ) -> Result<(), CommandError> {
     let index = document
@@ -136,7 +142,7 @@ pub(crate) fn set_node_pose(
     // written, which keeps a fully keyed track byte-identical.
     let clip_frames = if local_changed {
         let related = crate::reparent_reference_nodes(document, index, parent_index);
-        let references = crate::clip_reference_times(document, node_id, &related);
+        let references = crate::clip_reference_times(document, &related);
         let mut frames = Vec::with_capacity(references.len());
         for (clip, times) in references {
             let clip_id = document.clips[clip].id.clone();
@@ -237,6 +243,17 @@ pub(crate) fn set_node_pose(
                     node_world,
                     &format!("clip at {time_s}s"),
                 )?;
+                // A key written to a joint the clip mask excludes would be
+                // ignored by the sampler. Refuse instead of leaving an inert
+                // compensation and a silent drift.
+                if !clip_mask_allows_node(document, &document.clips[clip_index], &child.id) {
+                    return Err(CommandError::invalid_argument(format!(
+                        "keeping the world of {:?} needs a key at {time_s}s in clip {:?}, \
+                         but the clip mask excludes the joint",
+                        child.id.as_str(),
+                        document.clips[clip_index].id.as_str()
+                    )));
+                }
                 write_clip_local(document, clip_index, &child.id, time_s, solved);
             }
         }
@@ -432,7 +449,7 @@ fn apply_pose(
     index: usize,
     local: Option<Transform2d>,
     rest: Option<Transform2d>,
-    length: Option<f64>,
+    length: Option<Option<f64>>,
 ) {
     let node = &mut document.skeleton.nodes[index];
     if let Some(local) = local {
@@ -441,8 +458,10 @@ fn apply_pose(
     if let Some(rest) = rest {
         node.rest = rest;
     }
-    if let Some(length) = length {
-        node.length = Some(length);
+    match length {
+        Some(Some(length)) => node.length = Some(length),
+        Some(None) => node.length = None,
+        None => {}
     }
 }
 
@@ -456,9 +475,9 @@ fn check_transform(field: &str, transform: Transform2d) -> Result<(), CommandErr
     }
 }
 
-fn check_length(length: Option<f64>) -> Result<(), CommandError> {
+fn check_length(length: Option<Option<f64>>) -> Result<(), CommandError> {
     match length {
-        Some(length) if !length.is_finite() || !(length > 0.0) => Err(
+        Some(Some(length)) if !length.is_finite() || !(length > 0.0) => Err(
             CommandError::invalid_argument("node length must be finite and positive"),
         ),
         _ => Ok(()),
@@ -541,6 +560,9 @@ fn overlay_edited_channels(
     sampled: Transform2d,
     edited: &Node,
 ) -> Transform2d {
+    if !clip_mask_allows_node(document, &document.clips[clip_index], node_id) {
+        return edited.local;
+    }
     let Some(track) = document.clips[clip_index]
         .transform_tracks
         .iter()
@@ -615,25 +637,28 @@ fn write_clip_local(
 
 /// Mirror one joint's local exactly like the editor's `RigSetup.mirrorRig`.
 ///
-/// A node that inherits both rotation and scale is a plain product of its
-/// parent and never mirrored: reflecting the parent already reflects it. A node
-/// that drops inheritance gets the local Y reflection (rotation only), the
-/// handedness flip on scale Y (scale only) or the full reflection. A parent
-/// whose sampled world has no X basis collapses to a scale/translation frame, so
-/// its children are mirrored as if they were root joints.
+/// A root joint is a reference frame of its own, so it takes the axis
+/// reflection directly. A node that inherits both rotation and scale is a plain
+/// product of its parent and never mirrored: reflecting the parent already
+/// reflects it. A node that drops inheritance gets the local Y reflection
+/// (rotation only), the handedness flip on scale Y (scale only) or the full
+/// reflection. A parent whose sampled world has no X basis collapses to a
+/// scale/translation frame, so its children are mirrored as if they were root
+/// joints.
 fn mirror_local(node: &Node, axis: MirrorAxis, collapsed: &[NodeId]) -> Option<Transform2d> {
-    let parent = node.parent.as_ref()?;
-    if node.inherit_rotation && node.inherit_scale {
-        return None;
-    }
     let mut x = if axis == MirrorAxis::X { -1.0 } else { 1.0 };
     let mut y = -x;
-    if !collapsed.contains(parent) {
-        if node.inherit_rotation {
-            x = 1.0;
-            y = -1.0;
-        } else if node.inherit_scale {
-            y = -y;
+    if let Some(parent) = node.parent.as_ref() {
+        if node.inherit_rotation && node.inherit_scale {
+            return None;
+        }
+        if !collapsed.contains(parent) {
+            if node.inherit_rotation {
+                x = 1.0;
+                y = -1.0;
+            } else if node.inherit_scale {
+                y = -y;
+            }
         }
     }
     if x == 1.0 && y == 1.0 {

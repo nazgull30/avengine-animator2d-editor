@@ -668,7 +668,7 @@
             },
             {
               "additionalProperties": false,
-              "description": "Rewrite one joint local, rest and length; keep_world preserves its children.",
+              "description": "Rewrite one joint local, rest and length; an explicit null length clears it and keep_world preserves children.",
               "properties": {
                 "node": {
                   "type": "string"
@@ -680,7 +680,7 @@
                   "$ref": "#/$defs/transform2d"
                 },
                 "length": {
-                  "type": "number"
+                  "type": ["number", "null"]
                 },
                 "keep_world": {
                   "type": "boolean"

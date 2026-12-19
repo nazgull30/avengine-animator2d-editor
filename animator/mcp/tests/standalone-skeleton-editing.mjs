@@ -22,9 +22,12 @@
 //!   refuses cycles, missing parents and locked bones atomically, and undoes as
 //!   one step;
 //! * the typed `set_node_pose` command binds or keeps the rest pose as asked,
-//!   and `keep_world` preserves the direct children's sampled worlds;
-//! * `mirror_nodes` rewrites only the locals the editor's rig mirror changes,
-//!   keeps `rest` and the clip byte-identical, and re-binds `rest` on request;
+//!   clears a length only on an explicit `null`, and `keep_world` preserves the
+//!   direct children's sampled worlds even when a clip mask excludes the edited
+//!   joint;
+//! * `mirror_nodes` reflects a posed root and the locals the editor's rig mirror
+//!   changes without reflecting an inherited child twice, keeps `rest` and the
+//!   clip byte-identical, and re-binds `rest` on request;
 //! * creating a part binds it at the pivot the numbers say without moving the
 //!   rest pose, `set_slot_default_attachment` selects it atomically, and
 //!   `set_attachment_pivot` moves only the artwork;
@@ -309,6 +312,101 @@ describe("skeleton editing fixtures", { concurrency: false }, () => {
     });
   });
 
+  test("a length reset is distinct from an omitted length", async () => {
+    await withRig("rigid", async (tools) => {
+      const original = tools.document.skeleton.nodes.find((entry) => entry.id === "fore");
+      assert.equal(typeof original.length, "number", "the rigid forearm has a length");
+      const omitted = await tools.apply({ type: "set_node_pose", node: "fore" });
+      assert.equal(omitted.isError, false, JSON.stringify(omitted.body));
+      let fore = (await tools.snapshot()).skeleton.nodes.find((entry) => entry.id === "fore");
+      assert.equal(fore.length, original.length, "an omitted length leaves the value");
+      const cleared = await tools.apply({
+        type: "set_node_pose",
+        node: "fore",
+        length: null,
+      });
+      assert.equal(cleared.isError, false, JSON.stringify(cleared.body));
+      fore = (await tools.snapshot()).skeleton.nodes.find((entry) => entry.id === "fore");
+      assert.equal(fore.length, null, "an explicit null clears the authored length");
+      await tools.undo();
+      await tools.undo();
+      assert.deepEqual(await tools.snapshot(), tools.document, "length reset undo");
+    });
+  });
+
+  test("keep_world compensates a clip mask that excludes the edited joint", async () => {
+    await withRig("organic", async (tools) => {
+      const masked = clone(tools.document);
+      masked.masks = [
+        {
+          id: "clip.spine",
+          name: "",
+          nodes: ["spine"],
+          slots: [],
+          invert: false,
+        },
+      ];
+      const clip = masked.clips.find((entry) => entry.id === CLIP);
+      clip.mask = "clip.spine";
+      clip.transform_tracks = [
+        {
+          node: "spine",
+          translation: [
+            {
+              time_s: 0.5,
+              value: { x: 0.3, y: 0.1 },
+              interpolation: { mode: "linear" },
+            },
+          ],
+          rotation: [],
+          scale: [],
+        },
+      ];
+      const replaced = await tools.apply({ type: "replace_document", document: masked });
+      assert.equal(replaced.isError, false, JSON.stringify(replaced.body));
+      const replacedDocument = await tools.snapshot();
+      const sampleChild = async (time_s) => {
+        const reply = await tools.request("animator_sample", {
+          clip: CLIP,
+          skin: "default",
+          time_s,
+        });
+        assert.equal(reply.isError, false, JSON.stringify(reply.body));
+        return nodeWorlds(reply.body.sample).get("spine");
+      };
+      const baseBefore = nodeWorlds(await tools.sample()).get("spine");
+      const clipBefore = await sampleChild(0.5);
+      const edited = await tools.apply({
+        type: "set_node_pose",
+        node: "pelvis",
+        local: {
+          translation: { x: 0.1, y: 0.2 },
+          rotation_rad: 0.2,
+          scale: { x: 1, y: 1 },
+        },
+        keep_world: true,
+      });
+      assert.equal(edited.isError, false, JSON.stringify(edited.body));
+      assertWorld(nodeWorlds(await tools.sample()).get("spine"), baseBefore, "masked base");
+      assertWorld(await sampleChild(0.5), clipBefore, "masked clip");
+      const after = await tools.snapshot();
+      assert.deepEqual(after.masks, replacedDocument.masks, "the mask bytes stay identical");
+      const tracks = after.clips.find((entry) => entry.id === CLIP).transform_tracks;
+      assert.ok(
+        !tracks.some((track) => track.node === "pelvis"),
+        "the excluded joint gains no track",
+      );
+      assert.ok(
+        tracks.some((track) => track.node === "spine" && track.translation.length > 0),
+        "the allowed child gains the compensation key",
+      );
+      await tools.undo();
+      assert.deepEqual(await tools.snapshot(), replacedDocument, "masked pose undo");
+      await tools.undo();
+      assert.deepEqual(await tools.snapshot(), tools.document, "document replacement undo");
+    });
+  });
+
   test("chain parenting keeps the subtree rest pose and undoes as one step", async () => {
     const cases = [
       { rig: "organic", node: "chest", parent: "root" },
@@ -388,6 +486,63 @@ describe("skeleton editing fixtures", { concurrency: false }, () => {
     });
   });
 
+  test("whole-rig mirror reflects a posed root once through real stdio", async () => {
+    await withRig("rigid", async (tools) => {
+      const posed = clone(tools.document);
+      const root = posed.skeleton.nodes.find((node) => node.id === "root");
+      root.local = {
+        translation: { x: 0.4, y: -0.2 },
+        rotation_rad: 0.3,
+        scale: { x: 1.2, y: 0.9 },
+      };
+      root.rest = clone(root.local);
+      const replaced = await tools.apply({ type: "replace_document", document: posed });
+      assert.equal(replaced.isError, false, JSON.stringify(replaced.body));
+      const replacedDocument = await tools.snapshot();
+      const beforeWorlds = nodeWorlds(await tools.sample());
+      const childLocal = clone(
+        replacedDocument.skeleton.nodes.find((node) => node.id === "upper").local,
+      );
+      const mirrored = await tools.apply({ type: "mirror_nodes", axis: "x" });
+      assert.equal(mirrored.isError, false, JSON.stringify(mirrored.body));
+      const after = await tools.snapshot();
+      const rootAfter = after.skeleton.nodes.find((node) => node.id === "root");
+      assert.deepEqual(rootAfter.local.translation, { x: -0.4, y: -0.2 });
+      assert.ok(Math.abs(rootAfter.local.rotation_rad + 0.3) <= TOLERANCE);
+      assert.deepEqual(rootAfter.local.scale, { x: -1.2, y: 0.9 });
+      assert.deepEqual(
+        after.skeleton.nodes.find((node) => node.id === "upper").local,
+        childLocal,
+        "an inherited child is not reflected twice",
+      );
+      const afterWorlds = nodeWorlds(await tools.sample());
+      for (const [id, world] of beforeWorlds) {
+        assertWorld(
+          afterWorlds.get(id),
+          {
+            ...world,
+            m11: -world.m11,
+            m12: -world.m12,
+            tx: -world.tx,
+          },
+          `whole-rig mirror ${id}`,
+        );
+      }
+      const twice = await tools.apply({ type: "mirror_nodes", axis: "x" });
+      assert.equal(twice.isError, false, JSON.stringify(twice.body));
+      assert.deepEqual(
+        await tools.snapshot(),
+        replacedDocument,
+        "two reflections restore the posed root",
+      );
+      await tools.undo();
+      await tools.undo();
+      assert.deepEqual(await tools.snapshot(), replacedDocument, "mirror undo");
+      await tools.undo();
+      assert.deepEqual(await tools.snapshot(), tools.document, "replace undo");
+    });
+  });
+
   test("typed mirror rewrites the editor's reflected locals and keeps rest and clips", async () => {
     const expected = fixture("mirror", "organic", "x");
     await withRig("organic", async (tools) => {
@@ -397,9 +552,9 @@ describe("skeleton editing fixtures", { concurrency: false }, () => {
       const mirrored = await tools.snapshot();
       for (const [index, node] of mirrored.skeleton.nodes.entries()) {
         const before = original.skeleton.nodes[index];
-        if (node.id === "neck") {
-          assertTransform(node.local, expected.nodes[index].local, "typed mirror wrote neck local");
-        } else if (node.id !== "root") {
+        if (node.id === "neck" || node.id === "root") {
+          assertTransform(node.local, expected.nodes[index].local, `typed mirror wrote ${node.id} local`);
+        } else {
           assert.deepEqual(node.local, before.local, `typed mirror left ${node.id} local`);
         }
         assert.deepEqual(node.rest, before.rest, `typed mirror kept ${node.id} rest`);

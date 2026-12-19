@@ -102,9 +102,9 @@ and the standalone checks exercise each one over real stdio:
 4. `mirror_nodes { axis, nodes?, rest? }` - mirrors the base-pose locals the
    editor's rig mirror rewrites, with `keep` (default) leaving `rest` and every
    clip key byte-identical and `local` re-binding the mirrored pose. A locked
-   bone refuses the whole edit. A node with no parent keeps its root frame,
-   which is why the typed mirror differs from a whole-document rig mirror that
-   also reflects the root.
+   bone refuses the whole edit. A parentless root takes the axis reflection
+   directly, exactly like the whole-document rig mirror, and an inherited child
+   follows it without being reflected twice.
 5. `set_attachment_pivot { slot, attachment, pivot }` - pivot-only edit that
    leaves region, size, asset and every node untouched; locked attachments and
    locked assets refuse.

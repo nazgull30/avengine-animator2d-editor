@@ -161,6 +161,21 @@ fn default_true() -> bool {
     true
 }
 
+/// Distinguish an absent field from an explicit `null` on a nested option.
+///
+/// `Option<Option<T>>` alone collapses both cases into `None`, which would make
+/// an explicit reset indistinguishable from an omitted field. Deserializing the
+/// inner option first keeps `null` as `Some(None)` and a value as
+/// `Some(Some(value))`, while `#[serde(default)]` keeps an absent field at the
+/// outer `None`.
+fn deserialize_some<'de, T, D>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    T: Deserialize<'de>,
+    D: serde::Deserializer<'de>,
+{
+    T::deserialize(deserializer).map(Some)
+}
+
 /// Wire command payload. JSON and RON use the internally tagged `type` field.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -1262,21 +1277,27 @@ pub enum Command {
     },
     /// Rewrite one joint's `local`, `rest` and `length`.
     ///
-    /// A field that is omitted stays as it is. With `keep_world` every direct
-    /// child is re-solved so its sampled world, and therefore its chain, does
-    /// not move: at the base pose, at the bind pose and at every reference
-    /// time of a clip that does not itself animate the edited joint. A frame
-    /// whose compensation would need shear or a singular parent frame is
-    /// refused atomically. Locks still refuse a write to a protected joint or
-    /// track.
+    /// A field that is omitted stays as it is. An explicit `null` on `length`
+    /// clears the authored length, which is distinct from omitting it. With
+    /// `keep_world` every direct child is re-solved so its sampled world, and
+    /// therefore its chain, does not move: at the base pose, at the bind pose
+    /// and at every reference time of every clip, including clips whose mask
+    /// excludes the edited joint. A frame whose compensation would need shear
+    /// or a singular parent frame is refused atomically, and so is a frame that
+    /// would need a key on a joint its clip mask excludes. Locks still refuse a
+    /// write to a protected joint or track.
     SetNodePose {
         node: NodeId,
         #[serde(default)]
         local: Option<Transform2d>,
         #[serde(default)]
         rest: Option<Transform2d>,
-        #[serde(default)]
-        length: Option<f64>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "deserialize_some"
+        )]
+        length: Option<Option<f64>>,
         #[serde(default)]
         keep_world: bool,
     },
@@ -3107,20 +3128,19 @@ fn reparent_reference_nodes(
     related
 }
 
-/// Key times of every clip that can move `node_id`, grouped by clip index.
+/// Key times of every clip whose allowed tracks can move a reference node,
+/// grouped by clip index.
 ///
-/// A clip whose mask excludes the moved node cannot animate it, so its key
-/// times are not reference frames for an edit of that node.
+/// A clip mask filters individual nodes, not the whole clip. An excluded
+/// edited joint falls back to its authored local, which is exactly why the
+/// clip's allowed tracks still make it a reference frame; a clip that only
+/// keys excluded nodes animates none of the reference nodes and is skipped.
 pub(crate) fn clip_reference_times(
     document: &AnimDocument,
-    node_id: &NodeId,
     reference_nodes: &[NodeId],
 ) -> Vec<(usize, Vec<f64>)> {
     let mut references: Vec<(usize, Vec<f64>)> = Vec::new();
     for (index, clip) in document.clips.iter().enumerate() {
-        if !clip_mask_allows_node(document, clip, node_id) {
-            continue;
-        }
         let mut times: Vec<f64> = Vec::new();
         for track in &clip.transform_tracks {
             if !reference_nodes.contains(&track.node)
@@ -3203,7 +3223,7 @@ fn reparent_node(
     let rest = compensated_local(&rest_nodes, node_id, parent.as_ref(), &node, "bind pose")?;
 
     let reference_nodes = reparent_reference_nodes(document, node_index, parent_index);
-    let clip_references = clip_reference_times(document, node_id, &reference_nodes);
+    let clip_references = clip_reference_times(document, &reference_nodes);
 
     let mut clip_locals: Vec<(usize, Vec<(f64, Transform2d)>)> = Vec::new();
     for (index, times) in &clip_references {
@@ -3225,8 +3245,23 @@ fn reparent_node(
     entry.rest = rest;
 
     for (clip_index, frames) in clip_locals {
-        let track = find_or_create_track(&mut document.clips[clip_index], node_id);
+        let clip_id = document.clips[clip_index].id.clone();
+        let allows = clip_mask_allows_node(document, &document.clips[clip_index], node_id);
         for (time_s, transform) in frames {
+            if !allows {
+                // A key on a masked-excluded joint is ignored by the
+                // sampler. An equal authored local needs no key, but any
+                // required compensation would otherwise drift silently, so
+                // refuse the whole edit instead of committing an inert key.
+                if transform_close(transform, local) {
+                    continue;
+                }
+                return Err(CommandError::invalid_argument(format!(
+                    "keeping the world of {node_id:?} needs a key at {time_s}s in clip \
+                     {clip_id:?}, but the clip mask excludes the joint"
+                )));
+            }
+            let track = find_or_create_track(&mut document.clips[clip_index], node_id);
             let interpolation = track
                 .translation
                 .iter()
@@ -3322,6 +3357,20 @@ fn affine_close(actual: Affine2, expected: Affine2) -> bool {
         && close(actual.m22, expected.m22)
         && close(actual.tx, expected.tx)
         && close(actual.ty, expected.ty)
+}
+
+/// Compare two authored transforms channel by channel within the runtime's
+/// tolerance for a re-solved local.
+fn transform_close(actual: Transform2d, expected: Transform2d) -> bool {
+    let tolerance = avengine_animator_runtime::AFFINE_TRS_TOLERANCE;
+    let close = |a: f64, b: f64| (a - b).abs() <= tolerance * (1.0 + a.abs().max(b.abs()));
+    close(actual.translation.x, expected.translation.x)
+        && close(actual.translation.y, expected.translation.y)
+        && close(actual.rotation_rad, expected.rotation_rad)
+        && close(actual.scale.x, expected.scale.x)
+        && close(actual.scale.y, expected.scale.y)
+        && close(actual.shear.x, expected.shear.x)
+        && close(actual.shear.y, expected.shear.y)
 }
 
 fn reparent_sample_error(error: SampleError) -> CommandError {

@@ -380,6 +380,8 @@ def mirror(name, axis):
         parent = record["parent"]
         inherit_rotation = record.get("inherit_rotation", True)
         inherit_scale = record.get("inherit_scale", True)
+        # A root is its own reference frame; only a parented node can follow a
+        # reflected parent instead of taking its own local reflection.
         if parent is not None and inherit_rotation and inherit_scale:
             records.append(dict(record))
             continue

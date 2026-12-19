@@ -1869,21 +1869,23 @@ both history stacks untouched.
   non-positive length or a locked parent is `invalid_argument`, so a bone lock
   protects additions below the bone.
 - `set_node_pose { node, local?, rest?, length?, keep_world? }` — rewrite one
-  joint's authored fields and nothing else. An omitted field stays as it is.
-  `keep_world` re-solves every direct child so its sampled world does not move
-  at the base pose, the bind pose and every reference time of a clip that does
-  not animate the edited joint; a frame that would need shear or a singular
-  parent frame refuses atomically. A locked bone or track still refuses.
+  joint's authored fields and nothing else. An omitted field stays as it is,
+  and an explicit `null` length clears the authored length. `keep_world`
+  re-solves every direct child so its sampled world does not move at the base
+  pose, the bind pose and every reference time of every clip through the tracks
+  its mask allows, including a clip whose mask excludes the edited joint. A
+  frame that would need shear, a singular parent frame or a key on a joint its
+  clip mask excludes refuses atomically. A locked bone or track still refuses.
 - `set_node_parent { node, parent, keep_world? }` — `keep_world` defaults to
   `true`; `false` keeps the authored locals and clip keys and only changes the
   parent, which is the editor's unbound parent change.
 - `mirror_nodes { axis, nodes?, rest? }` — `axis` is `x` or `y`; an empty
   `nodes` list selects every joint. `rest` defaults to `keep`, which leaves
   every bind pose and clip key byte-identical, while `local` re-binds the
-  mirrored pose. The rule matches the editor's rig mirror: a joint that
-  inherits both flags keeps its local, a joint that drops inheritance gets the
-  reflection its flags allow, and a parentless root keeps its frame. A locked
-  bone refuses the whole edit.
+  mirrored pose. The rule matches the editor's rig mirror: a root takes the
+  axis reflection directly, a joint that inherits both flags follows its
+  reflected parent and keeps its local, and a joint that drops inheritance
+  gets the reflection its flags allow. A locked bone refuses the whole edit.
 - `set_attachment_pivot { slot, attachment, pivot }` — rewrite one
   attachment's `{ offset, rotation_rad }` pivot and nothing else, so the region,
   size, asset, name and every node keep their bytes. An unknown slot or

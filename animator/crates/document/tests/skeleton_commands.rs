@@ -9,7 +9,8 @@
 use avengine_animator_document::{Command, DocumentStore, ErrorCode, MirrorAxis, MirrorRest};
 use avengine_animator_runtime::{Affine2, rest_skeleton, sample_skeleton};
 use avengine_animator_schema::{
-    AnimDocument, AttachmentId, ClipId, NodeId, Pivot, SlotId, Transform2d, Vec2,
+    AnimDocument, AttachmentId, ClipId, Interpolation, Mask, MaskId, NodeId, Pivot, ScalarKey,
+    SlotId, Transform2d, Vec2,
 };
 
 const RON: &str = r#"(
@@ -106,6 +107,34 @@ const RON: &str = r#"(
 
 fn store() -> DocumentStore {
     DocumentStore::new(AnimDocument::from_ron(RON).expect("fixture parses")).expect("valid")
+}
+
+/// The shared fixture with one clip mask that allows exactly `allowed` nodes.
+fn masked_document(allowed: &[&str]) -> AnimDocument {
+    let mut document = AnimDocument::from_ron(RON).expect("fixture parses");
+    document.masks.push(Mask {
+        id: MaskId::from("clip.nodes"),
+        name: String::new(),
+        nodes: allowed.iter().map(|id| node(id)).collect(),
+        slots: Vec::new(),
+        invert: false,
+    });
+    document.clips[0].mask = Some(MaskId::from("clip.nodes"));
+    document
+}
+
+/// A masked clip whose only track rotates `arm.L`, so the clip moves the child.
+fn arm_rotating_clip_document() -> AnimDocument {
+    let mut document = masked_document(&["arm.L"]);
+    let track = &mut document.clips[0].transform_tracks[0];
+    track.node = node("arm.L");
+    track.translation.clear();
+    track.rotation = vec![ScalarKey {
+        time_s: 0.5,
+        value: 0.4,
+        interpolation: Interpolation::Linear,
+    }];
+    document
 }
 
 fn node(id: &str) -> NodeId {
@@ -335,7 +364,7 @@ fn set_node_pose_keep_world_preserves_the_child_at_every_reference_frame() {
                 node: node("arm.L"),
                 local: Some(translation(12.0, 0.0)),
                 rest: Some(translation(11.0, 0.0)),
-                length: Some(9.0),
+                length: Some(Some(9.0)),
                 keep_world: true,
             },
         )
@@ -372,6 +401,162 @@ fn set_node_pose_keep_world_preserves_the_child_at_every_reference_frame() {
         .undo(1)
         .expect("one undo reverts the pose and its keys");
     assert_eq!(store.document(), &before.document);
+}
+
+#[test]
+fn set_node_pose_clears_an_explicit_length_and_leaves_an_omitted_one() {
+    let mut store = store();
+    let before = store.snapshot();
+    store
+        .apply(
+            0,
+            Command::SetNodePose {
+                node: node("arm.L"),
+                local: None,
+                rest: None,
+                length: Some(None),
+                keep_world: false,
+            },
+        )
+        .expect("explicit null clears the length");
+    let arm = store
+        .document()
+        .skeleton
+        .nodes
+        .iter()
+        .find(|entry| entry.id == node("arm.L"))
+        .expect("arm exists");
+    assert_eq!(arm.length, None, "an explicit null clears the authored length");
+    assert_eq!(arm.local, translation(10.0, 0.0), "the local stays as it was");
+    assert_eq!(store.document().clips, before.document.clips);
+    store.undo(1).expect("one undo restores the length");
+    assert_eq!(store.document(), &before.document);
+
+    store
+        .apply(
+            store.revision(),
+            Command::SetNodePose {
+                node: node("arm.L"),
+                local: None,
+                rest: None,
+                length: None,
+                keep_world: false,
+            },
+        )
+        .expect("an omitted length still commits as a no-op");
+    let arm = store
+        .document()
+        .skeleton
+        .nodes
+        .iter()
+        .find(|entry| entry.id == node("arm.L"))
+        .expect("arm exists");
+    assert_eq!(arm.length, Some(8.0), "an omitted length leaves the authored value");
+    store
+        .undo(store.revision())
+        .expect("one undo reverts the no-op revision");
+    let current = store.snapshot();
+    assert_eq!(store.document(), &before.document);
+
+    let refused = store
+        .apply(
+            current.revision,
+            Command::SetNodePose {
+                node: node("arm.L"),
+                local: None,
+                rest: None,
+                length: Some(Some(0.0)),
+                keep_world: false,
+            },
+        )
+        .expect_err("a non-positive length is still refused");
+    assert_eq!(refused.code, ErrorCode::InvalidArgument);
+    assert_eq!(store.revision(), current.revision);
+    assert_eq!(store.snapshot(), current);
+}
+
+#[test]
+fn set_node_pose_keep_world_compensates_a_clip_that_masks_out_the_edited_joint() {
+    let document = masked_document(&["hand.L"]);
+    let before = document.clone();
+    let child_base = base_world(&document, "hand.L");
+    let child_clip = clip_world(&document, "hand.L", 0.5);
+    let mut store = DocumentStore::new(document).expect("valid store");
+    store
+        .apply(
+            0,
+            Command::SetNodePose {
+                node: node("arm.L"),
+                local: Some(translation(12.0, 0.0)),
+                rest: None,
+                length: None,
+                keep_world: true,
+            },
+        )
+        .expect("a masked-out parent still compensates its allowed child");
+    let after = store.document();
+    assert_close(base_world(after, "hand.L"), child_base);
+    assert_close(clip_world(after, "hand.L", 0.5), child_clip);
+    assert_eq!(after.masks, before.masks, "the mask bytes stay identical");
+    assert!(
+        after.clips[0]
+            .transform_tracks
+            .iter()
+            .all(|track| track.node != node("arm.L")),
+        "the excluded joint gains no track"
+    );
+    let track = after.clips[0]
+        .transform_tracks
+        .iter()
+        .find(|track| track.node == node("hand.L"))
+        .expect("the allowed child track exists");
+    assert!(track.translation.iter().any(|key| key.time_s == 0.5));
+    store.undo(1).expect("one undo reverts the pose and its keys");
+    assert_eq!(store.document(), &before);
+}
+
+#[test]
+fn set_node_pose_keep_world_refuses_a_compensation_key_on_a_masked_out_child() {
+    let document = arm_rotating_clip_document();
+    let before = document.clone();
+    let mut store = DocumentStore::new(document).expect("valid store");
+    let error = store
+        .apply(
+            0,
+            Command::SetNodePose {
+                node: node("arm.L"),
+                local: Some(translation(12.0, 0.0)),
+                rest: None,
+                length: None,
+                keep_world: true,
+            },
+        )
+        .expect_err("a masked-out child cannot take a compensation key");
+    assert_eq!(error.code, ErrorCode::InvalidArgument);
+    assert!(error.message.contains("mask"), "{}", error.message);
+    assert_eq!(store.revision(), 0);
+    assert_eq!(store.document(), &before);
+}
+
+#[test]
+fn set_node_parent_keep_world_refuses_a_key_its_clip_mask_excludes() {
+    let document = arm_rotating_clip_document();
+    let before = document.clone();
+    let mut store = DocumentStore::new(document).expect("valid store");
+    let error = store
+        .apply(
+            0,
+            Command::SetNodeParent {
+                node: node("hand.L"),
+                parent: Some(node("root")),
+                keep_world: true,
+            },
+        )
+        .expect_err("a masked-out moved node cannot take a compensation key");
+    assert_eq!(error.code, ErrorCode::InvalidArgument);
+    assert!(error.message.contains("mask"), "{}", error.message);
+    assert_eq!(store.revision(), 0);
+    assert_eq!(store.document(), &before);
 }
 
 #[test]
@@ -516,6 +701,133 @@ fn mirror_nodes_honors_the_rest_policy_and_locked_bones() {
     assert_eq!(store.snapshot(), locked);
     store.undo(2).expect("undo the lock");
     assert_eq!(store.document(), &before_lock.document);
+}
+
+#[test]
+fn mirror_nodes_reflects_a_posed_root_on_both_axes() {
+    let posed = Transform2d {
+        translation: Vec2::new(10.0, -4.0),
+        rotation_rad: 0.6,
+        scale: Vec2::new(1.7, 1.2),
+        shear: Vec2::ZERO,
+    };
+    for axis in [MirrorAxis::X, MirrorAxis::Y] {
+        let mut document = AnimDocument::from_ron(RON).expect("fixture parses");
+        let root = document
+            .skeleton
+            .nodes
+            .iter_mut()
+            .find(|entry| entry.id == node("root"))
+            .expect("root exists");
+        root.local = posed;
+        root.rest = posed;
+        let original = document.clone();
+        let child_before = base_world(&document, "arm.L");
+        let mut store = DocumentStore::new(document).expect("valid store");
+        store
+            .apply(
+                0,
+                Command::MirrorNodes {
+                    axis,
+                    nodes: Vec::new(),
+                    rest: MirrorRest::Keep,
+                },
+            )
+            .expect("whole-rig mirror commits");
+        let after = store.document();
+        let root_after = after
+            .skeleton
+            .nodes
+            .iter()
+            .find(|entry| entry.id == node("root"))
+            .expect("root exists");
+        let expected_root = if axis == MirrorAxis::X {
+            Transform2d {
+                translation: Vec2::new(-10.0, -4.0),
+                rotation_rad: -0.6,
+                scale: Vec2::new(-1.7, 1.2),
+                shear: Vec2::ZERO,
+            }
+        } else {
+            Transform2d {
+                translation: Vec2::new(10.0, 4.0),
+                rotation_rad: -0.6,
+                scale: Vec2::new(1.7, -1.2),
+                shear: Vec2::ZERO,
+            }
+        };
+        assert_eq!(root_after.local, expected_root, "the posed root reflects");
+        assert_eq!(root_after.rest, posed, "rest stays byte-identical by default");
+        // A child that inherits both flags follows the reflected root and is
+        // never reflected a second time.
+        let arm_after = after
+            .skeleton
+            .nodes
+            .iter()
+            .find(|entry| entry.id == node("arm.L"))
+            .expect("arm exists");
+        assert_eq!(arm_after.local, translation(10.0, 0.0));
+        let child_after = base_world(after, "arm.L");
+        let expected_world = if axis == MirrorAxis::X {
+            Affine2 {
+                m11: -child_before.m11,
+                m12: -child_before.m12,
+                m21: child_before.m21,
+                m22: child_before.m22,
+                tx: -child_before.tx,
+                ty: child_before.ty,
+            }
+        } else {
+            Affine2 {
+                m11: child_before.m11,
+                m12: child_before.m12,
+                m21: -child_before.m21,
+                m22: -child_before.m22,
+                tx: child_before.tx,
+                ty: -child_before.ty,
+            }
+        };
+        assert_close(child_after, expected_world);
+        store.undo(1).expect("one undo reverts the whole-rig mirror");
+        assert_eq!(store.document(), &original);
+    }
+}
+
+#[test]
+fn mirroring_a_posed_root_twice_restores_the_authored_pose() {
+    let posed = Transform2d {
+        translation: Vec2::new(10.0, -4.0),
+        rotation_rad: 0.6,
+        scale: Vec2::new(1.7, 1.2),
+        shear: Vec2::ZERO,
+    };
+    let mut document = AnimDocument::from_ron(RON).expect("fixture parses");
+    let root = document
+        .skeleton
+        .nodes
+        .iter_mut()
+        .find(|entry| entry.id == node("root"))
+        .expect("root exists");
+    root.local = posed;
+    root.rest = posed;
+    let original = document.clone();
+    let mut store = DocumentStore::new(document).expect("valid store");
+    for revision in 0..2 {
+        store
+            .apply(
+                revision,
+                Command::MirrorNodes {
+                    axis: MirrorAxis::X,
+                    nodes: Vec::new(),
+                    rest: MirrorRest::Keep,
+                },
+            )
+            .expect("mirror commits");
+    }
+    assert_eq!(store.document(), &original, "two reflections restore every local");
+    store.undo(2).expect("undo the second mirror");
+    store.undo(store.revision()).expect("undo the first mirror");
+    assert_eq!(store.document(), &original);
 }
 
 #[test]

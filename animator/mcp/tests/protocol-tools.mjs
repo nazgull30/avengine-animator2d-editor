@@ -483,6 +483,9 @@ test('animator_apply advertises the document command and constraint shapes', () 
     'type',
   ]);
   assert.equal(pose.additionalProperties, false);
+  // A reset is explicit: `null` clears the authored length, while an absent
+  // field leaves it untouched.
+  assert.deepEqual(pose.properties.length, { type: ['number', 'null'] });
   const mirror = defs.command.oneOf.find(
     (variant) => variant.properties.type.const === 'mirror_nodes',
   );
