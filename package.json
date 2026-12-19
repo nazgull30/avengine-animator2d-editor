@@ -13,6 +13,7 @@
     "animator": "node animator/launcher/start.mjs",
     "animator:call": "node animator/launcher/call.mjs",
     "mcp": "node animator/mcp/server.mjs",
+    "native-preview:diagnostics": "node animator/mcp/native-preview-discovery.mjs",
     "animator:test": "node --test animator/launcher/start.test.mjs",
     "test:animator-launcher": "node --test animator/launcher/server.test.mjs",
     "test:animator-export": "node --test animator/launcher/export.test.mjs",
