@@ -242,7 +242,7 @@ describe("standalone rig summary inspection", () => {
     assert.equal(summary.truncated, true);
   });
 
-  test("reports contact intervals, secondary chains and ambiguous hints", async () => {
+  test("reports contact chains, secondary chains and ambiguous hints", async () => {
     const document = partial(false, false);
     // One appended leaf whose name fits two different roles and whose id fits
     // none: the name decides and the pair stays reported, never chosen.

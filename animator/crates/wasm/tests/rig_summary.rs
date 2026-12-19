@@ -177,7 +177,7 @@ fn rig_summary_bounds_each_list_and_reports_complete_totals() {
     assert_eq!(exact["truncated"], false);
     assert_eq!(exact["roles"].as_array().expect("roles").len(), 4);
     assert_eq!(exact["unknown"].as_array().expect("unknown").len(), 9);
-    // Hints, secondary chains and contact intervals obey the same shared limit.
+    // Hints, secondary chains and contact chains obey the same shared limit.
     assert_eq!(bounded["role_hints"].as_array().expect("hints").len(), 2);
     assert_eq!(bounded["total_role_hints"], 9);
     assert_eq!(
@@ -235,7 +235,7 @@ fn rig_summary_reports_contact_chains_secondary_chains_and_ambiguous_hints() {
 
     let summary = parse(&animator.rig_summary_json("{}"));
     assert_eq!(summary["truncated"], false);
-    // Each point reports the unique root-to-node interval of its chain.
+    // Each point reports the unique structural root-to-node chain of its point.
     assert_eq!(summary["total_contact_chains"], 2);
     assert_eq!(
         summary["contact_chains"],
