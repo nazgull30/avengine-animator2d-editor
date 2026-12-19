@@ -228,6 +228,33 @@ async function runRatio(deviceScaleFactor) {
     (after) => Math.abs(Number(document.querySelector('[data-vertex="0"]')?.getAttribute("cx")) - after) < 0.5,
     moved,
   );
+  // Alt belongs to the stage while Edit mesh is open: the vertex layer has to
+  // hand the pointer over, so the gesture pans the camera and edits nothing.
+  // Handle coordinates are projections, so the vertex follows the camera; the
+  // invariant is its offset from the camera origin and an untouched revision.
+  const still = await projection(page);
+  const anchor = await handleCenter(page, 0);
+  const anchorCx = Number(await page.locator('[data-vertex="0"]').getAttribute("cx"));
+  const footer = await page.locator("footer").innerText();
+  await page.keyboard.down("Alt");
+  await page.mouse.move(anchor[0], anchor[1]);
+  await page.mouse.down();
+  await page.mouse.move(anchor[0] + 40, anchor[1] + 24, { steps: 4 });
+  await page.mouse.up();
+  await page.keyboard.up("Alt");
+  await page.waitForTimeout(200);
+  const panned = await projection(page);
+  assert(
+    Math.hypot(panned.origin[0] - still.origin[0], panned.origin[1] - still.origin[1]) > 10,
+    `${dpr} Alt-drag pans the camera (origin ${still.origin} to ${panned.origin})`
+  );
+  const pannedCx = Number(await page.locator('[data-vertex="0"]').getAttribute("cx"));
+  assert(
+    Math.abs(pannedCx - panned.origin[0] - (anchorCx - still.origin[0])) < 0.5,
+    `${dpr} Alt-drag moves the camera and not the vertex (${anchorCx} to ${pannedCx})`
+  );
+  assert.equal(await page.locator("footer").innerText(), footer, `${dpr} Alt-drag edits nothing`);
+
 
   await button("Done").click();
   await button("Animate").click();
