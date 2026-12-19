@@ -234,11 +234,12 @@ try {
   await panel.getByRole("button", { name: "Make deformable mesh", exact: true }).waitFor();
   assert.match(await text(panel), /image part/, "one undo restores the image part");
   await button("Redo").click();
+  // The redo restores the weighted mesh; the conversion notice belongs to the
+  // revision it described, so the test reads the mesh itself instead of it.
   await page.waitForFunction(
     () =>
-      /Rigid contour mesh/.test(
-        document.querySelector('section[aria-label="Mesh weights"]')?.textContent ?? "",
-      ),
+      document.querySelector('section[aria-label="Mesh weights"] .influenceBone')
+        ?.textContent === "hip",
     undefined,
     { timeout: 30_000 },
   );
@@ -471,6 +472,13 @@ try {
     `the stroke changed vertex 0 (${paintedBefore} to ${painted})`,
   );
   assert.ok(Math.abs((await share("hip")) + painted - 1) < 1e-6, "the vertex still sums to 1");
+  // A successful stroke moves the document past the refused bind, so the panel
+  // drops that notice instead of showing a refusal that no longer applies.
+  assert.doesNotMatch(
+    await text(panel),
+    /Unlock it before binding rigidly/,
+    "a successful paint clears the refused bind notice",
+  );
   await panel.getByLabel("Mesh weight vertex", { exact: true }).fill("1");
   await settle();
   assert.ok(

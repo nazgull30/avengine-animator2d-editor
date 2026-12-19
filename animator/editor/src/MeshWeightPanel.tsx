@@ -126,7 +126,19 @@ export function MeshWeights(props: MeshWeightsProps) {
   const parts = weightParts(doc, skin);
   const part: WeightPart | undefined =
     parts.find((entry) => entry.key === props.part) ?? parts[0];
-  const [message, setMessage] = useState("");
+  /**
+   * Panel notice and the revision it describes.
+   *
+   * A message that follows a successful write belongs to that revision, so any
+   * later edit - including a brush stroke committed by the stage - drops it
+   * instead of leaving a refusal or a confirmation that no longer holds.
+   */
+  const [notice, setNotice] = useState<{ text: string; revision: number } | null>(null);
+  const message =
+    notice && notice.revision === props.revision ? notice.text : "";
+  function setMessage(text: string, revision = props.revision) {
+    setNotice(text ? { text, revision } : null);
+  }
   const [busy, setBusy] = useState(false);
   /** Triangulation density for the traced contour; 0 keeps it boundary-only. */
   const [gridStep, setGridStep] = useState(8);
@@ -149,8 +161,8 @@ export function MeshWeights(props: MeshWeightsProps) {
       return;
     }
     try {
-      apply(edit.command);
-      setMessage(done);
+      const snapshot = apply(edit.command);
+      setMessage(done, snapshot.revision);
     } catch (error) {
       setMessage(error instanceof Error ? error.message : String(error));
     }
@@ -197,7 +209,7 @@ export function MeshWeights(props: MeshWeightsProps) {
         );
       const alpha = await readAlphaMask(blob, source.region, () => {}, MAX_CONVERT_COVERAGE);
       let summary = "";
-      props.applyStaged(
+      const snapshot = props.applyStaged(
         {
           type: "convert_image_attachment_to_mesh",
           slot: source.slot,
@@ -237,7 +249,7 @@ export function MeshWeights(props: MeshWeightsProps) {
       );
       props.focusMesh(source.attachment);
       props.selectVertex(0);
-      setMessage(summary);
+      setMessage(summary, snapshot.revision);
       props.paint(true);
     } catch (error) {
       setMessage(
@@ -423,12 +435,13 @@ export function MeshWeights(props: MeshWeightsProps) {
                             return;
                           }
                           try {
-                            apply(edit.command);
+                            const snapshot = apply(edit.command);
                             setMessage(
                               `Vertex ${vertex}: ${row.bone} set to ${percent(edit.effective)}.` +
                                 (edit.clamped
                                   ? " The reachable share is smaller because of locks."
                                   : ""),
+                              snapshot.revision,
                             );
                           } catch (error) {
                             setMessage(
