@@ -76,8 +76,10 @@ export const LAUNCHER_FILES = [
  * standalone parametric motion and pose-preset payloads, and `storyboard.mjs`
  * with `storyboard-detail.mjs` plans and details one bounded contact sheet over
  * `frame-selection.mjs`, `image-labels.mjs` and the `comparison.mjs` report.
- * Every `.mjs` a shipped module imports statically must be listed below: the
- * packer reads this list and refuses a folder that is missing one.
+ * `psd.mjs` decodes a layered PSD without a browser and replaces the document
+ * as one revision. Every `.mjs` a shipped module imports statically must be
+ * listed below: the packer reads this list and refuses a folder that is missing
+ * one.
  */
 export const MCP_FILES = [
   "server.mjs",
@@ -93,6 +95,7 @@ export const MCP_FILES = [
   "motion-library.mjs",
   "project.mjs",
   "assets.mjs",
+  "psd.mjs",
   "atlas.mjs",
   "image-alpha.mjs",
   "parametric-motion.mjs",

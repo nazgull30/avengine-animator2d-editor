@@ -6913,5 +6913,43 @@
         "operation"
       ]
     }
+  },
+  {
+    "name": "animator_psd",
+    "description": "Import Photoshop (PSD) raster layers from a project file without a browser: preview the canvas, layers, textures and gaps, then apply them as one undoable document replacement.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "operation": {
+          "type": "string",
+          "enum": [
+            "preview",
+            "apply"
+          ]
+        },
+        "path": {
+          "type": "string",
+          "description": "Project-relative path of the .psd file."
+        },
+        "base_revision": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Required for apply; the revision the replacement is based on."
+        },
+        "name": {
+          "type": "string",
+          "description": "Optional document name; defaults to the file name."
+        },
+        "replace": {
+          "type": "boolean",
+          "description": "Apply only. Required to be true when the open document already carries slots, clips or textures; it records that the whole document is replaced and the previous state stays one undo away."
+        }
+      },
+      "required": [
+        "operation",
+        "path"
+      ],
+      "additionalProperties": false
+    }
   }
 ]
