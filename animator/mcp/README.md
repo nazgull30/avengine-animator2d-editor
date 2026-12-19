@@ -59,6 +59,7 @@ host sets these; no tool argument chooses the executable or the root.
 | `comparison.mjs` | `animator_compare`: synchronized two-row planning, header/footer labelling and the bounded sheet over either preview owner |
 | `storyboard-detail.mjs` | `animator_storyboard` details: a crop, neighbouring poses or an onion skin copied out of one stored sheet capture without rendering again |
 | `image-labels.mjs` | PNG reader/writer, 5x7 label font and the caption bands a storyboard cell or a comparison sheet composes around artwork, plus the crop and onion detail renderers |
+| `frame-selection.mjs` | Representative frame selection for `animator_storyboard`: category mapping over summary peaks, motion-report findings and contact windows, an even-context reservation and a bounded cell budget |
 | `bridge.mjs` | Loopback WebSocket client transport; `createBridge()` |
 | `bridge-protocol.mjs`, `bridge-validators.mjs` | Bridge wire types, framing, auth and argument/result validation |
 | `tools.json` | The single copy of the twenty-three `tools/list` definitions, mode-only tools last |
@@ -544,6 +545,7 @@ animator_storyboard { "project": "owl", "clip": "blink", "start_s": 0.5, "end_s"
 # Sample the clip's own events, or the peaks the motion analysis reports.
 animator_storyboard { "project": "owl", "clip": "blink", "mode": "events" }
 animator_storyboard { "project": "owl", "clip": "blink", "sample_count": 3, "mode": "issues" }
+animator_storyboard { "project": "owl", "clip": "jump", "mode": "representative", "sample_count": 6 }
 ```
 
 Sampling modes are `times` (the default equal-interval plan), `events` (the
@@ -559,13 +561,35 @@ plan's nominal step is marked `irregular` on the cell and listed with its gap,
 which is what makes event and issue sampling legible instead of looking like a
 uniform grid.
 
+`representative` selects the frames a reviewer needs instead of evenly spaced
+samples: the motion summary's velocity and path-turn extremes and its
+acceleration and jerk timing breaks, the contact transitions read from the
+clip's contact windows, the loop seam of a looping clip, and every aggregated
+motion-report finding, which keeps its severity, node, stable kind and sampling
+uncertainty. Half the `sample_count` cells (rounded down, at least one) stay
+evenly timed context, and the rest are filled in a fixed category round-robin —
+extreme, timing, contact, loop, flagged — so one noisy check cannot crowd out
+the others. The enclosing `representative` object reports
+`requested_sample_count`, `selected`, `context`, `candidates`, `dropped`,
+`categories`, its `sources`, the `flagged_intervals` each selected finding
+implies, and at most twelve `dropped_candidates`. A selected time is never
+repeated as context, a one-cell budget shows the most severe candidate, a plan
+with fewer candidates than the budget returns fewer cells rather than padding
+duplicates, and a range with nothing selectable falls back to the interval plan.
+Contact windows are read with `animator_inspect { mode: "contact_windows" }`
+and forwarded to the aggregated report, so contact evidence is read rather than
+guessed; `discovery` therefore lists the summary analyze, that inspect and the
+report analyze, plus the skin summary when `skin` is omitted.
+
 The result is one bounded image plus a compact text envelope: `revision`,
 `duration_s`, `looping`, `range`, `sampling`, `nominal_s`, `regular`,
 `irregular`, `layout`, `labels`, `image` (`bytes`, `max_bytes`, `local_only`,
 `labels_painted`), the metadata tools it read in `discovery`, and one `frames`
 entry per cell with `index`, `cell`, `frame` at 24 fps, `time_s`, a readable
 `label` (`#18 0.750s`), the two `label_lines` painted into that cell and its
-`label_chip` rect, plus its `kind` or `wrapped`/`irregular` flags.
+`label_chip` rect, plus its `kind` or `wrapped`/`irregular` flags. A
+representative cell also carries its `reason`, and when the candidate has one,
+its `node`, `check`, `severity`, `uncertainty_s` and `intentional` flags.
 
 The returned sheet is labelled in the pixels, not only in the frame map. After
 the preview owner renders the cell grid, the planner composes a taller sheet
@@ -3302,6 +3326,7 @@ node --test animator/mcp/tests/standalone-preview-rollback.mjs # documented insp
 node --test animator/mcp/tests/standalone-native-preview.mjs # native preview arguments, containment, failures, immutable store and stdio dispatch
 node --test animator/mcp/tests/standalone-storyboard.mjs # storyboard frames, budgets, event/issue sampling and handle expiry
 node --test animator/mcp/tests/standalone-storyboard-detail.mjs # detail crop, poses and onion from a stored sheet, staleness and bounds
+node --test animator/mcp/tests/standalone-storyboard-representative.mjs # representative selection, context reservation, categories and budgets over real WASM
 node --test animator/mcp/tests/storyboard-native-preview.mjs # real sidecar sheet: cells, camera, frame map, handles and budgets (needs the built sidecar, skips without it)
 node --test animator/mcp/tests/standalone-compare.mjs # comparison arguments, seconds/phase planning, budgets, composition and discovery
 node --test animator/mcp/tests/standalone-compare-native.mjs # real sidecar comparison: labelled rows/columns and samples under runs/compare-native (needs the built sidecar, skips without it)

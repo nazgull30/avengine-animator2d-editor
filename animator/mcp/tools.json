@@ -5412,7 +5412,7 @@
   },
   {
     "name": "animator_storyboard",
-    "description": "Plan one clip's storyboard: a range sampled at equal intervals, explicit times, clip events or motion issue peaks, returned as one bounded contact sheet whose cells carry painted frame-number and timestamp labels, with a compact revision-bound frame map. Reuses the live preview renderer and never writes the document. Pass handle with detail to crop, strip or ghost captured cells without rendering again.",
+    "description": "Plan one clip's storyboard: a range sampled at equal intervals, explicit times, clip events, motion issue peaks or representative motion frames, returned as one bounded contact sheet whose cells carry painted frame-number and timestamp labels, with a compact revision-bound frame map. Representative sampling keeps evenly timed context and spends the rest of the cell budget on extreme poses, timing breaks, contact transitions, the loop seam and motion-report findings. Reuses the live preview renderer, waits inside a configurable image budget and never writes the document. Pass handle with detail to crop, strip or ghost captured cells without rendering again.",
     "inputSchema": {
       "type": "object",
       "additionalProperties": false,
@@ -5463,7 +5463,8 @@
           "enum": [
             "times",
             "events",
-            "issues"
+            "issues",
+            "representative"
           ],
           "type": "string"
         },

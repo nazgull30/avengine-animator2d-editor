@@ -39,6 +39,10 @@ import {
   DetailError,
   parseDetailRequest,
 } from "./storyboard-detail.mjs";
+import {
+  representativeContextCount,
+  selectRepresentativePlan,
+} from "./frame-selection.mjs";
 
 /** The additive tool this module implements. */
 export const STORYBOARD_TOOL = "animator_storyboard";
@@ -232,8 +236,8 @@ export function parseStoryboardArgs(args, { mode = "standalone" } = {}) {
     return { ok: false, message: "end_s must be greater than start_s" };
   }
   const sampling = args.mode ?? "times";
-  if (!["times", "events", "issues"].includes(sampling)) {
-    return { ok: false, message: "mode must be one of times, events, issues" };
+  if (!["times", "events", "issues", "representative"].includes(sampling)) {
+    return { ok: false, message: "mode must be one of times, events, issues, representative" };
   }
   if (args.include_events !== undefined && typeof args.include_events !== "boolean") {
     return { ok: false, message: "include_events must be a boolean" };
@@ -256,7 +260,7 @@ export function parseStoryboardArgs(args, { mode = "standalone" } = {}) {
   let times;
   if (args.times_s !== undefined) {
     if (sampling !== "times") {
-      return { ok: false, message: "times_s and mode events/issues are exclusive" };
+      return { ok: false, message: "times_s requires mode times" };
     }
     if (args.sample_count !== undefined) {
       return { ok: false, message: "pass either times_s or sample_count, not both" };
@@ -430,6 +434,7 @@ export function planStoryboard(request, meta) {
   let kind = "interval";
   let loopEnd = false;
   let fallback = null;
+  let selectionReport = null;
   if (request.times_s) {
     kind = "explicit";
     const wrapped = request.times_s.map((requested) => {
@@ -467,6 +472,48 @@ export function planStoryboard(request, meta) {
     } else {
       plan = normalizeTimes(issues).slice(0, MAX_SAMPLES);
       kind = "issue";
+    }
+  } else if (request.mode === "representative") {
+    const representative = meta.representative ?? {};
+    const contextCount = representativeContextCount(request.sample_count);
+    const context = intervalPlan({
+      start_s: range.start_s,
+      end_s: range.end_s,
+      sample_count: Math.max(1, contextCount),
+      looping: looping && range.end_s >= duration - TIME_EPSILON_S && range.start_s === 0,
+    });
+    const selection = selectRepresentativePlan({
+      duration_s: duration,
+      looping,
+      start_s: range.start_s,
+      end_s: range.end_s,
+      sample_count: request.sample_count,
+      context_times: context.times.slice(0, contextCount),
+      peaks: representative.peaks ?? [],
+      findings: representative.findings ?? [],
+      contact_windows: representative.contact_windows ?? [],
+    });
+    if (selection.entries.length === 0) {
+      fallback = "interval";
+    } else {
+      plan = selection.entries.map((entry) => ({ ...entry }));
+      kind = "representative";
+      loopEnd = context.loopEnd;
+      selectionReport = {
+      requested_sample_count: selection.requested_sample_count,
+      selected: selection.selected_count,
+      context: selection.context_count,
+      candidates: selection.candidate_count,
+      dropped: selection.dropped_count,
+      categories: selection.counts,
+      sources: ["motion_summary", "motion_report", "contact_windows", "clip_timeline"],
+      flagged_intervals: selection.intervals,
+      dropped_candidates: selection.dropped.slice(0, MAX_SAMPLES).map((entry) => ({
+        time_s: Number(entry.time_s.toFixed(3)),
+        kind: entry.kind,
+        reason: entry.reason,
+      })),
+      };
     }
   }
   if (!plan) {
@@ -509,6 +556,7 @@ export function planStoryboard(request, meta) {
     duration_s: duration > 0 ? Number(duration.toFixed(3)) : null,
     range: { start_s: Number(range.start_s.toFixed(3)), end_s: Number(range.end_s.toFixed(3)) },
     ...(fallback ? { fallback } : {}),
+    ...(selectionReport ? { representative: selectionReport } : {}),
     ...(Number.isSafeInteger(meta.issue_count) ? { issue_count: meta.issue_count } : {}),
     times,
     plan,
@@ -662,6 +710,7 @@ async function motionMeta(owner, { clip, skin, sample_count }) {
   }
   const summary = isPlainObject(envelope.summary) ? envelope.summary : {};
   const issues = [];
+  const peaks = [];
   for (const key of ["velocity_peak", "acceleration_peak", "jerk_peak", "path_turn_peak"]) {
     const peak = summary[key];
     if (!isPlainObject(peak) || typeof peak.time_s !== "number") continue;
@@ -670,8 +719,14 @@ async function motionMeta(owner, { clip, skin, sample_count }) {
     );
     if (!magnitude) continue;
     issues.push(peak.time_s);
+    peaks.push({
+      reason: key,
+      time_s: peak.time_s,
+      ...(typeof peak.node === "string" ? { node: peak.node } : {}),
+      value: magnitude[1],
+    });
   }
-  return { summary, issues, revision: envelope.revision };
+  return { summary, issues, peaks, revision: envelope.revision };
 }
 
 /** The default skin of a document, read only when a call needs one. */
@@ -703,6 +758,62 @@ async function eventTimes(owner, clip) {
   return targets
     .map((target) => (isPlainObject(target) ? target.time_s : null))
     .filter((time) => typeof time === "number" && Number.isFinite(time) && time >= 0);
+}
+/** Contact windows of one clip, read from the document rather than guessed. */
+async function contactWindows(owner, clip) {
+  const envelope = envelopeOf(
+    await owner.call("animator_inspect", { mode: "contact_windows", clip }),
+  );
+  if (!envelope || envelope.ok !== true) {
+    const error = isPlainObject(envelope?.error) ? envelope.error : {};
+    throw new StoryboardError(
+      typeof error.code === "string" ? error.code : "invalid_argument",
+      typeof error.message === "string"
+        ? error.message
+        : `cannot read contact windows of clip ${clip}`,
+    );
+  }
+  const tolerance = typeof envelope.max_slide_units === "number" ? envelope.max_slide_units : null;
+  const windows = (Array.isArray(envelope.windows) ? envelope.windows : [])
+    .filter(
+      (window) =>
+        isPlainObject(window) &&
+        typeof window.node === "string" &&
+        typeof window.start_s === "number" &&
+        typeof window.end_s === "number" &&
+        window.end_s > window.start_s,
+    )
+    .map((window) => ({
+      node: window.node,
+      start_s: window.start_s,
+      end_s: window.end_s,
+      ...(tolerance !== null ? { max_slide_units: tolerance } : {}),
+    }));
+  return { windows, max_slide_units: tolerance };
+}
+
+/** The aggregated motion report's findings, read with the same contact windows. */
+async function motionReportFindings(owner, { clip, skin, contact_windows: windows }) {
+  const request = {
+    clip,
+    skin,
+    sample_count: ANALYSIS_SAMPLES,
+    mode: "report",
+    report: { frame_rate: TIMELINE_FPS },
+  };
+  if (windows.length > 0) request.contact_windows = windows;
+  const envelope = envelopeOf(await owner.call("animator_analyze", request));
+  if (!envelope || envelope.ok !== true) {
+    const error = isPlainObject(envelope?.error) ? envelope.error : {};
+    throw new StoryboardError(
+      typeof error.code === "string" ? error.code : "invalid_argument",
+      typeof error.message === "string"
+        ? error.message
+        : `cannot read the motion report of clip ${clip}`
+    );
+  }
+  const report = isPlainObject(envelope.report) ? envelope.report : {};
+  return Array.isArray(report.findings) ? report.findings : [];
 }
 
 /**
@@ -859,6 +970,20 @@ export function composeStoryboard(
         meta.events = await eventTimes(owner, request.clip);
         discovery.push("animator_select");
       }
+      if (request.mode === "representative") {
+        const windows = await contactWindows(owner, request.clip);
+        discovery.push("animator_inspect");
+        meta.representative = {
+          peaks: analyzed.peaks,
+          contact_windows: windows.windows,
+        };
+        meta.representative.findings = await motionReportFindings(owner, {
+          clip: request.clip,
+          skin,
+          contact_windows: windows.windows,
+        });
+        discovery.push("animator_analyze");
+      }
     }
     const plan = planStoryboard(request, meta);
     const labelMaxChars = plan.plan.reduce((longest, entry) => {
@@ -940,6 +1065,14 @@ export function composeStoryboard(
         time_s: Number(entry.time_s.toFixed(3)),
         label: labelOf(entry.time_s),
         ...(entry.kind ? { kind: entry.kind } : {}),
+        ...(entry.reason ? { reason: entry.reason } : {}),
+        ...(entry.node ? { node: entry.node } : {}),
+        ...(entry.check ? { check: entry.check } : {}),
+        ...(entry.severity ? { severity: entry.severity } : {}),
+        ...(entry.intentional === true ? { intentional: true } : {}),
+        ...(typeof entry.uncertainty_s === "number"
+          ? { uncertainty_s: entry.uncertainty_s }
+          : {}),
         ...(entry.requested_s !== undefined
           ? { requested_s: Number(entry.requested_s.toFixed(3)), wrapped: true }
           : {}),
@@ -998,6 +1131,7 @@ export function composeStoryboard(
         labels_painted: true,
       },
       ...(plan.issue_count !== undefined ? { issue_count: plan.issue_count } : {}),
+      ...(plan.representative ? { representative: plan.representative } : {}),
       discovery,
       frames,
     };
