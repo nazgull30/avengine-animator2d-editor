@@ -81,8 +81,9 @@ host sets these; no tool argument chooses the executable or the root.
 | `image-alpha.mjs` | Independent PNG alpha coverage for standalone conversion: header bounds, row-major decoding with `node:zlib`, explicit-region checks and the conversion cap |
 | `assets.mjs` | Standalone `animator_assets`: project-relative listing, binding, byte replacement, region checks, unbinding and alpha-extracted image-to-mesh conversion over the shared project guards |
 | `atlas.mjs` | Standalone `animator_atlas`: bounded summaries, region pages, search, one labelled PNG preview, a read-only bidirectional region-to-attachment join across skins, and version-safe region authoring (`create`, `crop`, `rename`, `adjust`, `import`) over project atlas records and their document attachments, with the shared project guards, trim and quarter-turn reconstruction, measured alpha, an in-memory state-by-state record journal that keeps `animator_undo`, `animator_redo` and a paired `animator_checkpoint` restore in step, and `lock`/`unlock` of attachment authoring locks in the same batch |
+| `psd.mjs` | Standalone `animator_psd`: a bounded Node decoder for 8-bit RGB PSD with explicit PSB, 16-bit and CMYK refusals, the slot, attachment and texture document shape preview or one revisioned replacement applies, and atomic layer PNG writes under the shared project guards; `tests/standalone-psd.mjs` checks it over real stdio. |
 | `frame-selection.mjs` | Representative frame selection for `animator_storyboard`: category mapping over summary peaks, motion-report findings and contact windows, an even-context reservation and a bounded cell budget |
-| `tools.json` | The single copy of the twenty-two `tools/list` definitions |
+| `tools.json` | The single copy of the twenty-three `tools/list` definitions |
 | `tests/` | Node test suites, including the optional external-oracle parity check |
 
 The owner factory resolves to `{ call(name, args), close() }`, where
@@ -97,13 +98,14 @@ lockfile, must be pure JavaScript with no native addon, and is shipped from
 
 ## Tools
 
-`tools/list` advertises all twenty-two definitions, every one
+`tools/list` advertises all twenty-three definitions, every one
 of them served by the standalone store: the nine original document tools,
 `animator_select` and `animator_patch`, `animator_checkpoint`,
 `animator_reach`, `animator_variants`, `animator_native_preview`,
 `animator_motion_library`, `animator_motion`, `animator_storyboard`,
-`animator_compare`, `animator_project`, `animator_assets` and
-`animator_atlas`. The nine
+`animator_compare`, `animator_project`, `animator_assets`,
+`animator_atlas` and `animator_psd`.
+The nine
 original tools keep their names, arguments, results and error codes; the
 additions need no protocol revision change and no mode switch. The one additive
 argument is `animator_apply`'s optional `preview` switch, together with the
@@ -2658,11 +2660,63 @@ Measured on a synthetic 6000-node rig at `limit: 512`: 27 pages, 65061 average
 reply bytes, every node returned once. A 1200-node rig takes 6 pages at 57825
 average reply bytes; a full page carries 229 node targets.
 
+## Reading attachments in pages
+
+`animator_select` kind `attachment` is the compact attachment reader. It
+replaces a whole-document snapshot for placement questions: each row names
+the owning `slot` and `skin`, the attachment `type` (image, mesh, rect...),
+the `asset` it samples, its `region` (null for a whole image), its displayed
+`size`, its `pivot` and the four `quad` corners in rig units. `asset` narrows
+to one texture and `slot` to one slot; both are only meaningful with kind
+`attachment`. `ids` addresses one attachment document-wide. Pages, `limit`,
+`next_cursor` and `base_revision` behave exactly like the other target pages,
+so a large assembly reads in bounded replies and a read writes no revision.
+
+```json
+{"kinds": ["attachment"], "slot": "head", "limit": 1, "base_revision": 4}
+-> {"ok": true, "revision": 4, "kinds": ["attachment"], "counts": {"attachment": 1},
+    "returned": 1, "truncated": false, "next_cursor": null,
+    "targets": [{"kind": "attachment", "id": "char.head", "name": "Head",
+                  "slot": "head", "skin": "default", "type": "image",
+                  "asset": "character", "region": [5, 4, 16, 14],
+                  "size": {"x": 16, "y": 14},
+                  "pivot": {"offset": {"x": 0, "y": 0}, "rotation_rad": 0},
+                  "quad": [{"x": 8, "y": 7}, {"x": -8, "y": 7}, {"x": -8, "y": -7}, {"x": 8, "y": -7}]}]}
+```
+
+## Assembling layered attachments
+
+`animator_patch` creates and edits image attachments, so a caller that is not
+importing a sheet can still add and place artwork. `create` kind `attachment`
+takes `slot`, `id`, `asset`, `size` and optional `name`, `region` and `pivot`:
+`region: null` is a whole image and needs no atlas record, and a `[x, y, w, h]`
+region samples one packed cell. `update` kind `attachment` takes any of
+`region`, `pivot`, `size` and `name`, plus `slot` to move the record unchanged
+to another slot of its owning skin; the id, geometry, clip tracks,
+annotations and lock list keep working. Clearing a cropped region needs an
+explicit `size`, exactly like `set_image_attachment_region`.
+
+`set_slot_order` takes one ordered list of every slot id. The first id becomes
+the lowest draw order and the last the highest; an unknown id is `unknown_id`,
+a repeated or missing slot is `invalid_argument`. Only `draw_order` changes, so
+no attachment byte moves. One patch is one revision and one undo step, and a
+locked attachment refuses the whole batch before anything is written.
+
+For a whole packed record, `animator_atlas` `apply` accepts `changes: []` when
+`placements` name the attachments, so a record is applied exactly as read
+without a no-op `adjust` per region. The record bytes are written back
+unchanged, and `preview: true` proves the same batch without writing either
+side. `set_image_attachment_placement` is the single-region form: it derives
+the displayed size and pivot offset from the untrimmed `source` size, the
+record `pivot`, the clockwise `turns` and the `scale`, so trimming, turning and
+a new pivot leave the visible artwork where it is.
+
 ## Reading weights and locks
 
-`animator_select` doubles as the bounded reader for both command families. Any
-query naming `slot`, `attachment`, `vertices` or an integer `cursor` is a mesh
-weight page instead of a target list, and the store is only read:
+`animator_select` doubles as the bounded reader for both command families. A
+query naming `attachment` together with `vertices` or an integer `cursor` is a
+mesh weight page instead of a target list (merely naming `slot` narrows the
+attachment page above), and the store is only read:
 
 | field | meaning |
 | --- | --- |

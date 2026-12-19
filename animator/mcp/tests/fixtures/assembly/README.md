@@ -40,9 +40,12 @@ case opens its own temporary project root, so cases cannot leak state.
   `trim`, `rotated` and `pivot`, whose regions are the untrimmed cells.
 - `atlas/character-flat.json` + `atlas/character-flat.png`: the same artwork
   with no trim and no turn, as the legacy-shaped control.
-- `psd/*.png` + `psd/layers.json`: five PSD-shaped layers of one 40x32 canvas,
-  one of them hidden, packed into one sheet so the PSD placement can be compared
-  with the atlas placement.
+- `psd/*.png` + `psd/layers.json`: five PSD-shaped layers of one 44x36 canvas —
+  Ground, Ramp, Veil, Hidden and Cap, bottom-most first — with the same
+  canvas, bounds, stacking and opacity as the editor's layered PSD fixture. One
+  layer is hidden; the visible four are packed into one sheet so the PSD
+  placement can be compared with the atlas placement. Layer pixels are painted
+  opaque here so the standalone numbers need no PSD decoder.
 - `animator.json`: the assembly document the checks open. Ten slots, one layer,
   one skin, declared textures and one clip.
 
@@ -77,39 +80,32 @@ same ones at length.
 8. A separate-PNG attachment is `region: null` and needs no record; a sheet is
    one asset whose entries may be refreshed without touching attachment ids.
 
-## Missing shared commands (gaps these checks assert today)
+## Shared commands these checks now use
 
-The checks exercise the refusals that stand in for these operations, and they
-will need updating when the commands land:
+Every operation this pair originally asserted as a refusal is implemented, and
+the checks drive it directly:
 
-1. **`set_attachment_slot`.** No command or patch operation moves an existing
-   attachment to another slot. `import_atlas_metadata` refuses it as
-   `attachment <id> already exists in slot <slot>`, so a slot reassignment keeps
-   every key and track intact only by leaving the id where it is. Proposal: one
-   atomic command that moves one attachment between slots of a skin, keeps its
-   id, name, region, pivot and size, and refuses when the target slot already
-   holds that id.
-2. **A targeted attachment page.** `animator_select` accepts `node`, `clip`,
-   `slot`, `layer`, `event`, `clip_mask` and `annotation`, and refuses
-   `attachment` with `unknown_kind`; a region is readable only in the whole
-   snapshot. Proposal: kind `attachment` with `asset` and `slot` filters that
-   returns `region`, `pivot`, `size` and the resolved quad per row, bounded like
-   the mesh page.
-3. **Attachment editing on the patch surface.** `animator_patch` refuses
-   `kind: "attachment"` with `unknown_kind`, so a pivot or region edit is only
-   reachable through a direct `animator_apply` command. Proposal: `update` with
-   fields `region`, `pivot` and `size`, routed through
-   `set_image_attachment_region`.
-4. **An image-attachment create on the patch surface.** `create_image_attachment`
-   exists as a command but not as a patch operation, so a caller that is not
-   importing a sheet cannot add artwork. Proposal: `create` with `slot`, `asset`,
-   `region`, `pivot` and `size`.
-5. **A draw-order command.** Draw order is editable through
-   `animator_patch` `slot.draw_order`, which rewrites the whole document through
-   `replace_document`; there is no atomic slot-order command and no batch
-   reorder. Proposal: `set_slot_draw_order` taking an ordered list of slot ids and
-   refusing an unknown id, a duplicate or a partial set.
-6. **A placement-only atlas apply.** `animator_atlas apply` requires a non-empty
-   `changes` list unless the call also locks or unlocks attachments, so applying
-   a record as read needs a no-op `adjust` per region. Proposal: accept
-   `changes: []` when `placements` is non-empty.
+1. **`set_attachment_slot` / patch `update` kind `attachment` with `slot`.**
+   One atomic edit moves an attachment to another slot of its owning skin,
+   keeping its id, name, region, pivot, size and every track, annotation and
+   lock that names it. A duplicate id in the target slot, a linked mesh or a
+   slot default is refused without a write.
+2. **`animator_select` kind `attachment`.** `asset` and `slot` filters return
+   `region`, `pivot`, `size`, `quad`, the owning slot and skin, bounded by
+   `limit` where `next_cursor` continues the same filtered order.
+3. **Patch `update` kind `attachment`.** `region`, `pivot`, `size` and `name`
+   are editable; clearing a cropped region needs an explicit size, and a
+   locked attachment refuses the whole batch.
+4. **Patch `create` kind `attachment`.** `slot`, `id`, `asset`, `size` and
+   optional `region`, `pivot` and `name` add a whole image or one packed
+   region without an atlas import.
+5. **Patch `set_slot_order`.** One ordered list of every slot assigns dense
+   draw order and moves no attachment byte; the `set_slot_draw_order` command
+   does the same through `animator_apply`.
+6. **Placement-only `animator_atlas apply`.** `changes: []` beside `placements`
+   applies a record exactly as read, writes the same record bytes and needs no
+   no-op adjustment per region; `preview` proves it without a write.
+
+The checks also cover save and reopen, undo after each edit, a locked
+attachment or sheet refusal, and a preview that leaves the revision, document
+and record untouched.
