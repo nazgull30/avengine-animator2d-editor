@@ -797,6 +797,77 @@ export type DiagnosticIssue = {
   threshold: number;
 };
 
+/** Checks one aggregated motion report covers, in runtime order. */
+export type MotionReportCheck =
+  | "support"
+  | "loop"
+  | "joint_limits"
+  | "smoothness"
+  | "collisions"
+  | "mesh_distortion"
+  | "balance"
+  | "arcs"
+  | "ground_penetration";
+
+/** Whether one aggregated check was measured, and why not when it was not. */
+export type MotionCheckAvailability =
+  | { state: "measured" }
+  | { state: "not_configured"; reason: string }
+  | { state: "not_applicable"; reason: string }
+  | { state: "unavailable"; reason: string };
+
+export type MotionReportUnits =
+  | "rig_units"
+  | "rig_units_per_s"
+  | "rig_units_per_s3"
+  | "radians"
+  | "radians_per_s"
+  | "square_rig_units"
+  | "dimensionless";
+
+export type MotionReportExceptionMatch = {
+  reason: string;
+  stylization: boolean;
+};
+
+export type MotionReportFinding = {
+  check: MotionReportCheck;
+  kind: string;
+  severity: "warning" | "error";
+  node: NodeId | null;
+  slot: SlotId | null;
+  attachment: AttachmentId | null;
+  triangle: number | null;
+  time_s: number;
+  frame: number | null;
+  value: number;
+  threshold: number | null;
+  units: MotionReportUnits;
+  uncertainty_s: number;
+  intentional: MotionReportExceptionMatch | null;
+};
+
+export type MotionCheckReport = {
+  check: MotionReportCheck;
+  availability: MotionCheckAvailability;
+  finding_count: number;
+};
+
+export type MotionReport = {
+  clip: ClipId;
+  duration_s: number;
+  looping: boolean;
+  sample_count: number;
+  sample_dt_s: number;
+  frame_rate: number | null;
+  checks: MotionCheckReport[];
+  findings: MotionReportFinding[];
+  affected_frames: number[];
+  intentional_finding_count: number;
+  truncated: boolean;
+  source_truncated: boolean;
+};
+
 export type MotionDiagnosticsReport = {
   clip: ClipId;
   looping: boolean;

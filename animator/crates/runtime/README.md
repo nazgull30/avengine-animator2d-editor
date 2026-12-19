@@ -776,6 +776,17 @@ same `reference/motion-quality` documents, feeds `diagnose_motion` output into
 this aggregation, and pins unit, severity, frame, uncertainty, availability,
 intentional-exception and cap behavior without editing a fixture.
 
+The WASM adapter wraps this aggregation in `motion_report_json`, which the MCP
+`animator_analyze { mode: "report" }` operation and the editor bridge expose
+unchanged. The wrapper measures the optional `mesh`, `collisions` and `balance`
+inputs from the loaded document on the motion sample grid and passes empty
+series when the document has no mesh attachment or support point, so the
+availability row names the gap instead of implying a clean check. Unit strings
+are the `snake_case` serde spellings (`rig_units`, `rig_units_per_second`,
+`rig_units_per_second_cubed`, `radians`, `radians_per_second`,
+`square_rig_units`, `dimensionless`) and match
+`MotionReportUnits::as_str`.
+
 ## Contact and support points
 
 `AnimDocument::contact_points` stores user-defined local points: an `id`, an

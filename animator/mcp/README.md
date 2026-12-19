@@ -282,13 +282,15 @@ Stable error codes match the document store: `stale_revision`,
   the listed node ids in document order; unknown node ids fail with
   `unknown_id`. Returns `{ ok, revision, sample }`.
 - `animator_analyze { clip, pose?, skin, sample_count, contact_windows?,
-  joint_limits?, thresholds?, base_revision?, mode?, target? }` — read-only
+  joint_limits?, thresholds?, base_revision?, mode?, target?, report? }` — read-only
   runtime diagnostics over the current store. `target: "motion"` (default)
   runs `diagnose_motion`; `target: "mesh"` runs `diagnose_mesh_triangles` over
   the evaluated mesh draws of the clip. `mode: "summary"` (default)
   returns `{ ok, revision, summary }`; explicit
   `mode: "full"` returns `{ ok, revision, report }` with the complete runtime
-  `MotionDiagnosticsReport` or `MeshTriangleDiagnosticsReport`. Optional
+  `MotionDiagnosticsReport` or `MeshTriangleDiagnosticsReport`; explicit
+  `mode: "report"` (motion target only) returns the aggregated `MotionReport`
+  described below. Optional
   `base_revision` is checked
   against the current store revision first (`stale_revision` with
   `expected`/`actual` on mismatch, `invalid_argument` for a non-integer,
@@ -345,6 +347,34 @@ Stable error codes match the document store: `stale_revision`,
   deform is reported at its triangle index and sample time. Mesh diagnostics
   accept `thresholds.min_area_ratio` and `thresholds.min_area_units2` and
   reject `contact_windows` and `joint_limits`, which are motion-only.
+
+  `mode: "report"` aggregates every check into one ordered, bounded report
+  instead of a summary or the raw report. The sampling members are unchanged, so
+  `sample_count`, `contact_windows`, `joint_limits` and `thresholds` drive the
+  same diagnostics. The optional `report` object is accepted only in this mode
+  and carries `frame_rate` (nearest frame per finding), `arc_corner_ratio`
+  (inclusive corner-ratio ceiling for the `arcs` check), `exceptions` (declared
+  intentional deviations), and the opt-in measurement switches `mesh`,
+  `collisions` and `balance`. `mesh` reuses `diagnose_mesh_triangles`; the other
+  two evaluate every pose on the same uniform grid with the existing
+  `mesh_self_intersections` and `evaluate_balance` runtime calls, so nothing is
+  recomputed or invented. A check the request does not opt into stays
+  `not_configured` with a reason, a document without mesh attachments or support
+  points reports `unavailable`, and a non-looping clip reports the loop seam as
+  `not_applicable` — never as clean. Each finding carries the check, a stable
+  kind, severity, optional `node`/`slot`/`attachment`/`triangle` references,
+  `time_s`, nearest `frame`, measured `value`, configured `threshold`, `units`,
+  the sampling `uncertainty_s` and an optional `intentional` match. The list is
+  ordered by time, then check, kind and node, bounded at 256 findings with
+  `truncated`, and the report adds `affected_frames`, `intentional_finding_count`
+  and `source_truncated`. An exception annotates a matching finding with its
+  `reason` and `stylization` flag and never deletes evidence, so a stylized
+  accent stays visible next to an unaccepted defect. `target: "mesh"` cannot
+  produce this report and is refused with `invalid_argument`, as is a `report`
+  member outside report mode; invalid ranges and malformed exceptions return
+  `report_error` with the runtime `kind`. The aggregated report is a separate
+  read and does not reuse the editor's pending-issues list or change any clip.
+  See [`tests/standalone-motion-report.mjs`](tests/standalone-motion-report.mjs).
 
   The motion `thresholds` object is optional and each member is opt-in, using
   exactly the runtime `MotionIssueThresholds` names: `joint_break_units`,
@@ -3028,6 +3058,7 @@ node --test animator/mcp/tests/standalone-constraint-order.mjs # constraint orde
 node --test animator/mcp/tests/standalone-symmetry.mjs # pairing commands and bounded symmetry inspection over real WASM
 node --test animator/mcp/tests/standalone-rig-summary.mjs # bounded rig summary roles, pairs, contact chains and unknown nodes over real WASM
 node --test animator/mcp/tests/standalone-contact-windows.mjs # explicit, inferred and unsupported contact windows over real WASM
+node --test animator/mcp/tests/standalone-motion-report.mjs # aggregated report checks, absent evidence, refusals and measured bytes over real WASM
 node --test animator/mcp/tests/standalone-preview-rollback.mjs # documented inspect, preview, commit and rollback round trip
 node --test animator/mcp/tests/standalone-native-preview.mjs # native preview arguments, containment, failures, immutable store and stdio dispatch
 node --test animator/mcp/tests/standalone-storyboard.mjs # storyboard frames, budgets, event/issue sampling and handle expiry

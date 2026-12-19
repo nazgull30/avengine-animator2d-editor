@@ -1701,8 +1701,39 @@ export async function createStandalone() {
     "base_revision",
     "mode",
     "target",
+    "report",
   ];
   const ANALYZE_REQUIRED_FIELDS = ["clip", "skin", "sample_count"];
+  // Aggregated report members accepted by `mode: "report"`, in declaration
+  // order. The adapter owns the numeric ranges and the exception shape, so this
+  // surface only enforces the closed member set and each member's JSON type.
+  const ANALYZE_REPORT_FIELDS = [
+    "frame_rate",
+    "arc_corner_ratio",
+    "mesh",
+    "collisions",
+    "balance",
+    "exceptions",
+  ];
+
+  /// Validate the nested `report` member of one `animator_analyze` call.
+  function parseReportMembers(value) {
+    const object = requireObject(value, "MotionReportOptions");
+    rejectUnknownFields(object, ANALYZE_REPORT_FIELDS);
+    const parsed = {};
+    for (const key of sortedArgKeys(object)) {
+      if (key === "arc_corner_ratio" || key === "frame_rate") {
+        parsed[key] = object[key] === null ? null : expectF64(object[key]);
+      } else if (key === "balance" || key === "collisions" || key === "mesh") {
+        parsed[key] = expectBoolean(object[key]);
+      } else if (key === "exceptions") {
+        parsed.exceptions = expectArray(object.exceptions).map((entry) =>
+          sortMemberKeys(requireObject(entry, "MotionReportException")),
+        );
+      }
+    }
+    return parsed;
+  }
   // Members the adapter deserialises itself; their rejection is only visible
   // through the adapter, so their sorted position is resolved by probing.
   const ANALYZE_NESTED_FIELDS = ["contact_windows", "joint_limits", "thresholds"];
@@ -1721,6 +1752,7 @@ export async function createStandalone() {
       base_revision: undefined,
       mode: "summary",
       target: "motion",
+      report: undefined,
     };
     let envelope;
     try {
@@ -1780,9 +1812,11 @@ export async function createStandalone() {
           } else if (key === "clip") {
             parsed.clip = expectString(requireField(object, "clip"));
           } else if (key === "mode") {
-            parsed.mode = expectVariant(object.mode, ["summary", "full"]);
+            parsed.mode = expectVariant(object.mode, ["summary", "full", "report"]);
           } else if (key === "pose") {
             parsed.pose = expectOptionalId(object.pose);
+          } else if (key === "report") {
+            parsed.report = parseReportMembers(object.report);
           } else if (key === "sample_count") {
             parsed.sample_count = expectU32(requireField(object, "sample_count"));
           } else if (key === "skin") {
@@ -1836,6 +1870,31 @@ export async function createStandalone() {
         }
       }
 
+      // The aggregated report reads the whole document in one request, so a
+      // mesh target has no report to build and a report member outside report
+      // mode is refused rather than silently ignored.
+      if (parsed.mode === "report" && parsed.target === "mesh") {
+        return toolText(
+          commandFailure(
+            current,
+            simpleError(
+              "invalid_argument",
+              'target "mesh" applies only to mode "summary" and "full"',
+            ),
+          ),
+          true,
+        );
+      }
+      if (parsed.mode !== "report" && parsed.report !== undefined) {
+        return toolText(
+          commandFailure(
+            current,
+            simpleError("invalid_argument", 'report applies only to mode "report"'),
+          ),
+          true,
+        );
+      }
+
       parsed.contact_windows = Object.hasOwn(object, "contact_windows") ? sortMemberKeys(object.contact_windows) : undefined;
       parsed.joint_limits = Object.hasOwn(object, "joint_limits") ? sortMemberKeys(object.joint_limits) : undefined;
       parsed.thresholds = Object.hasOwn(object, "thresholds") ? sortMemberKeys(object.thresholds) : undefined;
@@ -1846,7 +1905,13 @@ export async function createStandalone() {
         skin: parsed.skin,
         sample_count: parsed.sample_count,
       };
-      if (parsed.target === "mesh") {
+      if (parsed.mode === "report") {
+        if (parsed.contact_windows !== undefined) request.contact_windows = parsed.contact_windows;
+        if (parsed.joint_limits !== undefined) request.joint_limits = parsed.joint_limits;
+        if (parsed.thresholds !== undefined) request.thresholds = parsed.thresholds;
+        Object.assign(request, parsed.report ?? {});
+        envelope = parseTree(animator.motion_report_json(JSON.stringify(request)));
+      } else if (parsed.target === "mesh") {
         if (parsed.thresholds !== undefined) request.thresholds = parsed.thresholds;
         envelope = parseTree(animator.diagnose_mesh_triangles_json(JSON.stringify(request)));
       } else {
@@ -1913,7 +1978,7 @@ export async function createStandalone() {
     }
     const report = field(envelope, "report");
     const body =
-      parsed.mode === "full"
+      parsed.mode === "full" || parsed.mode === "report"
         ? emitTree(sortedTree(object([["ok", bool(true)], ["revision", num(current)], ["report", report]])))
         : emitTree(
             sortedTree(

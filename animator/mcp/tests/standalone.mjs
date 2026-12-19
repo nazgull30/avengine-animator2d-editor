@@ -135,7 +135,7 @@ describe("standalone surface", () => {
 
     const bad = await tools.call("animator_inspect", { mode: "nope" });
     assert.equal(bad.isError, true);
-    assert.match(envelope(bad).error.message, /parse arguments: unknown variant `nope`, expected `summary`, `snapshot`, `order`, `limits`, `symmetry`, `contact_points` or `rig`/);
+    assert.match(envelope(bad).error.message, /parse arguments: unknown variant `nope`, expected `summary`, `snapshot`, `order`, `limits`, `symmetry`, `contact_points`, `rig` or `contact_windows`/);
   });
 
   test("apply is atomic, revisioned and undoable", async () => {
@@ -1149,7 +1149,7 @@ describe("standalone surface", () => {
     // `joint_limits`, and those nested members are deserialised by the adapter.
     assert.equal(
       await parseMessage({ clip: "wave", skin: "orbit", sample_count: 3, thresholds: { nope_units: 1 }, mode: "bogus" }),
-      "parse arguments: unknown variant `bogus`, expected `summary` or `full`",
+      "parse arguments: unknown variant `bogus`, expected `summary`, `full` or `report`",
     );
     assert.equal(
       await parseMessage({ clip: "wave", skin: "orbit", sample_count: 3, contact_windows: [{ a: 1 }], mode: "bogus" }),
@@ -1173,7 +1173,7 @@ describe("standalone surface", () => {
     assert.equal(
       await parseMessage({ aaa: 1, clip: 5, skin: "orbit", sample_count: 3 }),
       "parse arguments: unknown field `aaa`, expected one of `clip`, `pose`, `skin`, `sample_count`, " +
-        "`contact_windows`, `joint_limits`, `thresholds`, `base_revision`, `mode`, `target`",
+        "`contact_windows`, `joint_limits`, `thresholds`, `base_revision`, `mode`, `target`, `report`",
     );
     assert.equal(
       await parseMessage({ clip: 5, skin: "orbit", sample_count: 3, zzz: 1 }),
@@ -1300,7 +1300,7 @@ describe("standalone surface", () => {
     // Unknown variants keep the enumerated wording.
     assert.equal(
       await message("animator_inspect", { mode: "bogus" }),
-      "parse arguments: unknown variant `bogus`, expected `summary`, `snapshot`, `order`, `limits`, `symmetry`, `contact_points` or `rig`",
+      "parse arguments: unknown variant `bogus`, expected `summary`, `snapshot`, `order`, `limits`, `symmetry`, `contact_points`, `rig` or `contact_windows`",
     );
   });
 

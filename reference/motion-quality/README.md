@@ -114,6 +114,20 @@ intentional-exception behavior, so the benchmark and the product aggregation
 cannot drift apart while the fixtures stay the single source of the measured
 defects. No fixture, example or snapshot is edited by that check.
 
+## Aggregated report through the product path
+
+`animator_analyze { mode: "report" }` returns the same clips through one ordered
+report. `animator/mcp/tests/standalone-motion-report.mjs` sends the recorded
+collapse thresholds with an explicit floor and frame rate to the
+`flawed/limb_collapse` clip, checks the measured categories, units, nearest
+frames and timing uncertainty, and prints the reply byte count. It also opts
+into collision and balance evidence on a fixture that has no mesh attachment or
+support point, which must report those checks `unavailable` with a reason
+instead of clean, and applies a declared exception to the stylized accent clip
+to show that accepted stylization is annotated and never deleted.
+`animator/editor/tests/motion-report-bridge.mjs` sends the same request through
+the real Chromium bridge and compares the reply with the standalone surface.
+
 ## Adding a fixture
 
 1. Add a clip (or a document) with hand-authored keys and no external assets.

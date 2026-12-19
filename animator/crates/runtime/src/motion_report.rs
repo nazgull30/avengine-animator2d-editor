@@ -115,15 +115,18 @@ pub enum MotionReportUnits {
 }
 
 impl MotionReportUnits {
-    /// Stable machine name, matching the serialized JSON string.
+    /// Stable machine name, matching the serialized JSON string. The enum's
+    /// `snake_case` serde encoding is the single spelling: it is what every
+    /// report field carries, so this accessor agrees with the wire value
+    /// instead of inventing a second abbreviation.
     #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
             Self::RigUnits => "rig_units",
-            Self::RigUnitsPerSecond => "rig_units_per_s",
-            Self::RigUnitsPerSecondCubed => "rig_units_per_s3",
+            Self::RigUnitsPerSecond => "rig_units_per_second",
+            Self::RigUnitsPerSecondCubed => "rig_units_per_second_cubed",
             Self::Radians => "radians",
-            Self::RadiansPerSecond => "radians_per_s",
+            Self::RadiansPerSecond => "radians_per_second",
             Self::SquareRigUnits => "square_rig_units",
             Self::Dimensionless => "dimensionless",
         }

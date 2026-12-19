@@ -3517,3 +3517,334 @@ fn mask_key_commands_upgrade_validate_lock_and_round_trip_through_ron() {
         parse(&animator.snapshot_json())["document"]["slot_range_masks"]
     );
 }
+
+/// Aggregated report fixture: one visible mesh whose two triangles overlap at
+/// every pose and one assigned child segment whose center of mass leaves the
+/// authored support segment as the clip sways.
+const MOTION_REPORT_JSON: &str = r#"{
+    "schema_version": 2,
+    "name": "motion_report_adapter",
+    "units": {"pixels_per_unit": 1.0},
+    "skeleton": {"nodes": [
+        {
+            "id": "root",
+            "name": "Root",
+            "parent": null,
+            "rest": {"translation": {"x": 0.0, "y": 0.0}, "rotation_rad": 0.0, "scale": {"x": 1.0, "y": 1.0}},
+            "local": {"translation": {"x": 0.0, "y": 0.0}, "rotation_rad": 0.0, "scale": {"x": 1.0, "y": 1.0}},
+            "length": null
+        },
+        {
+            "id": "child",
+            "name": "Child",
+            "parent": "root",
+            "rest": {"translation": {"x": 0.0, "y": 0.0}, "rotation_rad": 0.0, "scale": {"x": 1.0, "y": 1.0}},
+            "local": {"translation": {"x": 0.0, "y": 0.0}, "rotation_rad": 0.0, "scale": {"x": 1.0, "y": 1.0}},
+            "length": 2.0
+        }
+    ]},
+    "slots": [
+        {
+            "id": "body",
+            "name": "Body",
+            "bone": "root",
+            "layer": "base",
+            "default_attachment": "skin",
+            "draw_order": 0
+        }
+    ],
+    "skins": [
+        {
+            "id": "default",
+            "name": "Default",
+            "slots": [
+                {
+                    "slot": "body",
+                    "attachments": [
+                        {
+                            "id": "skin",
+                            "name": "Skin",
+                            "pivot": {"offset": {"x": 0.0, "y": 0.0}, "rotation_rad": 0.0},
+                            "kind": {
+                                "kind": "mesh",
+                                "asset": "hero",
+                                "region": null,
+                                "vertices": [
+                                    {"x": 0.0, "y": 0.0},
+                                    {"x": 4.0, "y": 0.0},
+                                    {"x": 0.0, "y": 4.0},
+                                    {"x": 1.0, "y": 1.0},
+                                    {"x": 5.0, "y": 1.0},
+                                    {"x": 1.0, "y": 5.0}
+                                ],
+                                "uvs": [
+                                    {"x": 0.0, "y": 0.0},
+                                    {"x": 1.0, "y": 0.0},
+                                    {"x": 0.0, "y": 1.0},
+                                    {"x": 0.0, "y": 0.0},
+                                    {"x": 1.0, "y": 0.0},
+                                    {"x": 0.0, "y": 1.0}
+                                ],
+                                "triangles": [[0, 1, 2], [3, 4, 5]],
+                                "bone_influences": []
+                            }
+                        }
+                    ]
+                }
+            ]
+        }
+    ],
+    "default_skin": "default",
+    "layers": [{"id": "base", "name": "Base", "visible": true, "locked": false, "mask": null}],
+    "contact_points": [
+        {"id": "left", "node": "root", "kind": "support", "local": {"x": -1.0, "y": 0.0}},
+        {"id": "right", "node": "root", "kind": "support", "local": {"x": 1.0, "y": 0.0}}
+    ],
+    "segment_masses": [{"node": "child", "mass": 2.0}],
+    "clips": [
+        {
+            "id": "sway",
+            "name": "Sway",
+            "duration_s": 1.0,
+            "looping": false,
+            "mask": null,
+            "transform_tracks": [
+                {
+                    "node": "child",
+                    "translation": [
+                        {"time_s": 0.0, "value": {"x": 0.0, "y": 0.0}, "interpolation": {"mode": "linear"}},
+                        {"time_s": 1.0, "value": {"x": 2.0, "y": 0.0}, "interpolation": {"mode": "linear"}}
+                    ],
+                    "rotation": [],
+                    "scale": []
+                }
+            ],
+            "attachment_tracks": [],
+            "draw_order_tracks": [],
+            "influence_tracks": []
+        }
+    ],
+    "constraints": [],
+    "masks": []
+}"#;
+
+const FLAWED_RON: &str = include_str!("../../../../reference/motion-quality/flawed/animator.ron");
+const STYLIZED_RON: &str = include_str!("../../../../reference/motion-quality/stylized/animator.ron");
+
+fn check_state(report: &Value, check: &str) -> String {
+    report["checks"]
+        .as_array()
+        .expect("checks array")
+        .iter()
+        .find(|row| row["check"] == check)
+        .unwrap_or_else(|| panic!("check {check} missing from {report}"))["availability"]["state"]
+        .as_str()
+        .expect("availability state")
+        .to_owned()
+}
+
+#[test]
+fn motion_report_measures_flawed_fixture_and_marks_absent_checks() {
+    let mut animator = AnimatorWasm::new();
+    assert_eq!(parse(&animator.load_ron(FLAWED_RON))["ok"], true);
+    let before = parse(&animator.snapshot_json());
+
+    let request = serde_json::json!({
+        "clip": "limb_collapse",
+        "pose": null,
+        "skin": "bench",
+        "sample_count": 65,
+        "thresholds": {
+            "joint_break_units": 1.0,
+            "speed_units_per_s": 300.0,
+            "ground_y_units": 0.0,
+            "ground_nodes": ["tip"]
+        },
+        "frame_rate": 24.0,
+        "arc_corner_ratio": 1.0,
+        "base_revision": 0
+    });
+    let response = parse(&animator.motion_report_json(&request.to_string()));
+    assert_eq!(response["ok"], true, "{response}");
+    assert_eq!(response["revision"], 0);
+    let report = &response["report"];
+    assert_eq!(report["clip"], "limb_collapse");
+    assert_eq!(report["duration_s"], 1.0);
+    assert_eq!(report["looping"], false);
+    assert_eq!(report["sample_count"], 65);
+    assert_eq!(report["frame_rate"], 24.0);
+    assert_eq!(report["truncated"], false);
+    assert_eq!(report["source_truncated"], false);
+    let checks = report["checks"].as_array().expect("checks array");
+    assert_eq!(checks.len(), 9);
+    assert_eq!(check_state(report, "support"), "not_configured");
+    assert_eq!(check_state(report, "loop"), "not_applicable");
+    assert_eq!(check_state(report, "joint_limits"), "measured");
+    assert_eq!(check_state(report, "smoothness"), "measured");
+    assert_eq!(check_state(report, "ground_penetration"), "measured");
+    // No opt-in evidence was requested, so these stay explicitly absent.
+    assert_eq!(check_state(report, "collisions"), "not_configured");
+    assert_eq!(check_state(report, "balance"), "not_configured");
+    assert_eq!(check_state(report, "mesh_distortion"), "not_configured");
+    assert_eq!(check_state(report, "arcs"), "measured");
+
+    let findings = report["findings"].as_array().expect("findings array");
+    assert!(!findings.is_empty());
+    let ground = findings
+        .iter()
+        .find(|finding| finding["kind"] == "ground_penetration")
+        .expect("ground penetration finding");
+    assert_eq!(ground["check"], "ground_penetration");
+    assert_eq!(ground["severity"], "error");
+    assert_eq!(ground["units"], "rig_units");
+    assert_eq!(ground["threshold"], 0.0);
+    assert_eq!(ground["node"], "tip");
+    assert_eq!(ground["uncertainty_s"], report["sample_dt_s"]);
+    let frame = ground["frame"].as_u64().expect("frame");
+    assert_eq!(
+        frame,
+        (ground["time_s"].as_f64().unwrap() * 24.0).round() as u64
+    );
+    assert!(report["affected_frames"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|value| value.as_u64() == Some(frame)));
+    assert_eq!(ground["intentional"], Value::Null);
+
+    // Stylized intent is annotated, never deleted: the same evidence carries
+    // the accepted exception.
+    let exceptions = serde_json::json!({
+        "clip": "limb_collapse",
+        "pose": null,
+        "skin": "bench",
+        "sample_count": 65,
+        "thresholds": {
+            "joint_break_units": 1.0,
+            "speed_units_per_s": 300.0,
+            "ground_y_units": 0.0,
+            "ground_nodes": ["tip"]
+        },
+        "exceptions": [{
+            "check": "ground_penetration",
+            "kind": "ground_penetration",
+            "node": "tip",
+            "from_s": 0.0,
+            "to_s": 1.0,
+            "reason": "authored floor contact",
+            "stylization": true
+        }]
+    });
+    let accepted = parse(&animator.motion_report_json(&exceptions.to_string()));
+    assert_eq!(accepted["ok"], true, "{accepted}");
+    let accepted_findings = accepted["report"]["findings"].as_array().unwrap();
+    assert_eq!(accepted_findings.len(), findings.len());
+    let accepted_ground = accepted_findings
+        .iter()
+        .find(|finding| finding["kind"] == "ground_penetration")
+        .expect("annotated finding");
+    assert_eq!(accepted_ground["severity"], "error");
+    assert_eq!(accepted_ground["value"], ground["value"]);
+    assert_eq!(accepted_ground["intentional"]["reason"], "authored floor contact");
+    assert_eq!(accepted_ground["intentional"]["stylization"], true);
+    assert_eq!(accepted["report"]["intentional_finding_count"], 1);
+
+    // The report is read-only and bounded: no snapshot, revision or history
+    // change, and a second identical request is byte identical.
+    assert_eq!(
+        animator.motion_report_json(&request.to_string()),
+        animator.motion_report_json(&request.to_string())
+    );
+    assert_eq!(parse(&animator.snapshot_json()), before);
+    assert_eq!(animator.revision(), 0.0);
+}
+
+#[test]
+fn motion_report_uses_real_mesh_and_support_evidence_when_asked() {
+    let mut animator = AnimatorWasm::new();
+    assert_eq!(parse(&animator.load_json(MOTION_REPORT_JSON))["ok"], true);
+    let before = parse(&animator.snapshot_json());
+
+    let absent = parse(
+        &animator.motion_report_json(
+            r#"{"clip":"sway","pose":null,"skin":"default","sample_count":5}"#,
+        ),
+    );
+    assert_eq!(absent["ok"], true, "{absent}");
+    assert_eq!(absent["report"]["findings"].as_array().unwrap().len(), 0);
+    assert_eq!(check_state(&absent["report"], "collisions"), "not_configured");
+    assert_eq!(check_state(&absent["report"], "balance"), "not_configured");
+
+    let measured = parse(&animator.motion_report_json(
+        r#"{"clip":"sway","pose":null,"skin":"default","sample_count":5,"collisions":true,"balance":true,"mesh":true}"#,
+    ));
+    assert_eq!(measured["ok"], true, "{measured}");
+    let report = &measured["report"];
+    assert_eq!(check_state(report, "collisions"), "measured");
+    assert_eq!(check_state(report, "balance"), "measured");
+    assert_eq!(check_state(report, "mesh_distortion"), "measured");
+    let findings = report["findings"].as_array().unwrap();
+    let collisions: Vec<&Value> = findings
+        .iter()
+        .filter(|finding| finding["check"] == "collisions")
+        .collect();
+    assert_eq!(collisions.len(), 5);
+    assert_eq!(collisions[0]["kind"], "mesh_self_intersection");
+    assert_eq!(collisions[0]["slot"], "body");
+    assert_eq!(collisions[0]["attachment"], "skin");
+    assert_eq!(collisions[0]["triangle"], 0);
+    assert_eq!(collisions[0]["units"], "square_rig_units");
+    assert_eq!(collisions[0]["uncertainty_s"], 0.25);
+    let balance: Vec<&Value> = findings
+        .iter()
+        .filter(|finding| finding["check"] == "balance")
+        .collect();
+    assert_eq!(balance.len(), 4);
+    assert_eq!(balance[0]["kind"], "balance_outside");
+    // The aggregation normalizes a balance sample, which carries the measured
+    // relation and margin rather than a node of its own.
+    assert_eq!(balance[0]["node"], Value::Null);
+    assert!(balance[0]["value"].as_f64().unwrap() < 0.0);
+
+    assert_eq!(parse(&animator.snapshot_json()), before);
+    assert_eq!(animator.revision(), 0.0);
+}
+
+#[test]
+fn motion_report_rejects_invalid_members_without_writing() {
+    let mut animator = AnimatorWasm::new();
+    assert_eq!(parse(&animator.load_ron(STYLIZED_RON))["ok"], true);
+    let before = parse(&animator.snapshot_json());
+
+    let bad_rate = parse(&animator.motion_report_json(
+        r#"{"clip":"idle_breath","pose":null,"skin":"bench","sample_count":65,"frame_rate":0.0}"#,
+    ));
+    assert_eq!(bad_rate["ok"], false);
+    assert_eq!(bad_rate["error"]["code"], "report_error");
+    assert_eq!(bad_rate["error"]["kind"], "invalid_frame_rate");
+
+    let bad_ratio = parse(&animator.motion_report_json(
+        r#"{"clip":"idle_breath","pose":null,"skin":"bench","sample_count":65,"arc_corner_ratio":1.5}"#,
+    ));
+    assert_eq!(bad_ratio["error"]["code"], "report_error");
+    assert_eq!(bad_ratio["error"]["kind"], "invalid_arc_corner_ratio");
+
+    let bad_exception = parse(&animator.motion_report_json(
+        r#"{"clip":"idle_breath","pose":null,"skin":"bench","sample_count":65,"exceptions":[{"check":"loop","from_s":1.0,"to_s":0.0,"reason":"x"}]}"#,
+    ));
+    assert_eq!(bad_exception["error"]["code"], "report_error");
+    assert_eq!(bad_exception["error"]["kind"], "invalid_exception");
+
+    let unknown = parse(&animator.motion_report_json(
+        r#"{"clip":"idle_breath","pose":null,"skin":"bench","sample_count":65,"invented":true}"#,
+    ));
+    assert_eq!(unknown["error"]["code"], "parse_error");
+
+    let stale = parse(&animator.motion_report_json(
+        r#"{"clip":"idle_breath","pose":null,"skin":"bench","sample_count":65,"base_revision":3}"#,
+    ));
+    assert_eq!(stale["error"]["code"], "stale_revision");
+
+    assert_eq!(parse(&animator.snapshot_json()), before);
+    assert_eq!(animator.revision(), 0.0);
+}

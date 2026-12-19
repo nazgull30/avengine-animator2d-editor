@@ -3493,7 +3493,7 @@
   },
   {
     "name": "animator_analyze",
-    "description": "Read-only motion or mesh triangle diagnostics; mode=\"full\" adds issues.",
+    "description": "Read-only motion or mesh triangle diagnostics; mode=\"full\" adds issues, \"report\" aggregates checks.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -3520,7 +3520,8 @@
           "default": "summary",
           "enum": [
             "summary",
-            "full"
+            "full",
+            "report"
           ],
           "type": "string"
         },
@@ -3529,6 +3530,40 @@
             "string",
             "null"
           ]
+        },
+        "report": {
+          "additionalProperties": false,
+          "description": "Report-only opt-ins; an unmeasured check is named, never clean.",
+          "properties": {
+            "arc_corner_ratio": {
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "balance": {
+              "type": "boolean"
+            },
+            "collisions": {
+              "type": "boolean"
+            },
+            "exceptions": {
+              "items": {
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "frame_rate": {
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "mesh": {
+              "type": "boolean"
+            }
+          },
+          "type": "object"
         },
         "sample_count": {
           "maximum": 4096,

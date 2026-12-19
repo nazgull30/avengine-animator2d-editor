@@ -24,6 +24,9 @@ import type {
   MotionDiagnosticsEnvelope,
   MotionDiagnosticsRequest,
   MotionDiagnosticsResult,
+  MotionReportEnvelope,
+  MotionReportRequest,
+  MotionReportResult,
   EffectiveRotationLimitsEnvelope,
   MoveKeyframeCommand,
   RigSummaryEnvelope,
@@ -606,6 +609,25 @@ export class AnimatorSession {
   diagnoseMotion(request: MotionDiagnosticsRequest): MotionDiagnosticsResult {
     const response = parseEnvelope<MotionDiagnosticsEnvelope>(
       this.alive().diagnose_motion_json(JSON.stringify(request)),
+      this.revisionOrZero(),
+    );
+    if (!response.ok) throw fromFailure(response);
+    return { revision: response.revision, report: response.report };
+  }
+
+  /**
+   * Aggregate every motion-quality check into one bounded report; never
+   * mutates the store, revision or history.
+   *
+   * The report is a read-only view: it reuses the same motion diagnostics and,
+   * when the request opts in, measures mesh distortion, posed collisions and
+   * balance from the loaded document. A check without evidence is reported as
+   * `not_configured`, `not_applicable` or `unavailable` with a reason, never as
+   * clean.
+   */
+  motionReport(request: MotionReportRequest): MotionReportResult {
+    const response = parseEnvelope<MotionReportEnvelope>(
+      this.alive().motion_report_json(JSON.stringify(request)),
       this.revisionOrZero(),
     );
     if (!response.ok) throw fromFailure(response);
