@@ -610,6 +610,17 @@ The locomotion frame advances at `speed_units_per_s`, so a planted foot keeps
 clip seam sits half a stance after the left heel strike, so `t = 0` and
 `t = duration_s` agree in both position and velocity.
 
+`tests/standalone-walk-sheets.mjs` renders one labelled sheet per proportion
+through the native preview sidecar and asserts the framing, the shared camera
+and contact-derived phases: every cell keeps both feet visible with a positive
+margin, the planted foot keeps one pixel row across the cycle, and a second
+layout reproduces the same cells pixel for pixel. It samples 200 times per
+cycle, so `t = 0.8 s` is reported as double support instead of the old
+mid-swing label, and it states that the straight arms overlap the torso at
+`t = 0.5 s` because each elbow keeps its rest angle while the wrists swing
+inside the torso width. It saves the sheets and a text report under
+`runs/walk-gait-native/`.
+
 `tests/standalone-walk-cycle-gait.mjs` drives the real request on three
 proportion variants of one biped, with the same relative style on each:
 `leg_swing_rad` 0.4, `arm_swing_rad` 0.3, `stride_units` one third of leg
@@ -3692,6 +3703,7 @@ node --test animator/mcp/tests/standalone-rig-summary.mjs # bounded rig summary 
 node --test animator/mcp/tests/standalone-contact-windows.mjs # explicit, inferred and unsupported contact windows over real WASM
 node --test animator/mcp/tests/standalone-motion-report.mjs # aggregated report checks, absent evidence, refusals and measured bytes over real WASM
 node --test animator/mcp/tests/standalone-walk-cycle-gait.mjs # walk-cycle gait: authored roles, planted feet, proportions, style, locks, undo and unsupported rigs
+node --test animator/mcp/tests/standalone-walk-sheets.mjs # native walk sheets: full-figure framing, shared camera, contact phases and straight-arm overlap (needs the built sidecar, skips without it)
 node --test animator/mcp/tests/standalone-motion-intents.mjs # composed smooth, reduce, retime, pin, mirror, anticipation and follow-through over real WASM
 node --test animator/mcp/tests/standalone-preview-rollback.mjs # documented inspect, preview, commit and rollback round trip
 node --test animator/mcp/tests/standalone-native-preview.mjs # native preview arguments, containment, failures, immutable store and stdio dispatch
