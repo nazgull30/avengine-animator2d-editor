@@ -1155,6 +1155,128 @@ export type LandmarkProposalsRequest = {
   limit?: number;
 };
 
+/**
+ * One confirmed landmark anchor in document space.
+ *
+ * `id` is the stable joint id the plan creates or updates, and `x`/`y` are the
+ * joint origin in document space. `rotation_rad` and `scale` default to zero
+ * rotation and unit scale, so a caller may confirm only the position.
+ */
+export type RigLandmarkAnchor = {
+  id: NodeId;
+  x: number;
+  y: number;
+  rotation_rad?: number;
+  scale?: Vec2;
+};
+
+/** One confirmed parent link for a landmark anchor. */
+export type RigLandmarkLink = { parent: NodeId; child: NodeId };
+
+/** One artwork slot binding to write with the planned chains. */
+export type RigLandmarkSlot = { slot: SlotId; bone: NodeId };
+
+/** One optional constraint, in the document's own constraint shape. */
+export type RigLandmarkConstraint = {
+  id: ConstraintId;
+  name?: string;
+  enabled?: boolean;
+  blend?: number;
+  kind: ConstraintKind;
+};
+
+/**
+ * One `rig_from_landmarks_preview_json` / `rig_from_landmarks_apply_json`
+ * request. `links` are optional: without them the planner infers parent links
+ * from the shared joint-role vocabulary, and every chain ends at the
+ * document's single skeleton root.
+ *
+ * An omitted `selection` applies every chain; an explicitly empty selection is
+ * refused, so a narrowed apply can never widen by accident. `locked` adds node
+ * ids to preserve beside the document's own `locked_bones`.
+ */
+export type RigFromLandmarksRequest = {
+  base_revision?: number;
+  anchors: RigLandmarkAnchor[];
+  links?: RigLandmarkLink[];
+  slots?: RigLandmarkSlot[];
+  constraints?: RigLandmarkConstraint[];
+  locked?: NodeId[];
+  selection?: NodeId[];
+};
+
+/** What one apply does with a planned node. */
+export type RigNodeAction = "create" | "update" | "preserve";
+
+/** Whether one planned constraint is created or rewritten. */
+export type RigConstraintAction = "create" | "update";
+
+/** What one omission entry referred to. */
+export type RigOmissionKind = "node" | "slot" | "constraint";
+
+/** Why one request entry was omitted instead of applied. */
+export type RigOmissionReason =
+  | "locked"
+  | "unselected"
+  | "missing_landmark"
+  | "unknown_node"
+  | "unknown_slot";
+
+/** One node a preview or apply would produce, rewrite or keep. */
+export type RigPlannedNode = {
+  id: NodeId;
+  name: string;
+  parent: NodeId | null;
+  /** Document-space joint origin. */
+  pivot: Vec2;
+  /** Rest transform to author; always equal to `local`. */
+  rest: Transform2d;
+  /** Local pose to author; always equal to `rest`. */
+  local: Transform2d;
+  /** Euclidean link distance, null for a root or a zero-distance link. */
+  length: number | null;
+  action: RigNodeAction;
+  /** Whether the node lies inside the requested chains. */
+  selected: boolean;
+  /** Whether the adapter inferred this node's parent link. */
+  inferred_parent: boolean;
+};
+
+/** One artwork slot binding a preview or apply would write. */
+export type RigPlannedSlot = { slot: SlotId; bone: NodeId };
+
+/** One constraint a preview or apply would write. */
+export type RigPlannedConstraint = {
+  id: ConstraintId;
+  name: string;
+  enabled: boolean;
+  blend: number;
+  kind: ConstraintKind;
+  action: RigConstraintAction;
+};
+
+/** One request entry a preview or apply omitted, with a stable reason. */
+export type RigOmission = {
+  kind: RigOmissionKind;
+  id: string;
+  reason: RigOmissionReason;
+};
+
+/** The complete read-only result of one auto-rig request. */
+export type RigPlan = {
+  /** Parent-first nodes in stable request order. */
+  nodes: RigPlannedNode[];
+  slot_bindings: RigPlannedSlot[];
+  constraints: RigPlannedConstraint[];
+  omissions: RigOmission[];
+};
+
+/** One preview or apply reply: the revision it was computed against and its plan. */
+export type RigFromLandmarksResult = {
+  revision: number;
+  plan: RigPlan;
+};
+
 
 /**
  * One temporal contact window in clip seconds. An `explicit` entry is an

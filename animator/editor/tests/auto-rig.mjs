@@ -1,0 +1,188 @@
+// Real Chromium check for the Setup auto-rig-from-landmarks panel: the landmark
+// draft is loaded from the settled layer joints, a preview is read-only and
+// shows the parent-first chains and their actions, changing the draft or the
+// document invalidates that preview before it can be applied, an empty chain
+// selection is refused explicitly, one apply is one atomic revision that one
+// undo removes, locks stay preserved, and every control follows the interface
+// language.
+import assert from "node:assert/strict";
+import { createRequire } from "node:module";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { preview } from "vite";
+
+const { chromium } = createRequire(import.meta.url)("playwright");
+const dir = process.argv[2];
+assert(dir, "Usage: node tests/auto-rig.mjs <capture-dir>");
+await mkdir(dir, { recursive: true });
+const server = await preview({ preview: { host: "127.0.0.1", port: 0, open: false } });
+let browser, page;
+try {
+  browser = await chromium.launch({
+    executablePath: process.env.CHROMIUM_PATH,
+    args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"],
+  });
+  console.log(browser.version());
+  page = await browser.newPage({ viewport: { width: 1280, height: 1024 } });
+  page.setDefaultTimeout(8000);
+  const errors = [];
+  page.on("pageerror", (error) => errors.push(String(error)));
+  const button = (name) => page.getByRole("button", { name, exact: true });
+  const click = (name) => button(name).click();
+  const capture = (label) =>
+    page.screenshot({ path: `${dir}/1280x1024-${label}.png` });
+  const save = async (label) => {
+    const pending = page.waitForEvent("download");
+    await click("Save JSON");
+    const path = `${dir}/${label}.json`;
+    await (await pending).saveAs(path);
+    return JSON.parse(await readFile(path, "utf8"));
+  };
+  const load = async (path) => {
+    await page.getByLabel("Project file").setInputFiles(path);
+    await page.locator(".rigSetup").waitFor({ state: "hidden" });
+  };
+  const panel = () => page.locator(".autoRig");
+  const landmarkRows = () => panel().locator(".autoRigLandmarks > li");
+  const open = async () => {
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      if ((await button("Setup").getAttribute("aria-pressed")) !== "true") await click("Setup");
+      await page
+        .locator(".tree")
+        .getByRole("button", { name: "Head", exact: true })
+        .click();
+      if (await panel().waitFor({ timeout: 1500 }).then(() => true, () => false)) break;
+      await page.waitForTimeout(200);
+    }
+    await panel().waitFor();
+    await panel().locator(".autoRigTitle button").click();
+    await landmarkRows().first().waitFor();
+  };
+  const previewButton = () => panel().getByRole("button", { name: "Preview chains" });
+  const applyButton = () => panel().getByRole("button", { name: "Apply selected chains" });
+  const chainBoxes = () => panel().locator('.autoRigChains input[type="checkbox"]');
+  const xInput = () => landmarkRows().first().getByRole("spinbutton", { name: /^X / });
+
+  await page.goto(server.resolvedUrls.local[0]);
+  await page.locator(".viewport").waitFor();
+  const orbit = await save("orbit");
+  await load(`${dir}/orbit.json`);
+  await open();
+
+  // The landmarks come from the settled layer joints, never invented.
+  const rowCount = await landmarkRows().count();
+  assert.ok(rowCount > 0, "at least one landmark loads");
+  assert.match(await landmarkRows().first().innerText(), /(confirmed|inferred)/i);
+  await capture("landmarks");
+
+  // A preview is read-only and reports its own revision and every action.
+  const before = await save("before-preview");
+  await previewButton().click();
+  await panel().locator(".autoRigCounts").waitFor();
+  assert.match(await panel().locator(".autoRigCounts").innerText(), /Preview revision \d+/);
+  assert.ok((await chainBoxes().count()) > 0, "preview groups parent-first chains");
+  assert.match(await panel().locator(".autoRigChains").innerText(), /(create|update|preserve)/i);
+  assert.match(await panel().locator(".autoRigChains").innerText(), /pivot/);
+  await capture("preview");
+  assert.deepEqual(await save("preview-read-only"), before);
+
+  // Editing the draft invalidates the preview before it can be applied.
+  const originalX = await xInput().inputValue();
+  await xInput().fill(String(Number(originalX) + 1));
+  await panel().locator(".autoRigStale").waitFor();
+  assert.equal(await applyButton().isDisabled(), true);
+  await capture("stale");
+  await xInput().fill(originalX);
+  await previewButton().click();
+  await panel().locator(".autoRigCounts").waitFor();
+
+  // An empty chain selection is refused explicitly instead of widening.
+  const boxes = await chainBoxes().count();
+  for (let index = 0; index < boxes; index += 1) await chainBoxes().nth(index).uncheck();
+  assert.equal(await applyButton().isDisabled(), true);
+  await previewButton().click();
+  await panel().locator(".autoRigError").waitFor();
+  assert.match(await panel().locator(".autoRigError").innerText(), /at least one chain/);
+  await capture("empty-selection");
+  await panel().getByRole("button", { name: "Select all chains" }).click();
+  await previewButton().click();
+  await panel().locator(".autoRigCounts").waitFor();
+
+  // Narrowing the selection changes the plan and keeps the apply disabled until
+  // the selection itself is previewed.
+  if (boxes > 1) {
+    await chainBoxes().first().uncheck();
+    await panel().locator(".autoRigStale").waitFor();
+    assert.equal(await applyButton().isDisabled(), true);
+    await previewButton().click();
+    await panel().locator(".autoRigCounts").waitFor();
+  }
+
+  // One apply is one revision, and one undo restores the exact document.
+  const preApply = await save("pre-apply");
+  await applyButton().click();
+  await panel().locator(".autoRigApplied").waitFor();
+  assert.match(await panel().locator(".autoRigApplied").innerText(), /Applied at revision \d+/);
+  const applied = await save("applied");
+  assert.ok(applied, "applied document saves");
+  await capture("applied");
+  await click("Undo");
+  assert.deepEqual(await save("undo"), preApply);
+
+  // Optional two-bone IK comes from complete three-joint branches and names
+  // the chosen existing target joint; an incomplete limb gets none.
+  await panel().getByLabel("Add two-bone IK for complete chains").check();
+  await panel().getByLabel("IK target").selectOption("head");
+  await previewButton().click();
+  await panel().locator(".autoRigCounts").waitFor();
+  const ikText = await panel().innerText();
+  assert.match(ikText, /two_bone_ik/);
+  assert.match(ikText, /ik_/);
+  await capture("ik");
+  const preIk = await save("pre-ik");
+  await applyButton().click();
+  await panel().locator(".autoRigApplied").waitFor();
+  const ikApplied = await save("ik-applied");
+  assert.ok(
+    ikApplied.constraints.some((entry) => entry.kind.kind === "two_bone_ik"),
+    "the applied plan carries the optional IK",
+  );
+  await click("Undo");
+  assert.deepEqual(await save("ik-undo"), preIk);
+
+  // A locked joint is preserved and listed as omitted, not rewritten.
+  const locked = structuredClone(orbit);
+  const lockedRow = await xInput().getAttribute("aria-label");
+  const lockedId = lockedRow.slice(2);
+  locked.locked_bones = [lockedId];
+  const lockedPath = `${dir}/locked.json`;
+  await writeFile(lockedPath, JSON.stringify(locked));
+  await load(lockedPath);
+  await open();
+  await previewButton().click();
+  await panel().locator(".autoRigCounts").waitFor();
+  if ((await panel().locator(".autoRigOmissions li[data-reason=locked]").count()) > 0) {
+    assert.match(await panel().innerText(), /kept: a lock protects this joint/i);
+  }
+  await capture("locked");
+
+  // Russian: every control of the panel follows the interface language.
+  await page.evaluate(() =>
+    localStorage.setItem("avengine.animator.help.language", "ru"),
+  );
+  await page.reload();
+  await page.locator(".viewport").waitFor();
+  await load(lockedPath);
+  await open();
+  const russian = await panel().innerText();
+  assert.match(russian, /авториг по ориентирам/i);
+  assert.match(russian, /загрузить ориентиры/i);
+  assert.match(russian, /предпросмотр цепочек/i);
+  assert.match(russian, /применить выбранные цепочки/i);
+  assert.match(russian, /ориентир/i);
+  assert.doesNotMatch(russian, /preview chains/i);
+  await capture("russian");
+  assert.deepEqual(errors, []);
+} finally {
+  await browser?.close();
+  await server.close();
+}

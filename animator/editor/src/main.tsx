@@ -97,6 +97,7 @@ import { SkeletonEdit } from "./skeleton/SkeletonEdit";
 import { addNodeCommand, nextJointId, placementLocal } from "./skeleton/edit";
 import { RigSemantics } from "./RigSemantics";
 import { LandmarkProposalsPanel } from "./LandmarkProposals";
+import { AutoRigPanel } from "./AutoRig";
 import { ConstraintSetup } from "./modifiers/Host";
 import { ImageAssets } from "./imageAssets";
 import { createBundledPackAssets } from "./examples/bundledCharacters";
@@ -2014,6 +2015,28 @@ function AnimatorEditor({
                       revision={revision}
                       propose={(request) => session.landmarkProposals(request)}
                       apply={(command) => mutate(() => session.apply(revision, command))}
+                    />
+                    <AutoRigPanel
+                      doc={doc}
+                      revision={revision}
+                      world={(id) => {
+                        const world = sample?.nodes.find((node) => node.id === id)?.world;
+                        return world ? { x: world.tx, y: world.ty } : null;
+                      }}
+                      propose={(request) => session.landmarkProposals(request)}
+                      preview={(request) => session.rigFromLandmarksPreview(request)}
+                      apply={(request) => {
+                        try {
+                          play(false);
+                          const result = session.rigFromLandmarksApply(request);
+                          report("");
+                          refresh(session.snapshot());
+                          return result;
+                        } catch (caught) {
+                          report(caught instanceof Error ? caught.message : String(caught));
+                          throw caught;
+                        }
+                      }}
                     />
                   </SlotSetup>}
                 </ConstraintSetup>
