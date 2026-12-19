@@ -134,7 +134,7 @@ const loaded = JSON.parse(animator.load_json(jsonText)); // or load_ron(ronText)
 if (!loaded.ok) handleError(loaded.error); // { ok:false, revision, error }
 ```
 
-Every call below returns a JSON string; `JSON.parse` it. On success:
+Unless noted under [Static WebP decode](#static-webp-decode), every call below returns a JSON string; `JSON.parse` it. On success:
 
 | Method | Success envelope |
 | --- | --- |
@@ -666,6 +666,29 @@ const animator = new Animator();
 `initSync` accepts the same bytes. The envelopes are identical to the browser
 path because both use the same `Animator` handle.
 
+### Static WebP decode
+
+The standalone `decode_webp` export wraps the shared bounded decoder in
+[`avengine-animator-image`](../image/README.md). It is independent of the
+`Animator` document handle:
+
+```js
+import init, { decode_webp } from "./pkg/avengine_animator_wasm.js";
+
+await init();
+const { width, height, rgba } = decode_webp(bytes);
+// width, height are numbers; rgba is straight-alpha RGBA8, width*height*4 bytes.
+```
+
+`decode_webp(bytes)` accepts a `Uint8Array` (or byte array), decodes only
+static lossless, lossy and alpha WebP, and returns `{ width, height, rgba }`.
+The shared limits are checked from headers and chunk bounds before any bitmap
+allocation: 8192 pixels per side, 16 777 216 pixels, and 32 MiB of encoded
+input. Animated input is refused. Failures throw an `Error` whose `code` is
+one of `empty`, `input_too_large`, `dimensions_too_large`, `animated`,
+`truncated`, `malformed` or `unsupported`. The same fixtures and error codes
+are covered by the host Rust tests and the Node check below.
+
 ## Checks
 
 Host tests cover the exact envelopes (`cargo test --manifest-path
@@ -782,6 +805,14 @@ SHA-256 values. No browser, bridge or direct WebAssembly import is used.
 The adapter's own `retarget_json` contract, including masks, included-node
 subsets, variants and the full refusal set, stays covered by the Rust tests in
 `animator/crates/wasm/tests/adapter.rs` and the runtime tests.
+
+The static WebP export is checked without a build against the committed
+package; its expected dimensions and 64-bit FNV-1a digests match the host
+Rust tests in `animator/crates/image/tests/webp.rs`:
+
+```sh
+node animator/crates/wasm/tests/webp_decode.mjs
+```
 
 ## Native and browser frame parity
 

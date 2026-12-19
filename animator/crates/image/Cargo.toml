@@ -1,0 +1,9 @@
+[package]
+name = "avengine-animator-image"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+description = "Bounded pure-Rust static WebP decoder exposing straight RGBA8 pixels for native hosts and the WASM adapter"
+
+[dependencies]
+image-webp.workspace = true
