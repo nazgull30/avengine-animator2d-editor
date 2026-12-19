@@ -221,6 +221,7 @@ node --experimental-strip-types --test tests/capture-overlay.mjs  # overlay came
 node tests/capture-bridge.mjs              # real editor, real bridge tool calls, WebGPU route
 AVENGINE_CAPTURE_BACKEND=webgl2 node tests/capture-bridge.mjs  # same flow, forced WebGL2
 AVENGINE_CAPTURE_DPR=2 node tests/capture-bridge.mjs           # same flow at device ratio 2
+node tests/storyboard-bridge.mjs            # real editor and bridge: one storyboard sheet, cells, camera, map, handles and budgets
 node tests/capture-export.mjs              # editor PNG archive and sheet, with a stub renderer
 ```
 
@@ -265,6 +266,23 @@ bounding box, coverage share and painted centroid must match, and the same
 check runs after mirroring in Preview. Pixels are decoded only into text
 metrics. Without a built package, Playwright or a GPU adapter it prints one
 `skip:` line and exits zero.
+
+`tests/storyboard-bridge.mjs` drives `animator_storyboard` over the same real
+editor and MCP bridge, with the sheet rendered by the editor's clean capture
+rather than a stub. It decodes each returned PNG and checks one budgeted
+four-cell sheet for a decoded size equal to the fitted layout, a distinct cell
+hash per cell and encoded bytes under the budget; that the same times in a 4- or
+2-column layout keep byte-identical cells while a one-cell render fits its own
+camera (so the sheet camera is shared, not per cell); that the frame map's
+row-major cells, 24 fps frame numbers, labels and timestamps correspond to the
+sheet and mark irregular intervals; that a one-sample request is one cell; that
+a handle replays with no second image, goes stale after an edit and refuses an
+unknown handle; and that an oversized render and a budget above the transport
+ceiling are refused. It writes `runs/storyboard-bridge/sheet.png` and a
+`receipt.json` of text metrics. The page needs the built WebGPU package at
+`animator/crates/wasm-render/pkg` because that is the directory the editor's
+Vite plugin serves, and it prints one `skip:` line when the package, Playwright
+or an adapter is missing.
 
 `AVENGINE_CAPTURE_BACKEND=webgl2` runs that whole flow again with
 `navigator.gpu` hidden before any page script: the stage must report the WebGL2
