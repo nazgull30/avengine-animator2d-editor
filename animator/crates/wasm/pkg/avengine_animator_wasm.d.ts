@@ -280,6 +280,20 @@ export class Animator {
      */
     constructor();
     /**
+     * Diagnose pose defects for one clip with a serialized runtime
+     * [`avengine_animator_runtime::PoseDiagnosticRequest`]: `{ clip, pose,
+     * skin, sample_count, thresholds?, intersections?, clipping? }`. The
+     * shared runtime decides what a defect is, so this adapter adds no
+     * geometry. Read-only: the store, revision and history are unchanged.
+     * Success returns `{ ok, revision, report }` carrying the shared
+     * `PoseDiagnosticReport` with complete counts, stable ids and at most
+     * [`avengine_animator_runtime::MAX_POSE_DIAGNOSTIC_FINDINGS`] findings plus
+     * its `truncated` flag. Malformed requests return `parse_error`; runtime
+     * failures return a `pose_error` envelope with the runtime error `kind`
+     * and fields.
+     */
+    pose_diagnostics_json(request_json: string): string;
+    /**
      * Preview deterministic motion variants of the loaded document.
      *
      * Input is `{ request, times_s?, nodes? }`; `request` is the closed
@@ -484,6 +498,7 @@ export interface InitOutput {
     readonly animator_mix_json: (a: number, b: number, c: number) => [number, number];
     readonly animator_motion_report_json: (a: number, b: number, c: number) => [number, number];
     readonly animator_new: () => number;
+    readonly animator_pose_diagnostics_json: (a: number, b: number, c: number) => [number, number];
     readonly animator_preview_motion_variants_json: (a: number, b: number, c: number) => [number, number];
     readonly animator_redo: (a: number, b: number) => [number, number];
     readonly animator_retarget_json: (a: number, b: number, c: number) => [number, number];

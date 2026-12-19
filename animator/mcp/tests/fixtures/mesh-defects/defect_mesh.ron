@@ -1,0 +1,599 @@
+// Deterministic mesh defect fixture for the standalone checks in
+// ../../standalone-mesh-defects.mjs. See README.md in this directory for the
+// case table, the measured baselines and the pinned stable ids.
+//
+// Every node keeps `local` equal to `rest` and every bone sits at the origin
+// with unit scale, so a clip-less `animator_sample` is exactly the bind pose and
+// the checks can reuse the product's own forward kinematics instead of
+// reimplementing it. Each defect attachment is driven by its own bone, so one
+// clip moves exactly one case and the healthy controls stay at rest.
+(
+    schema_version: 2,
+    name: "mesh_defects",
+    units: (pixels_per_unit: 1.0),
+    skeleton: (
+        nodes: [
+        (
+            id: "root",
+            name: "root",
+            parent: None,
+            rest: (translation: (x: 0.0, y: 0.0), rotation_rad: 0.0, scale: (x: 1.0, y: 1.0)),
+            local: (translation: (x: 0.0, y: 0.0), rotation_rad: 0.0, scale: (x: 1.0, y: 1.0)),
+            length: None,
+        ),
+        (
+            id: "bend",
+            name: "bend",
+            parent: Some("root"),
+            rest: (translation: (x: 0.0, y: 0.0), rotation_rad: 0.0, scale: (x: 1.0, y: 1.0)),
+            local: (translation: (x: 0.0, y: 0.0), rotation_rad: 0.0, scale: (x: 1.0, y: 1.0)),
+            length: None,
+        ),
+        (
+            id: "twist",
+            name: "twist",
+            parent: Some("root"),
+            rest: (translation: (x: 0.0, y: 0.0), rotation_rad: 0.0, scale: (x: 1.0, y: 1.0)),
+            local: (translation: (x: 0.0, y: 0.0), rotation_rad: 0.0, scale: (x: 1.0, y: 1.0)),
+            length: None,
+        ),
+        (
+            id: "split",
+            name: "split",
+            parent: Some("root"),
+            rest: (translation: (x: 0.0, y: 0.0), rotation_rad: 0.0, scale: (x: 1.0, y: 1.0)),
+            local: (translation: (x: 0.0, y: 0.0), rotation_rad: 0.0, scale: (x: 1.0, y: 1.0)),
+            length: None,
+        ),
+        (
+            id: "gap_bone",
+            name: "gap_bone",
+            parent: Some("root"),
+            rest: (translation: (x: 0.0, y: 0.0), rotation_rad: 0.0, scale: (x: 1.0, y: 1.0)),
+            local: (translation: (x: 0.0, y: 0.0), rotation_rad: 0.0, scale: (x: 1.0, y: 1.0)),
+            length: None,
+        ),
+        (
+            id: "detach_bone",
+            name: "detach_bone",
+            parent: Some("root"),
+            rest: (translation: (x: 0.0, y: 0.0), rotation_rad: 0.0, scale: (x: 1.0, y: 1.0)),
+            local: (translation: (x: 0.0, y: 0.0), rotation_rad: 0.0, scale: (x: 1.0, y: 1.0)),
+            length: None,
+        ),
+        (
+            id: "hand",
+            name: "hand",
+            parent: Some("root"),
+            rest: (translation: (x: 0.0, y: 0.0), rotation_rad: 0.0, scale: (x: 1.0, y: 1.0)),
+            local: (translation: (x: 0.0, y: 0.0), rotation_rad: 0.0, scale: (x: 1.0, y: 1.0)),
+            length: None,
+        ),
+        (
+            id: "anchor",
+            name: "anchor",
+            parent: Some("root"),
+            rest: (translation: (x: 0.0, y: 0.0), rotation_rad: 0.0, scale: (x: 1.0, y: 1.0)),
+            local: (translation: (x: 0.0, y: 0.0), rotation_rad: 0.0, scale: (x: 1.0, y: 1.0)),
+            length: None,
+        ),
+        ],
+    ),
+    slots: [
+        (
+            id: "body",
+            name: "body",
+            bone: "root",
+            layer: "base",
+            default_attachment: Some("body_mesh"),
+            draw_order: 0,
+        ),
+        (
+            id: "hard",
+            name: "hard",
+            bone: "root",
+            layer: "base",
+            default_attachment: Some("hard_mesh"),
+            draw_order: 1,
+        ),
+        (
+            id: "tip",
+            name: "tip",
+            bone: "root",
+            layer: "base",
+            default_attachment: Some("tip_mesh"),
+            draw_order: 2,
+        ),
+        (
+            id: "sleeve",
+            name: "sleeve",
+            bone: "root",
+            layer: "base",
+            default_attachment: Some("sleeve_mesh"),
+            draw_order: 3,
+        ),
+        (
+            id: "gap",
+            name: "gap",
+            bone: "root",
+            layer: "base",
+            default_attachment: Some("gap_mesh"),
+            draw_order: 4,
+        ),
+        (
+            id: "seal",
+            name: "seal",
+            bone: "root",
+            layer: "base",
+            default_attachment: Some("seal_mesh"),
+            draw_order: 5,
+        ),
+        (
+            id: "detach",
+            name: "detach",
+            bone: "root",
+            layer: "base",
+            default_attachment: Some("detach_mesh"),
+            draw_order: 6,
+        ),
+        (
+            id: "fold",
+            name: "fold",
+            bone: "root",
+            layer: "base",
+            default_attachment: Some("fold_quad"),
+            draw_order: 7,
+        ),
+    ],
+    skins: [
+        (
+            id: "default",
+            name: "Default",
+            slots: [
+            (
+                slot: "body",
+                attachments: [
+            (
+                id: "body_mesh",
+                name: "body_mesh",
+                pivot: (offset: (x: 0.0, y: 0.0), rotation_rad: 0.0),
+                kind: (
+                    kind: "mesh",
+                    asset: "defect_atlas",
+                    region: None,
+                    vertices: [
+                        (x: -2.0, y: 0.0),
+                        (x: -1.0, y: 0.0),
+                        (x: 0.0, y: 0.0),
+                        (x: 1.0, y: 0.0),
+                        (x: 2.0, y: 0.0),
+                        (x: -2.0, y: 1.5),
+                        (x: -1.0, y: 1.5),
+                        (x: 0.0, y: 1.5),
+                        (x: 1.0, y: 1.5),
+                        (x: 2.0, y: 1.5),
+                        (x: -2.0, y: 3.0),
+                        (x: -1.0, y: 3.0),
+                        (x: 0.0, y: 3.0),
+                        (x: 1.0, y: 3.0),
+                        (x: 2.0, y: 3.0)
+                    ],
+                    uvs: [
+                        (x: 0.0, y: 0.0),
+                        (x: 0.25, y: 0.0),
+                        (x: 0.5, y: 0.0),
+                        (x: 0.75, y: 0.0),
+                        (x: 1.0, y: 0.0),
+                        (x: 0.0, y: 0.5),
+                        (x: 0.25, y: 0.5),
+                        (x: 0.5, y: 0.5),
+                        (x: 0.75, y: 0.5),
+                        (x: 1.0, y: 0.5),
+                        (x: 0.0, y: 1.0),
+                        (x: 0.25, y: 1.0),
+                        (x: 0.5, y: 1.0),
+                        (x: 0.75, y: 1.0),
+                        (x: 1.0, y: 1.0)
+                    ],
+                    triangles: [[0, 1, 6], [0, 6, 5], [1, 2, 7], [1, 7, 6], [2, 3, 8], [2, 8, 7], [3, 4, 9], [3, 9, 8], [5, 6, 11], [5, 11, 10], [6, 7, 12], [6, 12, 11], [7, 8, 13], [7, 13, 12], [8, 9, 14], [8, 14, 13]],
+                    bone_influences: [
+                        (bone: "root", weights: [1.0, 1.0, 0.5, 0.0, 0.0, 1.0, 1.0, 0.5, 0.0, 0.0, 1.0, 1.0, 0.5, 0.0, 0.0]),
+                        (bone: "bend", weights: [0.0, 0.0, 0.5, 1.0, 1.0, 0.0, 0.0, 0.5, 1.0, 1.0, 0.0, 0.0, 0.5, 1.0, 1.0]),
+                    ],
+                ),
+            ),
+                ],
+            ),
+            (
+                slot: "hard",
+                attachments: [
+            (
+                id: "hard_mesh",
+                name: "hard_mesh",
+                pivot: (offset: (x: 0.0, y: 0.0), rotation_rad: 0.0),
+                kind: (
+                    kind: "mesh",
+                    asset: "defect_atlas",
+                    region: None,
+                    vertices: [
+                        (x: 5.0, y: 0.0),
+                        (x: 6.0, y: 0.0),
+                        (x: 7.0, y: 0.0),
+                        (x: 8.0, y: 0.0),
+                        (x: 9.0, y: 0.0),
+                        (x: 5.0, y: 1.5),
+                        (x: 6.0, y: 1.5),
+                        (x: 7.0, y: 1.5),
+                        (x: 8.0, y: 1.5),
+                        (x: 9.0, y: 1.5),
+                        (x: 5.0, y: 3.0),
+                        (x: 6.0, y: 3.0),
+                        (x: 7.0, y: 3.0),
+                        (x: 8.0, y: 3.0),
+                        (x: 9.0, y: 3.0)
+                    ],
+                    uvs: [
+                        (x: 0.0, y: 0.0),
+                        (x: 0.25, y: 0.0),
+                        (x: 0.5, y: 0.0),
+                        (x: 0.75, y: 0.0),
+                        (x: 1.0, y: 0.0),
+                        (x: 0.0, y: 0.5),
+                        (x: 0.25, y: 0.5),
+                        (x: 0.5, y: 0.5),
+                        (x: 0.75, y: 0.5),
+                        (x: 1.0, y: 0.5),
+                        (x: 0.0, y: 1.0),
+                        (x: 0.25, y: 1.0),
+                        (x: 0.5, y: 1.0),
+                        (x: 0.75, y: 1.0),
+                        (x: 1.0, y: 1.0)
+                    ],
+                    triangles: [[0, 1, 6], [0, 6, 5], [1, 2, 7], [1, 7, 6], [2, 3, 8], [2, 8, 7], [3, 4, 9], [3, 9, 8], [5, 6, 11], [5, 11, 10], [6, 7, 12], [6, 12, 11], [7, 8, 13], [7, 13, 12], [8, 9, 14], [8, 14, 13]],
+                    bone_influences: [
+                        (bone: "root", weights: [1.0, 1.0, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0]),
+                        (bone: "split", weights: [0.0, 0.0, 1.0, 1.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0]),
+                    ],
+                ),
+            ),
+                ],
+            ),
+            (
+                slot: "tip",
+                attachments: [
+            (
+                id: "tip_mesh",
+                name: "tip_mesh",
+                pivot: (offset: (x: 0.0, y: 0.0), rotation_rad: 0.0),
+                kind: (
+                    kind: "mesh",
+                    asset: "defect_atlas",
+                    region: None,
+                    vertices: [
+                        (x: 10.0, y: 0.0),
+                        (x: 10.6, y: 0.0),
+                        (x: 10.0, y: 0.6),
+                        (x: 10.6, y: 0.6)
+                    ],
+                    uvs: [
+                        (x: 0.0, y: 0.0),
+                        (x: 1.0, y: 0.0),
+                        (x: 0.0, y: 1.0),
+                        (x: 1.0, y: 1.0)
+                    ],
+                    triangles: [[0, 1, 3], [0, 3, 2]],
+                    bone_influences: [
+                        (bone: "hand", weights: [1.0, 1.0, 1.0, 1.0]),
+                    ],
+                ),
+            ),
+                ],
+            ),
+            (
+                slot: "sleeve",
+                attachments: [
+            (
+                id: "sleeve_mesh",
+                name: "sleeve_mesh",
+                pivot: (offset: (x: 0.0, y: 0.0), rotation_rad: 0.0),
+                kind: (
+                    kind: "mesh",
+                    asset: "defect_atlas",
+                    region: None,
+                    vertices: [
+                        (x: 2.8, y: 0.0),
+                        (x: 3.4, y: 0.0),
+                        (x: 2.8, y: 1.2),
+                        (x: 3.4, y: 1.2)
+                    ],
+                    uvs: [
+                        (x: 0.0, y: 0.0),
+                        (x: 1.0, y: 0.0),
+                        (x: 0.0, y: 1.0),
+                        (x: 1.0, y: 1.0)
+                    ],
+                    triangles: [[0, 1, 3], [0, 3, 2]],
+                    bone_influences: [
+                        (bone: "twist", weights: [1.0, 1.0, 1.0, 1.0]),
+                    ],
+                ),
+            ),
+                ],
+            ),
+            (
+                slot: "gap",
+                attachments: [
+            (
+                id: "gap_mesh",
+                name: "gap_mesh",
+                pivot: (offset: (x: 0.0, y: 0.0), rotation_rad: 0.0),
+                kind: (
+                    kind: "mesh",
+                    asset: "defect_atlas",
+                    region: None,
+                    vertices: [
+                        (x: -2.0, y: -3.0),
+                        (x: -1.0, y: -3.0),
+                        (x: -1.0, y: -1.5),
+                        (x: -2.0, y: -1.5),
+                        (x: -1.0, y: -3.0),
+                        (x: 0.0, y: -3.0),
+                        (x: 0.0, y: -1.5),
+                        (x: -1.0, y: -1.5)
+                    ],
+                    uvs: [
+                        (x: 0.0, y: 0.0),
+                        (x: 0.5, y: 0.0),
+                        (x: 0.5, y: 1.0),
+                        (x: 0.0, y: 1.0),
+                        (x: 0.5, y: 0.0),
+                        (x: 1.0, y: 0.0),
+                        (x: 1.0, y: 1.0),
+                        (x: 0.5, y: 1.0)
+                    ],
+                    triangles: [[0, 1, 2], [0, 2, 3], [4, 5, 6], [4, 6, 7]],
+                    bone_influences: [
+                        (bone: "root", weights: [1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0]),
+                        (bone: "gap_bone", weights: [0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]),
+                    ],
+                ),
+            ),
+                ],
+            ),
+            (
+                slot: "seal",
+                attachments: [
+            (
+                id: "seal_mesh",
+                name: "seal_mesh",
+                pivot: (offset: (x: 0.0, y: 0.0), rotation_rad: 0.0),
+                kind: (
+                    kind: "mesh",
+                    asset: "defect_atlas",
+                    region: None,
+                    vertices: [
+                        (x: -2.0, y: -6.0),
+                        (x: -1.0, y: -6.0),
+                        (x: -1.0, y: -4.5),
+                        (x: -2.0, y: -4.5),
+                        (x: -1.0, y: -6.0),
+                        (x: 0.0, y: -6.0),
+                        (x: 0.0, y: -4.5),
+                        (x: -1.0, y: -4.5)
+                    ],
+                    uvs: [
+                        (x: 0.0, y: 0.0),
+                        (x: 0.5, y: 0.0),
+                        (x: 0.5, y: 1.0),
+                        (x: 0.0, y: 1.0),
+                        (x: 0.5, y: 0.0),
+                        (x: 1.0, y: 0.0),
+                        (x: 1.0, y: 1.0),
+                        (x: 0.5, y: 1.0)
+                    ],
+                    triangles: [[0, 1, 2], [0, 2, 3], [4, 5, 6], [4, 6, 7]],
+                    bone_influences: [
+                        (bone: "root", weights: [1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0]),
+                        (bone: "anchor", weights: [0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]),
+                    ],
+                ),
+            ),
+                ],
+            ),
+            (
+                slot: "detach",
+                attachments: [
+            (
+                id: "detach_mesh",
+                name: "detach_mesh",
+                pivot: (offset: (x: 0.0, y: 0.0), rotation_rad: 0.0),
+                kind: (
+                    kind: "mesh",
+                    asset: "defect_atlas",
+                    region: None,
+                    vertices: [
+                        (x: -8.0, y: -3.0),
+                        (x: -7.0, y: -3.0),
+                        (x: -7.0, y: -1.5),
+                        (x: -8.0, y: -1.5),
+                        (x: -6.0, y: -3.0),
+                        (x: -5.0, y: -3.0),
+                        (x: -5.0, y: -1.5),
+                        (x: -6.0, y: -1.5)
+                    ],
+                    uvs: [
+                        (x: 0.0, y: 0.0),
+                        (x: 0.5, y: 0.0),
+                        (x: 0.5, y: 1.0),
+                        (x: 0.0, y: 1.0),
+                        (x: 0.5, y: 0.0),
+                        (x: 1.0, y: 0.0),
+                        (x: 1.0, y: 1.0),
+                        (x: 0.5, y: 1.0)
+                    ],
+                    triangles: [[0, 1, 2], [0, 2, 3], [4, 5, 6], [4, 6, 7]],
+                    bone_influences: [
+                        (bone: "root", weights: [1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0]),
+                        (bone: "detach_bone", weights: [0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]),
+                    ],
+                ),
+            ),
+                ],
+            ),
+            (
+                slot: "fold",
+                attachments: [
+            (
+                id: "fold_quad",
+                name: "fold_quad",
+                pivot: (offset: (x: 0.0, y: 0.0), rotation_rad: 0.0),
+                kind: (
+                    kind: "mesh",
+                    asset: "defect_atlas",
+                    region: None,
+                    vertices: [
+                        (x: -12.0, y: -3.0),
+                        (x: -11.0, y: -3.0),
+                        (x: -12.0, y: -1.5),
+                        (x: -11.0, y: -1.5)
+                    ],
+                    uvs: [
+                        (x: 0.0, y: 0.0),
+                        (x: 1.0, y: 0.0),
+                        (x: 0.0, y: 1.0),
+                        (x: 1.0, y: 1.0)
+                    ],
+                    triangles: [[0, 1, 2], [1, 3, 2]],
+                ),
+            ),
+                ],
+            ),
+            ],
+        ),
+    ],
+    default_skin: "default",
+    layers: [(id: "base", name: "Base", visible: true, locked: false, mask: None)],
+    clips: [
+        (
+            id: "rest_control",
+            name: "rest_control",
+            duration_s: 1.0,
+            looping: false,
+        ),
+        (
+            id: "bend_moderate",
+            name: "bend_moderate",
+            duration_s: 1.0,
+            looping: false,
+            transform_tracks: [
+            (
+                node: "bend",
+                rotation: [(time_s: 0.0, value: 0.0), (time_s: 1.0, value: 0.6)],
+            ),
+            ],
+        ),
+        (
+            id: "twist_roll",
+            name: "twist_roll",
+            duration_s: 1.0,
+            looping: false,
+            transform_tracks: [
+            (
+                node: "twist",
+                rotation: [(time_s: 0.0, value: 0.0), (time_s: 1.0, value: 0.35)],
+            ),
+            ],
+        ),
+        (
+            id: "extreme_pose",
+            name: "extreme_pose",
+            duration_s: 1.0,
+            looping: false,
+            transform_tracks: [
+            (
+                node: "bend",
+                rotation: [(time_s: 0.0, value: 0.0), (time_s: 1.0, value: 2.8)],
+            ),
+            (
+                node: "hand",
+                scale: [
+                    (time_s: 0.0, value: (x: 1.0, y: 1.0)),
+                    (time_s: 1.0, value: (x: 1.0, y: 0.0)),
+                ],
+            ),
+            ],
+        ),
+        (
+            id: "gap_open",
+            name: "gap_open",
+            duration_s: 1.0,
+            looping: false,
+            transform_tracks: [
+            (
+                node: "gap_bone",
+                rotation: [(time_s: 0.0, value: 0.0), (time_s: 1.0, value: 0.5)],
+            ),
+            ],
+        ),
+        (
+            id: "detach_open",
+            name: "detach_open",
+            duration_s: 1.0,
+            looping: false,
+            transform_tracks: [
+            (
+                node: "detach_bone",
+                rotation: [(time_s: 0.0, value: 0.0), (time_s: 1.0, value: 0.6)],
+            ),
+            ],
+        ),
+        (
+            id: "clip_overlap",
+            name: "clip_overlap",
+            duration_s: 1.0,
+            looping: false,
+            transform_tracks: [
+            (
+                node: "twist",
+                rotation: [(time_s: 0.0, value: 0.0), (time_s: 1.0, value: 1.6)],
+            ),
+            ],
+        ),
+        (
+            id: "unstable_weights",
+            name: "unstable_weights",
+            duration_s: 1.0,
+            looping: false,
+            transform_tracks: [
+            (
+                node: "split",
+                rotation: [(time_s: 0.0, value: 0.0), (time_s: 1.0, value: 0.6)],
+            ),
+            ],
+        ),
+        (
+            id: "fold_inverted",
+            name: "fold_inverted",
+            duration_s: 1.0,
+            looping: false,
+            mesh_deform_tracks: [
+            (
+                attachment: "fold_quad",
+                geometry: (
+                    vertices: [
+                        (x: -12.0, y: -3.0),
+                        (x: -11.0, y: -3.0),
+                        (x: -12.0, y: -1.5),
+                        (x: -11.0, y: -1.5)
+                    ],
+                    triangles: [(0, 1, 2), (1, 3, 2)],
+                ),
+                keys: [
+                    (time_s: 0.0, offsets: []),
+                    (time_s: 1.0, offsets: [(vertex: 2, offset: (x: 0.0, y: -2.0))]),
+                ],
+            ),
+            ],
+        ),
+    ],
+)

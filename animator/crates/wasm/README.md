@@ -163,6 +163,7 @@ Every call below returns a JSON string; `JSON.parse` it. On success:
 | `advance_events_json(request)` | `{ ok: true, revision, batch }` |
 | `diagnose_motion_json(request)` | `{ ok: true, revision, report }` |
 | `diagnose_mesh_triangles_json(request)` | `{ ok: true, revision, report }` |
+| `pose_diagnostics_json(request)` | `{ ok: true, revision, report }` with the shared pose defect counts, stable ids and truncation; read-only |
 | `motion_report_json(request)` | `{ ok: true, revision, report }` |
 | `mix_json(request)` | `{ ok: true, revision, sample }` |
 | `crossfade_json(request)` | `{ ok: true, revision, sample }` |
@@ -454,6 +455,28 @@ Every call below returns a JSON string; `JSON.parse` it. On success:
   (`unknown_clip`, `unknown_skin`, `unknown_pose`, `invalid_duration`,
   `invalid_sample_count`, `invalid_threshold`, `triangle_budget_exceeded`,
   `binding`, `sampling`) with its structured fields and the unchanged revision.
+- `pose_diagnostics_json` takes a serialized runtime
+  `PoseDiagnosticRequest`: `{ clip, pose, skin, sample_count, thresholds?,
+  intersections?, clipping? }`. `sample_count` is the runtime bound
+  `1..=512`, `thresholds` accepts the runtime `PoseDiagnosticThresholds`
+  members (`max_gap_units`, `max_detachment_growth_units`,
+  `min_overlap_area_units2`, `max_stretch_ratio`, `max_weight_gradient`),
+  `intersections` is the runtime `MeshSelfIntersectionOptions` and `clipping`
+  defaults to `true`. The request is handed to the shared
+  `diagnose_pose_defects` unchanged, so the adapter owns no geometry: it returns
+  the runtime `PoseDiagnosticReport` under `report` with the clip header and
+  sample grid, `clipping`, complete `counts`, at most
+  `MAX_POSE_DIAGNOSTIC_FINDINGS` (64) findings ordered by time and defect kind,
+  `truncated` and `healthy`. It is read-only: it never mutates the document,
+  changes `revision` or adds undo/redo history. Because the request is exactly
+  the runtime one, unknown fields such as `base_revision` are a `parse_error`
+  and the runtime validates every value. Malformed requests return
+  `parse_error`; runtime failures return `{ ok:false, revision, error:{
+  code:"pose_error", kind:"...", message, ... } }` where `kind` is the runtime
+  `PoseDiagnosticError` tag (`unknown_clip`, `unknown_skin`, `unknown_pose`,
+  `invalid_duration`, `invalid_sample_count` with `min_samples`/`max_samples`,
+  `invalid_threshold` with `field`/`reason`, `binding`, `sampling`) and the
+  unchanged revision.
 - `mix_json` takes `{ pose?, skin, layers, discrete_policy, base_revision? }`
   where each layer is `{ clip, time_s, weight, mode, enabled?, mask? }`, `mode`
   is `override` or `additive`, `enabled` defaults to `true` and a disabled layer

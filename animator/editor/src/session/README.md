@@ -175,11 +175,27 @@ paired walk alternates its legs and counter-swings its arms without a special
 argument. Explicit offsets, including `0`, are sent verbatim.
 
 Methods: `loadJson`, `loadRon`, `load`, `snapshot`, `sample`, `startEvents`,
-`advanceEvents`, `diagnoseMotion`, `mix`, `crossfade`, `retarget`,
+`advanceEvents`, `diagnoseMotion`, `diagnoseMeshTriangles`,
+`diagnosePoseDefects`, `mix`, `crossfade`, `retarget`,
 `generateBreathing`, `generateWalkCycle`, `apply`,
 `setKeyframe`, `moveKeyframe`, `removeKeyframe`, `batch`, `undo`, `redo`,
 `exportJson`, `exportRon`, `export`, `dispose`.
 `revision`, `loaded` and `disposed` are read-only getters.
+
+`diagnosePoseDefects(request)` takes the shared runtime
+`PoseDiagnosticRequest` (`clip`, `pose`, `skin`, `sample_count`, optional
+`thresholds`, `intersections` and `clipping`) and returns `{ revision, report }`
+with the runtime's `PoseDiagnosticReport`. The request is forwarded verbatim and
+carries **no** `base_revision`: the call is read-only, so the document, revision
+and undo/redo history never change and no stale-revision refusal is needed.
+Seam gaps, detached islands, posed clipping, inverted triangles and torn hard
+weight splits are the runtime's findings, with their stable ids, measurements
+and thresholds, and the complete per-kind counts stay readable when the finding
+list was shortened. Runtime failures raise `SessionError` with code
+`pose_error`, `kind` set to the runtime `PoseDiagnosticError` tag and its
+structured fields (`clip`, `skin`, `pose`, `sample_count`, `duration_s`,
+`min_samples`, `max_samples`, `field`, `reason` or nested `sampling`); malformed
+requests raise `parse_error`.
 
 `startEvents({ clip, base_revision? })` returns `{ revision, batch }` for
 playback start at absolute time `0.0`; `advanceEvents({ clip, from_s, to_s,

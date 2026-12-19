@@ -38,6 +38,9 @@ import type {
   MutationEnvelope,
   PlaybackEnvelope,
   PlaybackResult,
+  PoseDiagnosticsEnvelope,
+  PoseDiagnosticsResult,
+  PoseDiagnosticRequest,
   ProceduralEnvelope,
   RemoveKeyframeCommand,
   RetargetEnvelope,
@@ -107,6 +110,7 @@ export type SessionErrorCode =
   | "not_loaded"
   | "sample_error"
   | "mesh_error"
+  | "pose_error"
   | "playback_error"
   | "motion_error"
   | "mix_error"
@@ -726,6 +730,24 @@ export class AnimatorSession {
   ): MeshTriangleDiagnosticsResult {
     const response = parseEnvelope<MeshTriangleDiagnosticsEnvelope>(
       this.alive().diagnose_mesh_triangles_json(JSON.stringify(request)),
+      this.revisionOrZero(),
+    );
+    if (!response.ok) throw fromFailure(response);
+    return { revision: response.revision, report: response.report };
+  }
+
+  /**
+   * Diagnose pose defects from the shared runtime; read-only.
+   *
+   * The request is forwarded verbatim, so seam gaps, detached islands, posed
+   * clipping, inverted triangles and torn hard weight splits are measured by
+   * the runtime's own evaluated geometry. The call is read-only: the document,
+   * revision and undo/redo history never change, and no base revision is
+   * needed or accepted.
+   */
+  diagnosePoseDefects(request: PoseDiagnosticRequest): PoseDiagnosticsResult {
+    const response = parseEnvelope<PoseDiagnosticsEnvelope>(
+      this.alive().pose_diagnostics_json(JSON.stringify(request)),
       this.revisionOrZero(),
     );
     if (!response.ok) throw fromFailure(response);

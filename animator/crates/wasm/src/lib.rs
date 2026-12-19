@@ -21,12 +21,13 @@ use avengine_animator_runtime::{
     MotionCollisionReport, MotionCollisionSample, MotionDiagnosticsError, MotionDiagnosticsReport,
     MotionDiagnosticsRequest as RuntimeMotionRequest, MotionIssueThresholds, MotionReport,
     MotionReportError, MotionReportException, MotionReportRequest, MotionVariantError,
-    MotionVariantsRequest, NoiseChannel, PlaybackError, ProceduralError, RetargetError,
+    MotionVariantsRequest, NoiseChannel, PlaybackError, PoseDiagnosticError, PoseDiagnosticReport,
+    PoseDiagnosticRequest as RuntimePoseRequest, ProceduralError, RetargetError,
     RetargetRequest, Sample, SampleAngleError, SampleRequest, SegmentStretchTolerance,
     SupportDrift, SupportPoint, TargetStack, VariantChannelOffsets, WalkCycleBindings,
     WalkCyclePhases, WalkCycleRequest, advance_events, aggregate_motion_report, contact_points_at,
     contact_points_in, crossfade, crossfade_with_mesh_deform, diagnose_mesh_triangles,
-    diagnose_motion, effective_rotation_limits, effective_rotation_limits_at, evaluate_balance,
+    diagnose_motion, diagnose_pose_defects, effective_rotation_limits, effective_rotation_limits_at, evaluate_balance,
     evaluation_order, generate_anticipation_clip, generate_breathing_clip,
     generate_follow_through_clip, generate_motion_variants, generate_walk_cycle_clip,
     mesh_drawables_with_deform, mesh_self_intersections, mix, mix_with_mesh_deform,
@@ -621,6 +622,13 @@ struct MeshTriangleDiagnosticsSuccess<'a> {
     ok: bool,
     revision: u64,
     report: &'a MeshTriangleDiagnosticsReport,
+}
+
+#[derive(Serialize)]
+struct PoseDiagnosticsSuccess<'a> {
+    ok: bool,
+    revision: u64,
+    report: &'a PoseDiagnosticReport,
 }
 
 /// One `motion_report_json` request. The sampling members are exactly the
@@ -2562,6 +2570,44 @@ impl AnimatorWasm {
         }
     }
 
+    /// Diagnose pose defects for one clip with a serialized runtime
+    /// [`avengine_animator_runtime::PoseDiagnosticRequest`]: `{ clip, pose,
+    /// skin, sample_count, thresholds?, intersections?, clipping? }`. The
+    /// shared runtime decides what a defect is, so this adapter adds no
+    /// geometry. Read-only: the store, revision and history are unchanged.
+    /// Success returns `{ ok, revision, report }` carrying the shared
+    /// `PoseDiagnosticReport` with complete counts, stable ids and at most
+    /// [`avengine_animator_runtime::MAX_POSE_DIAGNOSTIC_FINDINGS`] findings plus
+    /// its `truncated` flag. Malformed requests return `parse_error`; runtime
+    /// failures return a `pose_error` envelope with the runtime error `kind`
+    /// and fields.
+    pub fn pose_diagnostics_json(&self, request_json: &str) -> String {
+        let Some(store) = &self.store else {
+            return not_loaded_json();
+        };
+        let revision = store.revision();
+        let request: RuntimePoseRequest = match serde_json::from_str(request_json) {
+            Ok(request) => request,
+            Err(error) => {
+                return failure_json(
+                    revision,
+                    ErrorCode::ParseError,
+                    format!("parse request: {error}"),
+                    None,
+                );
+            }
+        };
+        match diagnose_pose_defects(store.document(), &request) {
+            Ok(report) => serde_json::to_string(&PoseDiagnosticsSuccess {
+                ok: true,
+                revision,
+                report: &report,
+            })
+            .expect("pose diagnostics envelope serializes"),
+            Err(error) => pose_failure_json(revision, &error),
+        }
+    }
+
     /// Build the aggregated motion-quality report for one clip with a
     /// `{ clip, pose?, skin, sample_count, contact_windows?, joint_limits?,
     /// stretch_tolerances?, thresholds?, frame_rate?, arc_corner_ratio?,
@@ -3531,6 +3577,20 @@ fn mesh_triangle_failure_json(revision: u64, error: &MeshTriangleDiagnosticsErro
         error: body,
     })
     .expect("mesh triangle failure envelope serializes")
+}
+
+fn pose_failure_json(revision: u64, error: &PoseDiagnosticError) -> String {
+    let mut body = serde_json::to_value(error).expect("pose diagnostics error serializes");
+    if let Some(object) = body.as_object_mut() {
+        object.insert("code".into(), "pose_error".into());
+        object.insert("message".into(), error.to_string().into());
+    }
+    serde_json::to_string(&DetailedFailure {
+        ok: false,
+        revision,
+        error: body,
+    })
+    .expect("pose failure envelope serializes")
 }
 
 fn js_revision(value: f64) -> Result<u64, CommandError> {

@@ -65,6 +65,7 @@ node --test reference/projects.test.mjs
 node --test reference/review.test.mjs
 node --test animator/mcp/tests/standalone-native-preview.mjs
 node --test animator/mcp/tests/standalone-motion-library.mjs
+node --test animator/mcp/tests/standalone-mesh-defects.mjs
 node --test animator/mcp/tests/standalone-project.mjs
 node --test animator/mcp/tests/standalone-project-library.mjs
 node --test animator/mcp/tests/standalone-review-cost.mjs
@@ -75,11 +76,13 @@ node --test animator/mcp/tests/standalone-assembly.mjs
 node --test animator/mcp/tests/standalone-psd.mjs
 node --test animator/mcp/tests/rig-landmarks.test.mjs
 node --test animator/mcp/tests/standalone-rig-from-landmarks.mjs
+node --test animator/mcp/tests/standalone-human-handoff.mjs
 export CARGO_TARGET_DIR="$PWD/runs/animator/target"
 cargo test --locked --manifest-path animator/Cargo.toml
 cargo test --offline --manifest-path consumers/native-preview/Cargo.toml
 npm --prefix animator/editor ci
 npm --prefix animator/editor run build
+(cd animator/editor && NODE_PATH=/tmp/pw166/node_modules node tests/agent-handoff.mjs ../../runs/agent-handoff)
 ```
 
 Parity against the removed Rust implementation is differential and read-only: point `ANIMATOR_MCP_ORACLE` at an externally built `avengine-animator-mcp` binary to run `node --test animator/mcp/tests/standalone.parity.mjs`, which is skipped without it.

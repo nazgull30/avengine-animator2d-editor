@@ -774,9 +774,9 @@ export function composeProject(owner, { env = {} } = {}) {
       return refuse(
         {
           code: "revision_conflict",
-          message: `base_revision ${request.base_revision} is not the current revision ${revision}`,
-          expected: revision,
-          actual: request.base_revision,
+          message: `base_revision ${request.base_revision} does not match current revision ${revision}`,
+          expected: request.base_revision,
+          actual: revision,
         },
         revision,
       );
