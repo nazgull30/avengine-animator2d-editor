@@ -2,6 +2,7 @@
 
 import type {
   AnimDocument,
+  AssetId,
   BalanceReport,
   AttachmentId,
   Clip,
@@ -39,6 +40,7 @@ import type {
   SlotRange,
   SlotTintLayer,
   SlotRangeMask,
+  Pivot,
   Vec2,
 } from "./types";
 
@@ -186,7 +188,8 @@ export type LockCommand =
   | { type: "set_locked_tracks"; tracks: LockedTrack[] }
   | { type: "set_locked_keys"; keys: LockedKey[] }
   | { type: "set_locked_time_ranges"; ranges: LockedTimeRange[] }
-  | { type: "set_locked_color_keys"; keys: LockedColorKey[] };
+  | { type: "set_locked_color_keys"; keys: LockedColorKey[] }
+  | { type: "set_locked_attachments"; attachments: AttachmentId[] };
 
 
 /**
@@ -217,6 +220,114 @@ export type SlotTintCommand =
       time_s: number;
     }
   | { type: "reset_slot_tint"; slot: SlotId };
+
+/** Image region rectangle in source pixels: `[x, y, width, height]`. */
+export type AtlasRegion = [number, number, number, number];
+
+/** One packed region of an `avengine.texture-atlas` record. */
+export type AtlasRegionRecord = {
+  asset: AssetId;
+  path?: string | null;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  source?: { width: number; height: number } | null;
+  /** Authored trim inside the packed cell; preserved on import and re-import. */
+  trim?: { x: number; y: number; width: number; height: number } | null;
+  /** Clockwise quarter turns applied when the cell is drawn; 0..=3. */
+  rotated?: number | null;
+  /** Pivot in source pixels of the untrimmed, unrotated region. */
+  pivot?: { x: number; y: number } | null;
+};
+
+/** Packed sheet record, versioned exactly as the schema crate reads it. */
+export type AtlasMetadata = {
+  format: string;
+  version: number;
+  image: string;
+  size: { width: number; height: number };
+  padding?: number;
+  regions: AtlasRegionRecord[];
+  assets?: {
+    asset: AssetId;
+    path?: string | null;
+    source?: { width: number; height: number } | null;
+  }[];
+};
+
+/** One attachment an import places on the sheet. */
+export type AtlasPlacement = {
+  attachment: AttachmentId;
+  name?: string;
+  slot: SlotId;
+  asset: AssetId;
+  pivot?: Pivot | null;
+  size?: Vec2 | null;
+};
+
+/** Create one image attachment that samples an explicit region. */
+export type CreateImageAttachmentCommand = {
+  type: "create_image_attachment";
+  slot: SlotId;
+  id: AttachmentId;
+  name?: string;
+  asset: AssetId;
+  region?: AtlasRegion | null;
+  pivot?: Pivot | null;
+  size: Vec2;
+};
+
+/**
+ * Replace an image attachment's region in place, keeping the artwork where it
+ * is on the stage: the command compensates the pivot by the same amount.
+ */
+export type CropImageAttachmentRegionCommand = {
+  type: "crop_image_attachment_region";
+  slot: SlotId;
+  attachment: AttachmentId;
+  region: AtlasRegion;
+};
+
+/** Selective region edit; `keep` leaves the stored region untouched. */
+export type ImageRegionChange =
+  | { type: "keep" }
+  | { type: "whole" }
+  | { type: "region"; region: AtlasRegion };
+
+/** Adjust an image attachment's region, pivot and rig size together. */
+export type SetImageAttachmentRegionCommand = {
+  type: "set_image_attachment_region";
+  slot: SlotId;
+  attachment: AttachmentId;
+  region?: ImageRegionChange;
+  pivot?: Pivot | null;
+  size?: Vec2 | null;
+};
+
+/** Rename one asset id across the textures map and every attachment. */
+export type RenameAssetCommand = {
+  type: "rename_asset";
+  from: AssetId;
+  to: AssetId;
+};
+
+/** Apply one packed sheet record and its placements in a single revision. */
+export type ImportAtlasMetadataCommand = {
+  type: "import_atlas_metadata";
+  atlas: AtlasMetadata;
+  sheet: AssetId;
+  sheet_path?: string | null;
+  skin: SkinId;
+  placements: AtlasPlacement[];
+};
+
+export type AtlasCommand =
+  | CreateImageAttachmentCommand
+  | CropImageAttachmentRegionCommand
+  | SetImageAttachmentRegionCommand
+  | RenameAssetCommand
+  | ImportAtlasMetadataCommand;
 
 export type MotionVariantChannel = {
   node: NodeId;
@@ -272,6 +383,7 @@ export type Command =
   | SetKeyframeCommand
   | MoveKeyframeCommand
   | RemoveKeyframeCommand
+  | AtlasCommand
   | BatchCommand;
 
 export type KeyframeTarget = {
