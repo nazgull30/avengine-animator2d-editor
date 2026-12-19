@@ -103,11 +103,12 @@ export const MAX_PLACEMENTS = 32;
 /** Most attachments one `apply` call may lock or unlock. */
 export const MAX_LOCK_ATTACHMENTS = 32;
 /**
- * Record states the in-memory journal keeps per page.
+ * Document states the in-memory journal keeps, with the record bytes of each.
  *
- * An undo or redo restores the record one document state was written with, and
- * the store's own history is bounded, so this list is bounded with it. A state
- * older than the bound is reported as unknown rather than restored wrongly.
+ * An undo, redo or checkpoint restore restores the record one document state
+ * was written with, and the store's own history is bounded, so this timeline is
+ * bounded with it. A state older than the bound refuses before mutation rather
+ * than restoring a record it cannot pair.
  */
 const JOURNAL_LIMIT = 64;
 
@@ -830,6 +831,11 @@ function parseApplyArguments(args) {
     });
   }
   const path = pathField(args.path, "path");
+  // A lock or unlock alone is a complete edit: an empty change list is refused
+  // only when the call names no other work.
+  const locksRequested =
+    (Array.isArray(args.lock) && args.lock.length > 0) ||
+    (Array.isArray(args.unlock) && args.unlock.length > 0);
   const request = {
     operation: "apply",
     paths: [path],
@@ -839,7 +845,10 @@ function parseApplyArguments(args) {
       max: MAX_JS_SAFE_INTEGER,
     }),
     preview: args.preview === undefined ? false : booleanField(args.preview, "preview"),
-    changes: parseAtlasChanges(args.changes),
+    changes:
+      locksRequested && Array.isArray(args.changes) && args.changes.length === 0
+        ? []
+        : parseAtlasChanges(args.changes),
   };
   if (args.sheet !== undefined) request.sheet = assetField(args.sheet, "sheet");
   if (args.sheet_path !== undefined) request.sheet_path = pathField(args.sheet_path, "sheet_path");
@@ -2447,51 +2456,6 @@ function digestOfText(text) {
   return sha256(Buffer.from(text, "utf8"));
 }
 
-/** One attachment of a snapshot document by its document-wide id. */
-function documentAttachment(document, id) {
-  for (const skin of Array.isArray(document.skins) ? document.skins : []) {
-    for (const slot of Array.isArray(skin.slots) ? skin.slots : []) {
-      for (const attachment of Array.isArray(slot.attachments) ? slot.attachments : []) {
-        if (isPlainObject(attachment) && attachment.id === id) return attachment;
-      }
-    }
-  }
-  return null;
-}
-
-/**
- * Digest of the document state one set of placements was written into.
- *
- * A record is not a document member, so the only reliable way to tell which
- * record a document state was authored with is the placement state itself: the
- * sampled asset, the visible cell, the displayed size and the derived pivot.
- * Two states agree exactly when every tracked attachment carries the same four
- * values, and an attachment a state does not declare is part of the digest as
- * `null`, so creating or removing a placement differs.
- */
-function placementFingerprint(document, ids) {
-  const rows = [];
-  for (const id of [...ids].sort()) {
-    const attachment = documentAttachment(document, id);
-    const kind = isPlainObject(attachment) && isPlainObject(attachment.kind) ? attachment.kind : {};
-    const pivot =
-      isPlainObject(attachment) && isPlainObject(attachment.pivot) ? attachment.pivot : {};
-    rows.push([
-      id,
-      attachment === null
-        ? null
-        : {
-            asset: kind.asset ?? null,
-            region: kind.region ?? null,
-            size: kind.size ?? null,
-            offset: pivot.offset ?? null,
-            rotation_rad: pivot.rotation_rad ?? 0,
-          },
-    ]);
-  }
-  return digestOfText(JSON.stringify(rows));
-}
-
 /** One snapshot document from the document tool, or null when it has none. */
 async function documentSnapshot(inner) {
   let result;
@@ -2505,25 +2469,81 @@ async function documentSnapshot(inner) {
   return envelope.document;
 }
 
-/** The journal entry one record path keeps in this session. */
+/** Start tracking one record path, so a history step keeps it in step. */
 function journalOf(session, path) {
   let record = session.records.get(path);
   if (record === undefined) {
-    record = { ids: new Set(), history: [] };
+    record = {};
     session.records.set(path, record);
   }
   return record;
 }
 
-/** Remember one record state written for one document placement state. */
-function rememberRecord(session, path, text, fingerprint) {
-  const record = journalOf(session, path);
-  const digest = digestOfText(text);
-  if (record.history.some((entry) => entry.sha256 === digest && entry.fingerprint === fingerprint)) {
-    return;
+/** One independent copy of one state's record bytes. */
+function stateCopy(state) {
+  return new Map(state ?? []);
+}
+
+/** The state the journal is currently on, created on first use. */
+function currentState(session) {
+  if (session.cursor < 0) {
+    session.states.push(new Map());
+    session.cursor = 0;
   }
-  record.history.push({ text, sha256: digest, fingerprint });
-  while (record.history.length > JOURNAL_LIMIT) record.history.shift();
+  return session.states[session.cursor];
+}
+
+/** Drop every state after the cursor, the redo tail a new edit invalidates. */
+function trimStates(session) {
+  if (session.cursor >= 0) session.states.length = session.cursor + 1;
+}
+
+/** Keep the observed states bounded like the store's own undo history. */
+function boundStates(session) {
+  while (session.states.length > JOURNAL_LIMIT) {
+    if (session.states.length - 1 > session.cursor) session.states.pop();
+    else {
+      session.states.shift();
+      session.cursor -= 1;
+    }
+  }
+}
+
+/** Drop the whole journal, for a document that just went away. */
+function clearJournal(session) {
+  session.records.clear();
+  session.states.length = 0;
+  session.cursor = -1;
+  session.checkpoints.clear();
+  session.revision = null;
+}
+
+/** One record text with the digest the guard compares. */
+function recordText(text) {
+  return { text, sha256: digestOfText(text) };
+}
+
+/** Record one page's bytes on the state the journal is currently on. */
+function journalState(session, path, text) {
+  currentState(session).set(path, recordText(text));
+}
+
+/**
+ * Follow one committed revision with the record bytes it wrote.
+ *
+ * The document state before the edit is the state the journal is on, so its
+ * record bytes are replaced there and the state after the edit is appended.
+ * A new commit drops the redo tail, exactly as the store's own history does.
+ */
+function journalCommit(session, path, beforeText, afterText) {
+  journalOf(session, path);
+  trimStates(session);
+  currentState(session).set(path, recordText(beforeText));
+  const after = stateCopy(session.states[session.cursor]);
+  after.set(path, recordText(afterText));
+  session.states.push(after);
+  session.cursor += 1;
+  boundStates(session);
 }
 
 /** Read one tracked record as it is on disk now, or null when it is gone. */
@@ -2545,25 +2565,23 @@ function annotate(result, block) {
 }
 
 /**
- * Run one undo or redo with the records this session wrote kept in step.
+ * Refuse a step when a tracked record holds bytes this session never wrote.
  *
- * The record is external state, so a document revision cannot revert it. This
- * session meanwhile knows every record state its own edits produced, keyed by
- * the placement state it was written for, so a restore needs no guesswork: the
- * document is inspected after the history step, the record matching that
- * placement state is selected, and the file is moved to it atomically.
- *
- * Nothing is ever written over an edit this session did not make. Every tracked
- * record is read first, and bytes the journal does not hold refuse the whole
- * history step before the document moves, so a concurrent external edit is
- * reported instead of reverted.
+ * The record is external state, so nothing may be reverted over an edit that
+ * arrived from outside: every tracked record is read before the document moves
+ * and bytes the journal does not hold refuse the whole step.
  */
-async function historyWithRecords(inner, root, name, args, session) {
-  const tracked = [...session.records.keys()];
-  if (tracked.length === 0) return inner.call(name, args);
-  const step = name === HISTORY_TOOL_NAMES[0] ? "undo" : "redo";
-  for (const path of tracked) {
-    const record = session.records.get(path);
+async function refuseExternalWrites(root, session, operation) {
+  const state = session.states[session.cursor];
+  for (const path of session.records.keys()) {
+    const entry = state === undefined ? undefined : state.get(path);
+    if (entry === undefined) {
+      throw new AtlasError(
+        "atlas_unreconciled",
+        `${path} is tracked but the current document state has no journaled record for it, so the ${operation} was refused and nothing was written`,
+        { path, operation },
+      );
+    }
     let text = null;
     try {
       text = await currentRecordText(root, path);
@@ -2572,61 +2590,50 @@ async function historyWithRecords(inner, root, name, args, session) {
       text = null;
     }
     const digest = text === null ? null : digestOfText(text);
-    if (!record.history.some((entry) => entry.sha256 === digest)) {
+    if (digest !== entry.sha256) {
       throw new AtlasError(
         "atlas_changed",
-        `${path} was written outside this session, so the ${step} was refused rather than reverted over that edit`,
-        { path, operation: step },
+        `${path} was written outside this session, so the ${operation} was refused rather than reverted over that edit`,
+        { path, operation },
       );
     }
   }
-  const result = await inner.call(name, args);
-  const envelope = envelopeOf(result);
-  if (envelope === null || envelope.ok !== true) return result;
-  const document = await documentSnapshot(inner);
+}
+
+/** The record bytes one step needs, refusing what the journal cannot prove. */
+function plannedTexts(session, state, operation) {
+  const texts = new Map();
+  for (const path of session.records.keys()) {
+    const entry = state === undefined ? undefined : state.get(path);
+    if (entry === undefined) {
+      throw new AtlasError(
+        "atlas_unreconciled",
+        `${path} has no journaled record for the document state the ${operation} returns to, so the ${operation} was refused before the document moved`,
+        { path, operation },
+      );
+    }
+    texts.set(path, entry);
+  }
+  return texts;
+}
+
+/** Move every tracked record to the bytes one journaled state holds. */
+async function writeRecordTexts(root, texts) {
   const reports = [];
-  for (const path of tracked) {
-    const record = session.records.get(path);
-    if (document === null) {
-      reports.push({
-        path,
-        restored: false,
-        reason: "the document tool returned no snapshot, so the record was left as it is",
-      });
-      continue;
-    }
-    const fingerprint = placementFingerprint(document, record.ids);
-    let desired = null;
-    for (let index = record.history.length - 1; index >= 0; index -= 1) {
-      if (record.history[index].fingerprint === fingerprint) {
-        desired = record.history[index];
-        break;
-      }
-    }
-    if (desired === null) {
-      reports.push({
-        path,
-        restored: false,
-        reason:
-          "the document is in a state this session wrote no record for, so the record was left as it is",
-      });
-      continue;
-    }
-    let current;
+  for (const [path, entry] of texts) {
+    let current = null;
     try {
       current = await currentRecordText(root, path);
     } catch (error) {
       if (!(error instanceof ProjectError)) throw error;
-      reports.push({ path, restored: false, code: error.code, reason: error.message });
-      continue;
     }
-    if (current !== null && digestOfText(current) === desired.sha256) {
-      reports.push({ path, restored: true, written: false, sha256: desired.sha256 });
+    if (current !== null && digestOfText(current) === entry.sha256) {
+      reports.push({ path, restored: true, written: false, sha256: entry.sha256 });
       continue;
     }
     try {
       const target = await resolveProjectTarget(root, path);
-      const written = await writeAtomically(target.path, desired.text, target.info);
+      const written = await writeAtomically(target.path, entry.text, target.info);
       reports.push({
         path,
         restored: true,
@@ -2639,7 +2646,120 @@ async function historyWithRecords(inner, root, name, args, session) {
       reports.push({ path, restored: false, code: error.code, reason: error.message });
     }
   }
-  return annotate(result, reports);
+  return reports;
+}
+
+/** The record bytes the journal holds for the current state. */
+function capturedCheckpoint(session) {
+  const state = session.states[session.cursor];
+  const texts = new Map();
+  for (const path of session.records.keys()) {
+    const entry = state === undefined ? undefined : state.get(path);
+    if (entry !== undefined) texts.set(path, entry);
+  }
+  return texts;
+}
+
+/** Track one forwarded call whose revision moved, without inspecting it. */
+function observeForwarded(name, args, result, session) {
+  const envelope = envelopeOf(result);
+  if (envelope === null || envelope.ok !== true) return;
+  const revision = typeof envelope.revision === "number" ? envelope.revision : null;
+  if (revision !== null) {
+    if (session.revision === null) {
+      session.revision = revision;
+    } else if (revision !== session.revision) {
+      const delta = revision - session.revision;
+      if (session.records.size > 0) {
+        if (delta > 0) {
+          trimStates(session);
+          const base = stateCopy(session.states[session.cursor]);
+          for (let step = 0; step < delta; step += 1) {
+            session.states.push(new Map(base));
+            session.cursor += 1;
+          }
+          boundStates(session);
+        } else {
+          clearJournal(session);
+        }
+      }
+      session.revision = revision;
+    }
+  }
+  if (name === "animator_checkpoint" && isPlainObject(args)) {
+    const operation = args.operation;
+    const checkpoint = typeof args.name === "string" ? args.name : null;
+    if (operation === "save" && checkpoint !== null && session.records.size > 0) {
+      session.checkpoints.set(checkpoint, capturedCheckpoint(session));
+    } else if (operation === "drop" && checkpoint !== null) {
+      session.checkpoints.delete(checkpoint);
+    }
+  }
+}
+
+/**
+ * Run one undo or redo with the records this session wrote kept in step.
+ *
+ * The journal mirrors the store's history one state at a time, so a step is
+ * planned from the state it returns to rather than guessed from the document
+ * afterwards: the destination must hold journaled bytes for every tracked page,
+ * and a redo tail or a state older than the journal refuses before mutation.
+ * Every tracked record is read first, so bytes from outside are reported
+ * instead of reverted.
+ */
+async function historyWithRecords(inner, root, name, args, session) {
+  if (session.records.size === 0) return inner.call(name, args);
+  const step = name === HISTORY_TOOL_NAMES[0] ? "undo" : "redo";
+  const destinationIndex = session.cursor + (step === "undo" ? -1 : 1);
+  const destination = session.states[destinationIndex];
+  if (destination === undefined) {
+    throw new AtlasError(
+      "atlas_unreconciled",
+      `this session holds no journaled record for the document state the ${step} returns to, so the ${step} was refused before the document moved`,
+      { operation: step },
+    );
+  }
+  const texts = plannedTexts(session, destination, step);
+  await refuseExternalWrites(root, session, step);
+  const result = await inner.call(name, args);
+  const envelope = envelopeOf(result);
+  if (envelope === null || envelope.ok !== true) return result;
+  session.cursor = destinationIndex;
+  session.revision = typeof envelope.revision === "number" ? envelope.revision : session.revision;
+  return annotate(result, await writeRecordTexts(root, texts));
+}
+
+/**
+ * Restore one checkpoint with the record bytes its state was paired with.
+ *
+ * A restore commits a forward revision, so it is planned like a new edit: the
+ * saved checkpoint is read only when the journal paired it with record bytes,
+ * the tracked records are checked for outside writes first, and the restored
+ * state is appended to the journal as the new current state.
+ */
+async function checkpointWithRecords(inner, root, args, session) {
+  const name = typeof args.name === "string" ? args.name : null;
+  const saved = name === null ? undefined : session.checkpoints.get(name);
+  if (saved === undefined) {
+    throw new AtlasError(
+      "atlas_unreconciled",
+      `checkpoint ${name === null ? "" : name} was not saved while the journal paired its record bytes, so the restore was refused before the document moved`,
+      { operation: "restore" },
+    );
+  }
+  const texts = plannedTexts(session, saved, "restore");
+  await refuseExternalWrites(root, session, "restore");
+  const result = await inner.call("animator_checkpoint", args);
+  const envelope = envelopeOf(result);
+  if (envelope === null || envelope.ok !== true) return result;
+  trimStates(session);
+  const state = stateCopy(session.states[session.cursor]);
+  for (const [path, entry] of texts) state.set(path, entry);
+  session.states.push(state);
+  session.cursor += 1;
+  boundStates(session);
+  session.revision = typeof envelope.revision === "number" ? envelope.revision : session.revision;
+  return annotate(result, await writeRecordTexts(root, texts));
 }
 
 /** The document lock list of one snapshot, empty when it declares none. */
@@ -2834,32 +2954,18 @@ async function applyCall(inner, root, request, session) {
     }
     document.applied = true;
     document.revision = applied.revision;
-    const snapshotAfter = await documentSnapshot(inner);
-    if (snapshotBefore !== null && snapshotAfter !== null && resolved.length > 0) {
-      const journal = journalOf(session, request.path);
-      for (const placement of resolved) journal.ids.add(placement.attachment);
-      rememberRecord(
-        session,
-        request.path,
-        page.text,
-        placementFingerprint(snapshotBefore, journal.ids),
-      );
-      rememberRecord(
-        session,
-        request.path,
-        text,
-        placementFingerprint(snapshotAfter, journal.ids),
-      );
-      journaled = true;
-    }
-    document.undo_record = journaled
-      ? "one undo restores the placements and the record bytes this edit replaced"
-      : "undo cannot follow the record through this edit: the document tool returned no placement snapshot";
+    // One commit is one observed state: the bytes before the edit stay on the
+    // current state and the bytes after it become the new current state.
+    journalCommit(session, request.path, page.text, text);
+    journaled = true;
+    session.revision = applied.revision;
+    document.undo_record =
+      "one undo restores the placements and the record bytes this edit replaced";
   } else {
-    // A record-only edit commits no revision, so no history step can restore the
-    // bytes it replaced. The journal drops the page instead of claiming a
-    // pairing it cannot prove.
-    session.records.delete(request.path);
+    // A record-only edit commits no revision, so it is outside document
+    // history. A page the journal already tracks adopts the new bytes on the
+    // current state, so a history step still restores the bytes before it.
+    if (session.records.has(request.path)) journalState(session, request.path, text);
   }
   return succeed({
     ...base,
@@ -2924,9 +3030,16 @@ export function composeAtlas(owner, { env = process.env } = {}) {
     throw new TypeError("composeAtlas(owner) requires an owner with { call }");
   }
   const inner = owner;
-  // Record states this session wrote, per page, so an undo or redo moves the
-  // external record with the document instead of leaving the two apart.
-  const session = { records: new Map() };
+  // The journal mirrors the document history: one observed state carries the
+  // record bytes authored with it, the cursor is the current state, and the
+  // checkpoint map pairs a saved name with the bytes it was saved beside.
+  const session = {
+    records: new Map(),
+    states: [],
+    cursor: -1,
+    checkpoints: new Map(),
+    revision: null,
+  };
 
   async function dispatch(request) {
     const root = await projectRoot(env);
@@ -2936,40 +3049,48 @@ export function composeAtlas(owner, { env = process.env } = {}) {
     return applyCall(inner, root, request, session);
   }
 
+  /** One owner refusal in the atlas failure shape. */
+  function forwardedFailure(error) {
+    if (error instanceof AtlasError) return fail(error.code, error.message, error.details);
+    if (error instanceof ProjectError) return fail(error.code, error.message, error.details);
+    return fail("atlas_failed", error instanceof Error ? error.message : String(error));
+  }
+
+  /**
+   * Forward one call, keeping the journal in step with the document history.
+   *
+   * Undo, redo and checkpoint restore are planned from the journal state they
+   * return to; every other call is forwarded and then observed, so an unrelated
+   * edit between two atlas edits stays on the timeline instead of shifting it.
+   */
+  async function forward(name, args) {
+    if (name === "animator_checkpoint" && isPlainObject(args)) {
+      if (args.operation === "restore" && session.records.size > 0) {
+        return checkpointWithRecords(inner, await projectRoot(env), args, session);
+      }
+    }
+    if (name === ATLAS_TOOL_NAME) return dispatch(parseAtlasArguments(args ?? {}));
+    if (HISTORY_TOOL_NAMES.includes(name) && session.records.size > 0) {
+      return historyWithRecords(inner, await projectRoot(env), name, args, session);
+    }
+    const result = await inner.call(name, args);
+    if (replacesDocument(name, args) && envelopeOf(result)?.ok === true) {
+      // Loading another document drops the journal: the record states it kept
+      // belong to the document states of the document that just went away.
+      clearJournal(session);
+    } else {
+      observeForwarded(name, args, result, session);
+    }
+    return result;
+  }
+
   return {
     async call(name, args) {
-      if (name !== ATLAS_TOOL_NAME) {
-        if (!HISTORY_TOOL_NAMES.includes(name) || session.records.size === 0) {
-          const result = await inner.call(name, args);
-          // Loading another document drops the journal: the record states it
-          // kept belong to placement states of the document that just went away.
-          if (replacesDocument(name, args) && envelopeOf(result)?.ok === true) {
-            session.records.clear();
-          }
-          return result;
-        }
-        try {
-          return await historyWithRecords(inner, await projectRoot(env), name, args, session);
-        } catch (error) {
-          if (error instanceof AtlasError) return fail(error.code, error.message, error.details);
-          if (error instanceof ProjectError) {
-            return fail(error.code, error.message, error.details);
-          }
-          return fail("atlas_failed", error instanceof Error ? error.message : String(error));
-        }
-      }
       try {
-        return await dispatch(parseAtlasArguments(args ?? {}));
+        return await forward(name, args);
       } catch (error) {
-        if (error instanceof AtlasError) return fail(error.code, error.message, error.details);
-        if (error instanceof ProjectError) {
-          return fail(error.code, error.message, error.details);
-        }
         if (error instanceof LabelError) return fail(error.code, error.message);
-        return fail(
-          "atlas_failed",
-          error instanceof Error ? error.message : String(error),
-        );
+        return forwardedFailure(error);
       }
     },
     ...(typeof owner.close === "function"

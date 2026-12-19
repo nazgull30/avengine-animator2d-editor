@@ -6281,7 +6281,7 @@
   },
   {
     "name": "animator_assets",
-    "description": "Asset store for the standalone project server: lists declared project textures with their file state, binds an existing project-relative PNG or WebP path as one asset, replaces a bound asset’s bytes while holding every explicit mesh or linked-mesh region, unbinds a declaration and can convert an image attachment to a mesh from the bound PNG bytes. Paths stay inside the configured project root and no browser is required.",
+    "description": "Asset store for the standalone project server: lists declared project textures with their file state, binds an existing project-relative PNG or WebP path as one asset, replaces a bound asset\u2019s bytes while holding every explicit mesh or linked-mesh region, unbinds a declaration and can convert an image attachment to a mesh from the bound PNG bytes. Paths stay inside the configured project root and no browser is required.",
     "inputSchema": {
       "type": "object",
       "description": "List first to see declared textures and their file state, then bind an existing project-relative PNG or WebP path, replace a bound asset from another project-relative image, unbind a declaration, or convert an image attachment to a mesh from the bound PNG bytes. Every call needs base_revision and never takes a path or URL from outside the configured project root; export, import, reference, clear_reference and the transfer actions answer unsupported_operation.",
@@ -6498,7 +6498,7 @@
   },
   {
     "name": "animator_atlas",
-    "description": "Atlas pages and authoring for the standalone project server: summarises named avengine.texture-atlas records, returns one bounded page of compact region rows with page coordinates, original dimensions, trim, quarter turns and measured alpha coverage, copies selected regions into one bounded labelled PNG, or applies an ordered list of create, crop, rename, adjust and import changes to one record and to the attachments that sample its sheet. A preview runs the identical record edits and the identical document batch without writing either side; a commit proves the document batch at base_revision, re-reads the record bytes it planned against, writes the record atomically and then commits one revision that one undo step reverts, restoring the record when the store refuses. animator_undo and animator_redo move the record back in step with the placements they restore, lock and unlock bind attachment authoring locks in the same batch, and a record written outside the session is refused with atlas_changed instead of reverted. Paths stay inside the configured project root with no browser and no rig snapshot in the reply.",
+    "description": "Atlas pages and authoring for the standalone project server: summarises named avengine.texture-atlas records, returns one bounded page of compact region rows with page coordinates, original dimensions, trim, quarter turns and measured alpha coverage, copies selected regions into one bounded labelled PNG, or applies an ordered list of create, crop, rename, adjust and import changes to one record and to the attachments that sample its sheet. A preview runs the identical record edits and the identical document batch without writing either side; a commit proves the document batch at base_revision, re-reads the record bytes it planned against, writes the record atomically and then commits one revision that one undo step reverts, restoring the record when the store refuses. animator_undo and animator_redo move the record back in step with the placements they restore: the journal mirrors the document history one state at a time, a record-only edit keeps its bytes on the current state, and a paired animator_checkpoint restore is planned like a new edit. A step whose destination the journal cannot pair is refused with atlas_unreconciled before the document moves, and a record written outside the session is refused with atlas_changed instead of reverted. lock and unlock bind attachment authoring locks in the same batch, and an empty changes list is accepted only beside them. Paths stay inside the configured project root with no browser and no rig snapshot in the reply.",
     "inputSchema": {
       "type": "object",
       "description": "Name one or more project-relative atlas metadata JSON files with path or paths. operation: \"pages\" summarises them; \"regions\" returns a bounded, filtered page of region rows; \"preview\" returns one labelled PNG for up to 12 regions named by id, or the same filter paged from cursor; \"apply\" writes one record and its document attachments at base_revision. Region ids are \"<page path>#<asset>\", every sheet path is read relative to the record that names it, and placements name the attachments that sample the sheet so a region is created or re-pointed in one revision.",
@@ -6687,9 +6687,9 @@
         },
         "changes": {
           "type": "array",
-          "minItems": 1,
+          "minItems": 0,
           "maxItems": 32,
-          "description": "Ordered record changes: create adds a region, crop sets or clears its trim, rename moves its asset id (document: true also renames the document asset), adjust moves or re-derives it, import replaces the record from another packed record.",
+          "description": "Ordered record changes: create adds a region, crop sets or clears its trim, rename moves its asset id (document: true also renames the document asset), adjust moves or re-derives it, import replaces the record from another packed record. Empty is accepted only when lock or unlock is also requested.",
           "items": {
             "type": "object",
             "required": [

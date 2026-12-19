@@ -80,7 +80,7 @@ host sets these; no tool argument chooses the executable or the root.
 | `image-labels.mjs` | PNG reader/writer, 5x7 label font and the caption bands a storyboard cell or a comparison sheet composes around artwork, plus the crop and onion detail renderers |
 | `image-alpha.mjs` | Independent PNG alpha coverage for standalone conversion: header bounds, row-major decoding with `node:zlib`, explicit-region checks and the conversion cap |
 | `assets.mjs` | Standalone `animator_assets`: project-relative listing, binding, byte replacement, region checks, unbinding and alpha-extracted image-to-mesh conversion over the shared project guards |
-| `atlas.mjs` | Standalone `animator_atlas`: bounded summaries, region pages, search, one labelled PNG preview and version-safe region authoring (`create`, `crop`, `rename`, `adjust`, `import`) over project atlas records and their document attachments, with the shared project guards, trim and quarter-turn reconstruction, measured alpha, an in-memory record journal that keeps `animator_undo` and `animator_redo` in step, and `lock`/`unlock` of attachment authoring locks in the same batch |
+| `atlas.mjs` | Standalone `animator_atlas`: bounded summaries, region pages, search, one labelled PNG preview and version-safe region authoring (`create`, `crop`, `rename`, `adjust`, `import`) over project atlas records and their document attachments, with the shared project guards, trim and quarter-turn reconstruction, measured alpha, an in-memory state-by-state record journal that keeps `animator_undo`, `animator_redo` and a paired `animator_checkpoint` restore in step, and `lock`/`unlock` of attachment authoring locks in the same batch |
 | `frame-selection.mjs` | Representative frame selection for `animator_storyboard`: category mapping over summary peaks, motion-report findings and contact windows, an even-context reservation and a bounded cell budget |
 | `tools.json` | The single copy of the twenty-two `tools/list` definitions |
 | `tests/` | Node test suites, including the optional external-oracle parity check |
@@ -3685,16 +3685,25 @@ with `atlas_changed` and both sides keep the newer bytes, because overwriting an
 authored record is data loss even when the document revision still matches.
 
 The record file is not part of the store's history, so `animator_atlas` keeps
-the record states its own edits produced beside the placement state each was
-written for, and `animator_undo` and `animator_redo` move the record with the
-attachments they restore. The history reply gains an `atlas_record` block per
-page with `restored`, `written`, `bytes` and `sha256`, and a record written
-outside the session refuses the step with `atlas_changed` before the document
-moves, so an external edit is reported instead of reverted. Three limits are
-stated rather than guessed at: the journal is in memory and covers this session
-only, a record-only edit that commits no revision reports `record.undo: false`
-and is outside history, and a page older than the journal's 64 saved states
-reports `restored: false` with its reason. Version 1 records
+one journal state per document state, each carrying the record bytes authored
+with it, and `animator_undo` and `animator_redo` move the record with the
+attachments they restore. The journal mirrors the store's history state by
+state, so an unrelated edit between two atlas edits keeps its place on the
+timeline and two edits that leave identical placements stay distinct. A step is
+planned from the state it returns to before the document moves: the history
+reply gains an `atlas_record` block per page with `restored`, `written`, `bytes`
+and `sha256`, and a record written outside the session refuses the step with
+`atlas_changed`, while a state the journal cannot pair refuses with
+`atlas_unreconciled` instead of guessing. A record-only edit commits no
+revision, so it is outside document history and reports `record.undo: false`,
+but when its page is already journaled its bytes become the current state, so
+a later step restores the bytes before it and redo restores it. A paired
+`animator_checkpoint` restore is a forward revision: it is planned like a new
+edit, restores the record bytes it was saved beside, and afterward undoes and
+redoes like any other step; a checkpoint saved before the journal paired its
+bytes refuses the restore with `atlas_unreconciled` before the document moves.
+The journal is in memory, covers this session only, and keeps 64 states, so a
+page older than that reports `restored: false` with its reason. Version 1 records
 written by the planner import unchanged — a missing `source` means the cell
 extents, a missing `padding` means the default, and neither is written back, so
 a legacy record round-trips member for member. Strict scoped editing
@@ -3704,8 +3713,9 @@ clip.
 
 Bounds, all reported in `limits`: 24 records per call, 8 MiB of metadata and
 16 MiB per sheet, 512 regions per record, 64 region rows and 12 preview cells
-per reply, a preview PNG under 4 718 592 bytes, and 32 changes, 32 placements
-and 32 ids per `lock` or `unlock` in one `apply`; a request over a bound is
+per reply, a preview PNG under 4 718 592 bytes, 32 changes (or none beside a
+`lock` or `unlock`), 32 placements and 32 ids per `lock` or `unlock` in one
+`apply`; a request over a bound is
 refused rather than truncated silently. Only PNG sheets are decoded — alpha
 coverage and a preview need pixels, and there is no WebP decoder in Node —
 while a WebP header is still measured for `pages`. The

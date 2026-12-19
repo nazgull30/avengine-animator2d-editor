@@ -7,7 +7,7 @@
 //! exercised end to end and not only in process.
 
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmod, mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -1140,6 +1140,284 @@ describe("animator_atlas apply", () => {
     assert.equal(undone.error.code, "invalid_argument");
   });
 
+  test("undo and redo follow the journal state by state", async () => {
+    const tools = await atlasTools();
+    await openProject(tools);
+    const original = await readFile(join(root, RECORD));
+    const crop = (base, rect) =>
+      tools.call("animator_atlas", {
+        operation: "apply",
+        path: RECORD,
+        base_revision: base,
+        sheet: "hero",
+        skin: "default",
+        sheet_path: SHEET,
+        changes: [{ kind: "crop", asset: "leg.R", rect }],
+        placements: [{ attachment: "body_image", slot: "body", asset: "leg.R" }],
+      });
+    const first = bodyOf(await crop(0, { x: 2, y: 2, width: 6, height: 6 }));
+    assert.equal(first.ok, true, JSON.stringify(first));
+    const firstBytes = await readFile(join(root, RECORD));
+    // An unrelated edit between two atlas edits stays on the journal timeline,
+    // even though it changes no placement and no record byte.
+    const unrelated = bodyOf(
+      await tools.call("animator_apply", {
+        base_revision: first.document.revision,
+        command: { type: "set_locked_bones", nodes: ["root"] },
+      }),
+    );
+    assert.equal(unrelated.ok, true, JSON.stringify(unrelated));
+    // The second crop returns the placements to the digest the first edit
+    // replaced, so only the journal's order can tell the two states apart.
+    const second = bodyOf(
+      await crop(unrelated.revision, { x: 0, y: 0, width: 16, height: 16 }),
+    );
+    assert.equal(second.ok, true, JSON.stringify(second));
+    const secondBytes = await readFile(join(root, RECORD));
+    assert.notDeepEqual(secondBytes, firstBytes);
+
+    const undoOne = bodyOf(
+      await tools.call("animator_undo", { base_revision: second.document.revision }),
+    );
+    assert.equal(undoOne.ok, true, JSON.stringify(undoOne));
+    assert.deepEqual(await readFile(join(root, RECORD)), firstBytes);
+    assert.deepEqual(
+      (await attachmentOf(tools, "body_image")).attachment.kind.region,
+      [18, 2, 6, 6],
+    );
+    const undoTwo = bodyOf(
+      await tools.call("animator_undo", { base_revision: undoOne.revision }),
+    );
+    assert.equal(undoTwo.ok, true, JSON.stringify(undoTwo));
+    assert.deepEqual(await readFile(join(root, RECORD)), firstBytes);
+    const undoThree = bodyOf(
+      await tools.call("animator_undo", { base_revision: undoTwo.revision }),
+    );
+    assert.equal(undoThree.ok, true, JSON.stringify(undoThree));
+    assert.deepEqual(await readFile(join(root, RECORD)), original);
+    assert.deepEqual(
+      (await attachmentOf(tools, "body_image")).attachment.kind.region,
+      [0, 0, 16, 16],
+    );
+    // A state older than the journal cannot be paired with any record bytes, so
+    // the step is refused before the document or the record moves.
+    const undoFour = bodyOf(
+      await tools.call("animator_undo", { base_revision: undoThree.revision }),
+    );
+    assert.equal(undoFour.ok, false, JSON.stringify(undoFour));
+    assert.equal(undoFour.error.code, "atlas_unreconciled");
+    assert.deepEqual(await readFile(join(root, RECORD)), original);
+    const unchanged = bodyOf(await tools.call("animator_inspect", { mode: "snapshot" }));
+    assert.equal(unchanged.revision, undoThree.revision);
+
+    const redoOne = bodyOf(
+      await tools.call("animator_redo", { base_revision: undoFour.revision ?? undoThree.revision }),
+    );
+    assert.equal(redoOne.ok, true, JSON.stringify(redoOne));
+    assert.deepEqual(await readFile(join(root, RECORD)), firstBytes);
+    const redoTwo = bodyOf(
+      await tools.call("animator_redo", { base_revision: redoOne.revision }),
+    );
+    assert.equal(redoTwo.ok, true, JSON.stringify(redoTwo));
+    assert.deepEqual(await readFile(join(root, RECORD)), firstBytes);
+    const redoThree = bodyOf(
+      await tools.call("animator_redo", { base_revision: redoTwo.revision }),
+    );
+    assert.equal(redoThree.ok, true, JSON.stringify(redoThree));
+    assert.deepEqual(await readFile(join(root, RECORD)), secondBytes);
+    const redoFour = bodyOf(
+      await tools.call("animator_redo", { base_revision: redoThree.revision }),
+    );
+    assert.equal(redoFour.ok, false, JSON.stringify(redoFour));
+    assert.equal(redoFour.error.code, "atlas_unreconciled");
+    assert.deepEqual(await readFile(join(root, RECORD)), secondBytes);
+  });
+
+  test("a record-only edit keeps its bytes on the timeline", async () => {
+    const tools = await atlasTools();
+    await openProject(tools);
+    const original = await readFile(join(root, RECORD));
+    const applied = bodyOf(
+      await tools.call("animator_atlas", {
+        operation: "apply",
+        path: RECORD,
+        base_revision: 0,
+        sheet: "hero",
+        skin: "default",
+        sheet_path: SHEET,
+        changes: [{ kind: "crop", asset: "leg.R", rect: { x: 2, y: 2, width: 6, height: 6 } }],
+        placements: [{ attachment: "body_image", slot: "body", asset: "leg.R" }],
+      }),
+    );
+    assert.equal(applied.ok, true, JSON.stringify(applied));
+    const appliedBytes = await readFile(join(root, RECORD));
+    const recordOnly = bodyOf(
+      await tools.call("animator_atlas", {
+        operation: "apply",
+        path: RECORD,
+        base_revision: applied.document.revision,
+        changes: [{ kind: "crop", asset: "leg.R", rect: { x: 4, y: 4, width: 4, height: 4 } }],
+      }),
+    );
+    assert.equal(recordOnly.ok, true, JSON.stringify(recordOnly));
+    assert.equal(recordOnly.record.undo, false);
+    const recordOnlyBytes = await readFile(join(root, RECORD));
+    // A later placement edit commits a revision, so one undo returns to the
+    // state the record-only edit left, not to the bytes before it.
+    const later = bodyOf(
+      await tools.call("animator_atlas", {
+        operation: "apply",
+        path: RECORD,
+        base_revision: applied.document.revision,
+        sheet: "hero",
+        skin: "default",
+        sheet_path: SHEET,
+        changes: [{ kind: "crop", asset: "arm.L", rect: { x: 0, y: 0, width: 8, height: 8 } }],
+        placements: [{ attachment: "arm_image", slot: "extra", asset: "arm.L" }],
+      }),
+    );
+    assert.equal(later.ok, true, JSON.stringify(later));
+    const undone = bodyOf(
+      await tools.call("animator_undo", { base_revision: later.document.revision }),
+    );
+    assert.equal(undone.ok, true, JSON.stringify(undone));
+    assert.deepEqual(await readFile(join(root, RECORD)), recordOnlyBytes);
+    const undoneAgain = bodyOf(
+      await tools.call("animator_undo", { base_revision: undone.revision }),
+    );
+    assert.equal(undoneAgain.ok, true, JSON.stringify(undoneAgain));
+    assert.deepEqual(await readFile(join(root, RECORD)), original);
+    const redone = bodyOf(
+      await tools.call("animator_redo", { base_revision: undoneAgain.revision }),
+    );
+    assert.equal(redone.ok, true, JSON.stringify(redone));
+    assert.deepEqual(await readFile(join(root, RECORD)), recordOnlyBytes);
+    assert.notDeepEqual(appliedBytes, recordOnlyBytes);
+  });
+
+  test("a checkpoint restore moves the record with its placements", async () => {
+    const tools = await atlasTools();
+    await openProject(tools);
+    const applied = bodyOf(
+      await tools.call("animator_atlas", {
+        operation: "apply",
+        path: RECORD,
+        base_revision: 0,
+        sheet: "hero",
+        skin: "default",
+        sheet_path: SHEET,
+        changes: [{ kind: "crop", asset: "leg.R", rect: { x: 2, y: 2, width: 6, height: 6 } }],
+        placements: [{ attachment: "body_image", slot: "body", asset: "leg.R" }],
+      }),
+    );
+    assert.equal(applied.ok, true, JSON.stringify(applied));
+    const firstBytes = await readFile(join(root, RECORD));
+    const saved = bodyOf(
+      await tools.call("animator_checkpoint", { operation: "save", name: "mid" }),
+    );
+    assert.equal(saved.ok, true, JSON.stringify(saved));
+    const later = bodyOf(
+      await tools.call("animator_atlas", {
+        operation: "apply",
+        path: RECORD,
+        base_revision: applied.document.revision,
+        sheet: "hero",
+        skin: "default",
+        sheet_path: SHEET,
+        changes: [{ kind: "crop", asset: "arm.L", rect: { x: 0, y: 0, width: 8, height: 8 } }],
+        placements: [{ attachment: "arm_image", slot: "extra", asset: "arm.L" }],
+      }),
+    );
+    assert.equal(later.ok, true, JSON.stringify(later));
+    const laterBytes = await readFile(join(root, RECORD));
+    const restored = bodyOf(
+      await tools.call("animator_checkpoint", {
+        operation: "restore",
+        name: "mid",
+        base_revision: later.document.revision,
+      }),
+    );
+    assert.equal(restored.ok, true, JSON.stringify(restored));
+    assert.deepEqual(await readFile(join(root, RECORD)), firstBytes);
+    assert.deepEqual(restored.atlas_record, [
+      { path: RECORD, restored: true, written: true, bytes: firstBytes.length, sha256: digestOf(firstBytes) },
+    ]);
+    // The checkpoint predates the arm placement, so restoring it removes that
+    // attachment and keeps the leg placement the checkpoint was saved with.
+    assert.equal(await attachmentOf(tools, "arm_image"), undefined);
+    assert.deepEqual(
+      (await attachmentOf(tools, "body_image")).attachment.kind.region,
+      [18, 2, 6, 6],
+    );
+    const undone = bodyOf(
+      await tools.call("animator_undo", { base_revision: restored.revision }),
+    );
+    assert.equal(undone.ok, true, JSON.stringify(undone));
+    assert.deepEqual(await readFile(join(root, RECORD)), laterBytes);
+    const redone = bodyOf(
+      await tools.call("animator_redo", { base_revision: undone.revision }),
+    );
+    assert.equal(redone.ok, true, JSON.stringify(redone));
+    assert.deepEqual(await readFile(join(root, RECORD)), firstBytes);
+    // A record the restore never wrote is reported instead of overwritten.
+    const external = `${JSON.stringify({ ...heroRecord(), image: "external.png" }, null, 2)}\n`;
+    await writeFile(join(root, RECORD), external);
+    const refused = bodyOf(
+      await tools.call("animator_checkpoint", {
+        operation: "restore",
+        name: "mid",
+        base_revision: redone.revision,
+      }),
+    );
+    assert.equal(refused.ok, false, JSON.stringify(refused));
+    assert.equal(refused.error.code, "atlas_changed");
+    assert.equal(refused.error.operation, "restore");
+    assert.equal(await readFile(join(root, RECORD), "utf8"), external);
+    const snapshot = bodyOf(await tools.call("animator_inspect", { mode: "snapshot" }));
+    assert.equal(snapshot.revision, redone.revision);
+  });
+
+  test("a checkpoint saved before the journal refuses its restore", async () => {
+    const tools = await atlasTools();
+    await openProject(tools);
+    const saved = bodyOf(
+      await tools.call("animator_checkpoint", { operation: "save", name: "early" }),
+    );
+    assert.equal(saved.ok, true, JSON.stringify(saved));
+    const applied = bodyOf(
+      await tools.call("animator_atlas", {
+        operation: "apply",
+        path: RECORD,
+        base_revision: 0,
+        sheet: "hero",
+        skin: "default",
+        sheet_path: SHEET,
+        changes: [{ kind: "crop", asset: "leg.R", rect: { x: 2, y: 2, width: 6, height: 6 } }],
+        placements: [{ attachment: "body_image", slot: "body", asset: "leg.R" }],
+      }),
+    );
+    assert.equal(applied.ok, true, JSON.stringify(applied));
+    const bytes = await readFile(join(root, RECORD));
+    const refused = bodyOf(
+      await tools.call("animator_checkpoint", {
+        operation: "restore",
+        name: "early",
+        base_revision: applied.document.revision,
+      }),
+    );
+    assert.equal(refused.ok, false, JSON.stringify(refused));
+    assert.equal(refused.error.code, "atlas_unreconciled");
+    // The refusal came before the document moved: the placements, the record
+    // bytes and the revision all still describe the edit that was applied.
+    assert.deepEqual(await readFile(join(root, RECORD)), bytes);
+    assert.deepEqual(
+      (await attachmentOf(tools, "body_image")).attachment.kind.region,
+      [18, 2, 6, 6],
+    );
+    const snapshot = bodyOf(await tools.call("animator_inspect", { mode: "snapshot" }));
+    assert.equal(snapshot.revision, applied.document.revision);
+  });
+
   test("loading another document drops the record journal", async () => {
     const tools = await atlasTools();
     await openProject(tools);
@@ -1210,10 +1488,12 @@ describe("animator_atlas apply", () => {
     });
     await openProject(tools);
     // Attachment locks live in the document store, so this check reports its own
-    // gap until the committed browser package carries that command.
+    // gap until the committed browser package carries that command. The probe is
+    // a preview, so it proves the command without committing a revision.
     const probe = await store.call("animator_apply", {
       base_revision: 0,
       command: { type: "set_locked_attachments", attachments: [] },
+      preview: true,
     });
     if (probe.isError === true) {
       t.skip("the committed browser package predates set_locked_attachments");
@@ -1276,12 +1556,28 @@ describe("animator_atlas apply", () => {
       }),
     );
     assert.equal(other.ok, true, JSON.stringify(other));
+    // The lock list is document state, so a save and reopen keeps it, and the
+    // unlocked sibling edit survives the same round trip.
+    const saved = bodyOf(
+      await tools.call("animator_project", {
+        operation: "save",
+        base_revision: other.document.revision,
+      }),
+    );
+    assert.equal(saved.ok, true, JSON.stringify(saved));
+    const reopened = bodyOf(
+      await tools.call("animator_project", { operation: "open", path: "animator.json" }),
+    );
+    assert.equal(reopened.ok, true, JSON.stringify(reopened));
+    const persisted = bodyOf(await tools.call("animator_inspect", { mode: "snapshot" }));
+    assert.deepEqual(persisted.document.locked_attachments, ["body_image"]);
+
 
     const unlocked = bodyOf(
       await tools.call("animator_atlas", {
         operation: "apply",
         path: RECORD,
-        base_revision: other.document.revision,
+        base_revision: reopened.revision,
         unlock: ["body_image"],
         changes: [],
       }),
@@ -1289,6 +1585,49 @@ describe("animator_atlas apply", () => {
     assert.equal(unlocked.ok, true, JSON.stringify(unlocked));
     assert.deepEqual(unlocked.locks.locked_after, []);
     assert.equal(unlocked.document.applied, true);
+  });
+
+  test("one undo restores the lock and the record of a lock edit", async () => {
+    const tools = await atlasTools();
+    await openProject(tools);
+    const original = await readFile(join(root, RECORD));
+    const locked = bodyOf(
+      await tools.call("animator_atlas", {
+        operation: "apply",
+        path: RECORD,
+        base_revision: 0,
+        sheet: "hero",
+        skin: "default",
+        sheet_path: SHEET,
+        changes: [{ kind: "crop", asset: "leg.R", rect: { x: 2, y: 2, width: 6, height: 6 } }],
+        placements: [{ attachment: "body_image", slot: "body", asset: "leg.R" }],
+        lock: ["body_image"],
+      }),
+    );
+    assert.equal(locked.ok, true, JSON.stringify(locked));
+    const lockedBytes = await readFile(join(root, RECORD));
+    const undone = bodyOf(
+      await tools.call("animator_undo", { base_revision: locked.document.revision }),
+    );
+    assert.equal(undone.ok, true, JSON.stringify(undone));
+    const unlockedSnapshot = bodyOf(await tools.call("animator_inspect", { mode: "snapshot" }));
+    assert.deepEqual(unlockedSnapshot.document.locked_attachments ?? [], []);
+    assert.deepEqual(await readFile(join(root, RECORD)), original);
+    assert.deepEqual(
+      (await attachmentOf(tools, "body_image")).attachment.kind.region,
+      [0, 0, 16, 16],
+    );
+    const redone = bodyOf(
+      await tools.call("animator_redo", { base_revision: undone.revision }),
+    );
+    assert.equal(redone.ok, true, JSON.stringify(redone));
+    const relockedSnapshot = bodyOf(await tools.call("animator_inspect", { mode: "snapshot" }));
+    assert.deepEqual(relockedSnapshot.document.locked_attachments, ["body_image"]);
+    assert.deepEqual(await readFile(join(root, RECORD)), lockedBytes);
+    assert.deepEqual(
+      (await attachmentOf(tools, "body_image")).attachment.kind.region,
+      [18, 2, 6, 6],
+    );
   });
 
   test("strict scoped editing refuses the batch and keeps the record", async () => {
@@ -1335,12 +1674,97 @@ describe("animator_atlas apply over stdio", () => {
     await rm(stdioRoot, { recursive: true, force: true });
   });
 
+  /**
+   * One live stdio server, so a test can write a file between two calls.
+   *
+   * The synchronous transport checks feed every call before the process starts;
+   * a stale external edit needs a write between an authored commit and the step
+   * that would revert it, which only a live child process allows.
+   */
+  function stdioClient() {
+    const childEnv = { ...process.env, AVENGINE_ANIMATOR_MCP_PROJECT_ROOT: stdioRoot };
+    delete childEnv.AVENGINE_ANIMATOR_MCP_BRIDGE;
+    delete childEnv.AVENGINE_ANIMATOR_MCP_SCOPED_EDITING;
+    const child = spawn(process.execPath, [server], {
+      stdio: ["pipe", "pipe", "pipe"],
+      env: childEnv,
+    });
+    const waiting = new Map();
+    let buffer = "";
+    let nextId = 0;
+    child.stdout.setEncoding("utf8");
+    child.stdout.on("data", (chunk) => {
+      buffer += chunk;
+      let index;
+      while ((index = buffer.indexOf("\n")) >= 0) {
+        const line = buffer.slice(0, index).trim();
+        buffer = buffer.slice(index + 1);
+        if (line === "") continue;
+        const message = JSON.parse(line);
+        const settle = waiting.get(message.id);
+        if (settle !== undefined) {
+          waiting.delete(message.id);
+          settle(message);
+        }
+      }
+    });
+    const send = (payload) =>
+      new Promise((resolve, reject) => {
+        const id = (nextId += 1);
+        const timer = setTimeout(() => {
+          waiting.delete(id);
+          reject(new Error(`stdio timeout after ${payload.method}`));
+        }, 120_000);
+        waiting.set(id, (message) => {
+          clearTimeout(timer);
+          resolve(message);
+        });
+        child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id, ...payload })}\n`);
+      });
+    return {
+      initialize() {
+        return send({
+          method: "initialize",
+          params: {
+            protocolVersion: "2025-06-18",
+            capabilities: {},
+            clientInfo: { name: "atlas-order", version: "1" },
+          },
+        });
+      },
+      async call(name, args) {
+        const message = await send({
+          method: "tools/call",
+          params: { name, arguments: args },
+        });
+        return JSON.parse(message.result.content[0].text);
+      },
+      close() {
+        return new Promise((resolve) => {
+          child.once("exit", resolve);
+          child.stdin.end();
+          child.kill();
+        });
+      },
+    };
+  }
+
   test("preview, apply, undo, redo and reopen agree over the real transport", async () => {
     const original = await readFile(join(stdioRoot, RECORD));
     const crop = {
       kind: "crop",
       asset: "leg.R",
       rect: { x: 2, y: 2, width: 6, height: 6 },
+    };
+    const armCrop = {
+      kind: "crop",
+      asset: "arm.L",
+      rect: { x: 0, y: 0, width: 8, height: 8 },
+    };
+    const legCrop = {
+      kind: "crop",
+      asset: "leg.R",
+      rect: { x: 0, y: 0, width: 8, height: 8 },
     };
     const placement = { attachment: "body_image", slot: "body", asset: "leg.R" };
     const calls = [
@@ -1393,6 +1817,38 @@ describe("animator_atlas apply over stdio", () => {
       [6, "animator_redo", { base_revision: 2 }],
       [7, "animator_project", { operation: "save", base_revision: 3 }],
       [8, "animator_project", { operation: "open", path: "animator.json" }],
+      // The reopened document is a new namespace: one atlas edit, one saved
+      // checkpoint, a second edit and a restore of the checkpoint.
+      [
+        9,
+        "animator_atlas",
+        {
+          operation: "apply",
+          path: RECORD,
+          base_revision: 0,
+          sheet: "hero",
+          skin: "default",
+          sheet_path: SHEET,
+          changes: [armCrop],
+          placements: [{ attachment: "arm_image", slot: "extra", asset: "arm.L" }],
+        },
+      ],
+      [10, "animator_checkpoint", { operation: "save", name: "after" }],
+      [
+        11,
+        "animator_atlas",
+        {
+          operation: "apply",
+          path: RECORD,
+          base_revision: 1,
+          sheet: "hero",
+          skin: "default",
+          sheet_path: SHEET,
+          changes: [legCrop],
+          placements: [placement],
+        },
+      ],
+      [12, "animator_checkpoint", { operation: "restore", name: "after", base_revision: 2 }],
     ];
     const lines = [
       JSON.stringify({
@@ -1482,5 +1938,115 @@ describe("animator_atlas apply over stdio", () => {
       ).trim,
       { x: 2, y: 2, width: 6, height: 6 },
     );
+    // The checkpoint restore crosses the transport with the record bytes of the
+    // state it saved, so the later leg edit is reverted and the untouched cape
+    // and torch declarations survive the round trip.
+    const armApplied = bodies.get(9);
+    assert.equal(armApplied.ok, true, JSON.stringify(armApplied));
+    assert.equal(bodies.get(10).ok, true, JSON.stringify(bodies.get(10)));
+    const legApplied = bodies.get(11);
+    assert.equal(legApplied.ok, true, JSON.stringify(legApplied));
+    const checkpointRestored = bodies.get(12);
+    assert.equal(checkpointRestored.ok, true, JSON.stringify(checkpointRestored));
+    assert.equal(checkpointRestored.revision, 3);
+    const restoredBytes = await readFile(join(stdioRoot, RECORD));
+    assert.deepEqual(checkpointRestored.atlas_record, [
+      { path: RECORD, restored: true, written: true, bytes: restoredBytes.length, sha256: digestOf(restoredBytes) },
+    ]);
+    const restoredRecord = JSON.parse(restoredBytes.toString("utf8"));
+    assert.deepEqual(
+      restoredRecord.regions.find((region) => region.asset === "leg.R").trim,
+      { x: 2, y: 2, width: 6, height: 6 },
+    );
+    assert.deepEqual(
+      restoredRecord.regions.find((region) => region.asset === "cape").pivot,
+      { x: 2, y: 10 },
+    );
+    assert.equal(
+      restoredRecord.regions.find((region) => region.asset === "torch").rotated,
+      90,
+    );
+    const restoredDocument = JSON.parse(await readFile(join(stdioRoot, "animator.json"), "utf8"));
+    assert.deepEqual(
+      restoredDocument.skins
+        .flatMap((skin) => skin.slots)
+        .flatMap((slot) => slot.attachments)
+        .find((entry) => entry.id === "body_image").kind.region,
+      [18, 2, 6, 6],
+    );
+  });
+  test("a stale external record refuses undo and restore over the live transport", async () => {
+    await writeFixtures(stdioRoot);
+    const client = stdioClient();
+    try {
+      await client.initialize();
+      const opened = await client.call("animator_project", {
+        operation: "open",
+        path: "animator.json",
+      });
+      assert.equal(opened.ok, true, JSON.stringify(opened));
+      const applied = await client.call("animator_atlas", {
+        operation: "apply",
+        path: RECORD,
+        base_revision: 0,
+        sheet: "hero",
+        skin: "default",
+        sheet_path: SHEET,
+        changes: [{ kind: "crop", asset: "leg.R", rect: { x: 2, y: 2, width: 6, height: 6 } }],
+        placements: [{ attachment: "body_image", slot: "body", asset: "leg.R" }],
+      });
+      assert.equal(applied.ok, true, JSON.stringify(applied));
+      const authored = await readFile(join(stdioRoot, RECORD));
+      const parsed = JSON.parse(authored.toString("utf8"));
+      // Regions no placement names keep every member they were read with.
+      assert.equal(
+        parsed.regions.find((region) => region.asset === "arm.L").note,
+        "a member this reader does not model",
+      );
+      assert.deepEqual(
+        parsed.regions.find((region) => region.asset === "cape").pivot,
+        { x: 2, y: 10 },
+      );
+      const saved = await client.call("animator_checkpoint", {
+        operation: "save",
+        name: "mid",
+      });
+      assert.equal(saved.ok, true, JSON.stringify(saved));
+
+      // Another editor writes the record while this session holds both a
+      // journaled state and a paired checkpoint.
+      const external = `${JSON.stringify({ ...parsed, image: "external.png" }, null, 2)}\n`;
+      await writeFile(join(stdioRoot, RECORD), external);
+      const undone = await client.call("animator_undo", {
+        base_revision: applied.document.revision,
+      });
+      assert.equal(undone.ok, false, JSON.stringify(undone));
+      assert.equal(undone.error.code, "atlas_changed");
+      const restore = await client.call("animator_checkpoint", {
+        operation: "restore",
+        name: "mid",
+        base_revision: applied.document.revision,
+      });
+      assert.equal(restore.ok, false, JSON.stringify(restore));
+      assert.equal(restore.error.code, "atlas_changed");
+      // Both refusals came before mutation: the external bytes and the
+      // placements still describe the document this session last wrote.
+      assert.equal(await readFile(join(stdioRoot, RECORD), "utf8"), external);
+      const unchanged = await client.call("animator_inspect", { mode: "snapshot" });
+      assert.equal(unchanged.revision, applied.document.revision);
+
+      // Once the authored bytes are back, the same restore is paired again.
+      await writeFile(join(stdioRoot, RECORD), authored);
+      const restored = await client.call("animator_checkpoint", {
+        operation: "restore",
+        name: "mid",
+        base_revision: applied.document.revision,
+      });
+      assert.equal(restored.ok, true, JSON.stringify(restored));
+      assert.equal(restored.atlas_record[0].restored, true);
+      assert.equal(restored.atlas_record[0].sha256, digestOf(authored));
+    } finally {
+      await client.close();
+    }
   });
 });
