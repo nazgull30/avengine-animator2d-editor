@@ -125,8 +125,8 @@ into collision and balance evidence on a fixture that has no mesh attachment or
 support point, which must report those checks `unavailable` with a reason
 instead of clean, and applies a declared exception to the stylized accent clip
 to show that accepted stylization is annotated and never deleted.
-`animator/editor/tests/motion-report-bridge.mjs` sends the same request through
-the real Chromium bridge and compares the reply with the standalone surface.
+The browser copy of that request went with the bridge retirement, so the
+standalone server is the only surface that drives it now.
 
 ## Adding a fixture
 

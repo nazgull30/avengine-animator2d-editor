@@ -332,9 +332,8 @@ measurements themselves are unchanged and stand as recorded.
   document stayed byte-identical. The advertised `motion_repair` member added
   274 B to each `tools/list` projection, which the compact description kept
   inside the existing 42 KiB and 66 KiB ceilings. Covered by
-  `node --test animator/mcp/tests/standalone-motion-repair.mjs` and
-  `node animator/editor/tests/motion-repair-bridge.mjs` over the real Chromium
-  bridge.
+  `node --test animator/mcp/tests/standalone-motion-repair.mjs`, which is the
+  only surface that drives it now that the browser bridge is retired.
 The remaining follow-ups and every measured cost still apply, except that the
 second analyze round trip above can now be folded into the correction apply.
 

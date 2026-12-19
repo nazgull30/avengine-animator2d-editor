@@ -1,0 +1,238 @@
+# Independent acceptance checks
+
+Two independent checks hand one authoring brief to a fresh client and then to a
+fresh pair of eyes. Neither imports a production module it is checking, neither
+edits the document format, and neither runs the launcher, a browser bridge or
+another agent. The bridge was retired before the run recorded below, so the pair
+also answers that question: neither check may import a bridge module (none is
+left in the tree), and both fail on any request beyond the page's own origin or
+on any socket the page opens:
+
+| Check | Runs on | Answers |
+| --- | --- | --- |
+| [MCP acceptance](../../animator/mcp/tests/acceptance-brief.mjs) | the real standalone stdio server, the committed `crates/wasm/pkg` module and the native preview sidecar | does a concrete brief survive authoring, diagnostics, repair, locking, undo, save and reopen, and what does it cost? |
+| [Human UI polish](../../animator/editor/tests/acceptance-ui-polish.mjs) | the built editor bundle in Chromium, opened from the folder picker | can a person open the saved file, edit a key, undo and redo it, save and reopen the result on both Rust hosts, with no MCP or bridge connection? |
+
+The first check writes the saved projects and the storyboard sheets the second
+one opens and the visual review reads. Nothing in either check is committed
+evidence: both write under `runs/acceptance/`, which stays out of the repository.
+
+## Run the pair
+
+The MCP check needs no build when the committed WebAssembly package is present.
+The native sheet needs the preview sidecar, and the browser check needs a bundle,
+Chromium and both Rust GPU packages. Build them once from the repository root:
+
+```sh
+CARGO_BUILD_JOBS=2 CARGO_TARGET_DIR="$PWD/runs/target" \
+  cargo build --offline --manifest-path consumers/native-preview/Cargo.toml
+npm --prefix animator/editor ci
+CARGO_BUILD_JOBS=2 CARGO_TARGET_DIR="$PWD/runs/animator/target" \
+  AVENGINE_BUILD_SLOTS="$PWD/runs/build-slots" \
+  animator/crates/wasm-render/build.sh
+CARGO_BUILD_JOBS=2 CARGO_TARGET_DIR="$PWD/runs/animator/target" \
+  AVENGINE_BUILD_SLOTS="$PWD/runs/build-slots" \
+  animator/crates/wasm-render/build-webgl.sh "$PWD/animator/crates/wasm-render/pkg-webgl"
+npm --prefix animator/editor run build
+```
+
+The bundle carries `webgpu/` and `webgl2/` beside the page; the browser check
+uses both. Without the packages the stage reports the localized missing-package
+sentence, and the browser check records that as its documented gap rather than a
+pixel result.
+
+Then run both, the second with Playwright and Chromium available outside the
+editor package:
+
+```sh
+node --test animator/mcp/tests/acceptance-brief.mjs
+
+cd animator/editor
+NODE_PATH="<playwright-modules>" CHROMIUM_PATH="<chromium>" \
+  node tests/acceptance-ui-polish.mjs
+```
+
+The MCP check accepts `AVENGINE_ANIMATOR_ACCEPTANCE_ROOT` and the browser check
+takes `[project-dir] [evidence-dir] [dist-dir]`, so a reviewer can point them at
+another saved file or another bundle. The browser check must run headed: a
+headless Chromium reports a lost GPU device before the first frame on this
+machine, which would be indistinguishable from a renderer defect.
+
+## What the MCP check does
+
+Four cold server processes, no warm reuse between them, so every scene measures
+its own start:
+
+1. **brief** — `animator_motion` lists the templates the rig supports, previews
+   the brief without writing, applies it, `animator_generate` composes the
+   planted walk loop with `phases` omitted, generates the same loop again with
+   the documented default object spelled out, `animator_analyze` reads the
+   aggregated report and `animator_project` saves;
+2. **reopen** — a new process opens the saved file, checks the recorded SHA-256
+   and byte count, reads both walks back frame by frame through
+   `animator_sample`, compares the omitted phases against the explicit ones,
+   inspects the clips and renders two native storyboards;
+3. **repair** — the flawed motion-quality fixture reports one measured foot
+   slide, one bounded scoped repair removes it, a bone lock refuses the same
+   repair without writing or advancing the revision, and two undos restore the
+   repaired and then the authored document exactly;
+4. **repair reopen** — a new process opens the saved repair and reports no foot
+   slide.
+
+Every request is measured on its own: cold start, first call, warm call times,
+tool calls, text bytes and image bytes. Provider tokens are recorded only when a
+provider is directly observable, which it is not in a tool-only run, so the
+receipt records `null` with its reason instead of estimating a number.
+
+The walk sheet is planned from six explicit times — the loop start, the passing
+quarter, frame 13, the opposite stance, the opposite passing quarter and the
+seam — instead of four `representative` frames, which clustered on frames 11–13
+and never showed a contact or the seam.
+
+## Measured on the recorded run
+
+Recorded on the acceptance worktree with the humanoid reference rig after the
+bridge retirement was merged, so the numbers are a baseline rather than a
+threshold and the receipt below the run repeats them. The host was compiling in
+other worktrees during this run, so the two start figures carry load noise: the
+brief scene's cold start is the first sandboxed process start of the run and its
+warm maximum is the first native storyboard, not a steady-state call. The
+receipt's ceilings are 20 000 ms for a cold start, 20 000 ms for a first call,
+30 000 ms for one warm call, 70 tool calls, 500 000 text bytes and 400 000 image
+bytes, and every scene stays inside them.
+
+| Scene | cold start ms | first call ms | warm calls | warm median ms | warm max ms | tool calls | text bytes | image bytes |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| brief | 293.8 | 11.6 | 7 | 8.9 | 281.5 | 8 | 11 722 | 0 |
+| reopen | 66.5 | 25.5 | 24 | 1.4 | 826.0 | 25 | 393 194 | 12 170 |
+| repair | 65.2 | 14.5 | 13 | 0.9 | 90.9 | 14 | 52 827 | 0 |
+| repair reopen | 61.0 | 16.8 | 2 | 4.2 | 7.1 | 3 | 2 899 | 0 |
+| **total** | | | 46 | | | **50** | **460 642** | **12 170** |
+
+Two saves came back atomic: `brief/animator.ron` at 180 141 bytes with the
+briefed `wave_brief`, the default walk `walk_brief` and its explicit-phase twin
+`walk_explicit`, and `repair/animator.ron` at 44 481 bytes with the repaired
+`sliding_plant`. Both reopened with the same length and SHA-256 a later process
+recorded.
+
+The two sheets are the hand-off for the visual review:
+`sheets/walk-brief-sheet.png` (6 cells, 7 529 B) spans the whole cycle, and
+`sheets/wave-brief-sheet.png` (4 cells, 4 641 B) samples the one-shot gesture.
+Each has a frame map beside it with the planned frames, times, cells and the
+painted labels read back out of the pixels.
+
+## What the walk reading found
+
+The brief omits `phases` entirely, so the generator's documented defaults have
+to author the walk, and the same request with `leg = 0.5`, `arm = 0.5` and
+`torso = 0.25` spelled out is generated beside it as `walk_explicit`. Both are
+read back on a two-frame grid with a one-frame refinement around each foot's
+lowest sample; every number comes from `animator_sample` on the saved clips.
+
+| Reading | Measured | Expected |
+| --- | --- | --- |
+| opposing arm frames | 13 of 13 | every frame |
+| arm swing rad (left / right) | 0.3 / 0.3 | 0.3 |
+| foot lift units (left / right) | 1.96 / 1.96 | 1.5 |
+| planted drift units in the locomotion frame | 0.01 / 0.01 | under 0.5 |
+| footfall separation s | 0.5 | 0.5 |
+| seam position gap units | 0 | under 0.5 |
+| omitted phases vs the explicit object | 16 of 16 node samples equal | every sample |
+
+The two planted windows are read at a quarter of the measured lift above each
+foot's lowest sample and unwrapped across the seam:
+
+| Foot | Lowest frame | Lift units | Planted window s | Window samples | Ground speed units/s | Stride units |
+| --- | --- | --- | --- | --- | --- | --- |
+| left | 0 | 1.96 | 0.167 | 5 | 49.83 | 49.83 |
+| right | 12 | 1.96 | 0.167 | 5 | 49.83 | 49.83 |
+
+One production reading still differs from the request, and the contact shape is
+worth a reviewer's eye. The generator was not edited:
+
+- **Lift.** The humanoid reference rig's legs are fully extended at rest, so the
+  composed planted gait's default stride sits at the two-link reach limit. The
+  reach clamp carries the ankle to a 1.96-unit lift on this sampling grid, 31 %
+  above the requested 1.5 and down from the 3.72 the same request measured
+  before the planted-leg pivot fix.
+- **Contact timing.** The footfalls now land half a cycle apart, at frames 0 and
+  12, which is the 0.5 leg phase the request asks for, so the earlier
+  quarter-cycle skew is gone. Each foot still holds the planted window for only
+  0.167 s of the second - a sixth of the cycle, not the half a walk's stance
+  would take - because the same reach clamp lifts the ankle as soon as the
+  stance target leaves the foot's own reach. The receipt calls this a reading,
+  not a verdict on the authored phase.
+- **Swing arc.** A denser probe shows each foot's height peaking twice per
+  cycle with a dip between the peaks, roughly a quarter of the lift above the
+  floor. That double hump is the clamp raising the ankle at both ends of the
+  swing; it is on the sheet for the visual review rather than in the receipt's
+  verdict column.
+
+
+The earlier cross-rig finding is resolved here: opposite legs and
+counter-swinging arms are now the documented defaults, so the omitted request
+alternates without a phase argument, and the explicit `0.0` offsets still
+compose the in-phase hop. The independent coverage for both directions lives
+in `animator/mcp/tests/standalone-walk-phase-defaults.mjs`, which this run
+leaves untouched and which still passes.
+
+## What the browser check does
+
+The check proves the human path is independent of the automation path: the page
+is served from the built bundle by a static preview server, every request that
+leaves the page's own origin is refused and counted, and the browser opens the
+saved folder through the OS picker. It then asserts the document name, that both
+authored clips are offered, that no alert, missing asset or dirty marker is
+shown, that the ruler, the clip list, the viewport and the footer stay visible
+after a clip switch and a seek, and that the stage draws a different pose at two
+frames of each clip. It fails on a page error, a console error, an external
+request, a bridge or MCP socket, or a renderer failure other than the documented
+missing package.
+
+The same page then edits a real key: it selects `upper_arm_l` in the walk clip,
+moves the first rotation key one frame later with the lane's `Shift+→` command,
+checks the footer's dirty state and revision, and undoes and redoes with
+`Ctrl+Z` and `Ctrl+Shift+Z`. It exports the edited project through the editor's
+own Export Package ZIP path, reopens it through Open Package and reads the key
+lane back, so the moved time has to survive the save; the package lands beside
+the receipt as `edited-project.zip`.
+
+A second browser context shadows `navigator.gpu` so the WebGL2 fallback
+presents. The check asserts the status names `webgl2`, a stage mounts, two walk
+frames draw different pixels, and the page logs no error, and then runs the
+same edit, undo, redo, export and reopen on that page, writing
+`edited-project-webgl2.zip`, so the human path is proved on both browser hosts
+rather than only the renderer being compared between them. The recorded run
+mounted three canvases on each host and rendered six stage captures whose
+hashes agree between the hosts (`7238f07aff7f8116` and `d363fd0dbb819658`),
+which is what one Rust renderer behind two browser hosts should do. Both pages
+logged no error, requested nothing beyond their own origin and opened no
+socket. Its receipt is `runs/acceptance/ui/polish.md` beside the captures and
+the two packages.
+
+## Gaps this pair keeps
+
+- **Provider tokens.** The MCP check drives tools only. No model, judge or paid
+  API is started, so billed tokens are `null` rather than derived from bytes.
+  The text and image byte columns above are what the tools moved over stdio, not
+  tokens: a provider reading would need a directly observable provider, and the
+  receipt records the reason instead of converting the bytes.
+- **Rig-only sheets.** The humanoid reference rig carries no artwork, so the
+  sheets show silhouettes and joints. A textured project would add the artwork
+  read that only the browser stage can answer anyway.
+- **One host, one run, one rig.** Each scene is sampled once, so the numbers
+  above describe this machine under the load named in the section above rather
+  than a distribution. Compared with the run taken before the merge, every
+  warm median moved by under a millisecond and every byte column came back
+  identical, while the cold start and the two warm maxima did not.
+- **The cross-rig check is green again.** `standalone-cross-rig.mjs` moved with
+  the gait correction into this merge and passes all 12 of its checks here,
+  including the tall-rig sheet digest and the `longlegs` fitted centre x, so the
+  earlier red gap is closed rather than carried.
+- **Bridge retirement.** `animator/mcp/tests/standalone-review-cost.mjs` reads
+  the advertised tool list, which the retirement trimmed from 26 tools to 21, so
+  its committed baseline was re-recorded with `REVIEW_COST_UPDATE=1`; the five
+  workflow budgets came back unchanged and only the discovery count and the
+  78 619-byte schema moved.
+- **Final rerun.** These numbers are the hand-off baseline. The run should be
+  repeated from a clean checkout before the acceptance is considered closed.

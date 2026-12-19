@@ -364,6 +364,16 @@ Nothing here is an example and nothing is shared with the editor: the two rigs
 are four nodes with no artwork or textures, and the check needs no browser,
 Cargo build, network or running server.
 
+## Independent acceptance
+
+[`acceptance/`](acceptance/README.md) hands one authoring brief to a fresh
+standalone MCP client and then to a person working the built editor in a
+browser. The two checks share nothing but the files the first one saves, they
+import no production module they are checking, and they record what each scene
+costs in cold start, warm calls, tool calls and bytes beside the sheets the
+review reads. Neither starts a launcher, a bridge or a network call, so the
+pair also shows the editor needs none of them after the bridge retirement.
+
 ## Independent visual review
 
 [`review/`](review/README.md) turns a motion report into a small review sheet and
