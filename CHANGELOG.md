@@ -5,6 +5,27 @@ project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) for
 the editor, the portable folder and the Rust workspace, which share one version
 number.
 
+## [1.3.2] - 2026-12-20
+
+Eighth versioned release. **Project → Inspect texture atlas…** gains an **All textures** grid for every project texture, **Layered assembly** previews cropped artwork and its pivot, refused **Edit mesh** attempts explain the next step, and the footer tracks session activity in a collapsible console with a detached window.
+
+### Added
+
+- **All textures** in the texture atlas viewer lists every project texture file as a responsive grid with aspect-correct transparent PNG and WebP thumbnails, file and asset names, known bone and slot links, shared files and missing images. Selecting a tile opens its page and first relevant region through the existing viewer selection, with a clear return to the grid; browsing stays read-only.
+- **Layered assembly** opens on the current slot and existing attachment, renders the cropped artwork with alpha and aspect ratio, marks the pivot, and offers thumbnail selection for slot artwork and bound sprites. Empty and unavailable texture hints appear in English and Russian.
+- **Session activity console** lives in the footer and opens above it. The footer shows the latest entry's severity, time and message with the full sentence in its accessible label and title; the collapsible console keeps at most 200 in-memory timestamped entries with severity, Copy and Clear controls, and **Open in separate window** for one reusable live-synced popup that closes with the editor and reports blocked popups in place.
+
+### Changed
+
+- Attempting **Edit mesh** on a rigid-sprite skin shows a dismissible warning naming the **Mesh weights → Make rigid contour mesh** step and a shortcut to Mesh weights without auto-converting, while unavailable states for rigid-sprite skins and linked meshes stay visibly explained without locking stage selection.
+- English and Russian Help chapters describe the All textures grid, the Layered assembly preview, unavailable Edit mesh states and the activity console.
+
+### Documentation
+
+- README and the editor guide document the All textures grid, Layered assembly preview, Edit mesh guidance and session activity console.
+- The README editor screenshot is refreshed from the current production build.
+
+
 ## [1.3.1] - 2026-12-20
 
 Seventh versioned release. **Edit mesh** stays reachable while **Paint weights**
@@ -486,6 +507,7 @@ and portable folder are all published from one revision.
 - `THIRD_PARTY_NOTICES.md` gains an example-art section with the attribution and
   the noncommercial limits of the licensed packs.
 
+[1.3.2]: https://github.com/nazgull30/avengine-animator2d-editor/releases/tag/v1.3.2
 [1.3.1]: https://github.com/nazgull30/avengine-animator2d-editor/releases/tag/v1.3.1
 [1.3.0]: https://github.com/nazgull30/avengine-animator2d-editor/releases/tag/v1.3.0
 [1.2.0]: https://github.com/nazgull30/avengine-animator2d-editor/releases/tag/v1.2.0

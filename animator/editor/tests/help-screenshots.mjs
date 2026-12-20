@@ -600,13 +600,13 @@ try {
   {
     // A taller viewport keeps the dialog's whole scroll box in frame, so the
     // figure shows the placement controls and every draw-order row uncut.
-    const { page, errors } = await open({ width: 1440, height: 1500 }, 2);
+    const { page, errors } = await open({ width: 1440, height: 2300 }, 2);
     await bundleOrbit(page);
     await button(page, "Layered assembly").click();
     const panel = page.locator(".assemblyPanel");
     await panel.waitFor();
     assert.match(await panel.innerText(), /Rig units per pixel/);
-    assert.match(await panel.innerText(), /Place artwork/);
+    assert.match(await panel.innerText(), /Place artwork/i);
     await quiet(page);
     const box = await panel.evaluate((element) => ({
       scroll: element.scrollHeight,

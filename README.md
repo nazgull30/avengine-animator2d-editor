@@ -96,6 +96,8 @@ Try [changing the first curve in Reach](examples/README.md) to make the hand mov
 - **Set up the rig.** Choose **New**, add joints in **Setup** and attach artwork in slots. Use skins to swap parts while keeping the same skeleton.
 - **Shape the motion.** Create a clip, set keyframes and adjust easing in **Graph**. Use inverse kinematics to guide a limb or add spring motion to a chain of joints.
 - **Share a preview.** Export an animated GIF or WebP, or choose a video format supported by your browser. For compositing or frame-by-frame work, export a PNG sequence as one ZIP with transparent RGBA frames, or a sprite sheet as one padded PNG grid of the same frames. Available video encoders vary by browser and device.
+- **Inspect and assemble artwork.** **Project > Inspect texture atlas…** opens the texture atlas viewer, where **All textures** shows every project texture as a thumbnail grid before jumping to a page and region. **Layered assembly** previews the current slot and attachment with its cropped artwork and pivot while you place separate parts; see the [assembly workflows](docs/character-assembly-workflows.md).
+- **Follow each change.** The footer shows the latest session activity. Open the [activity console](animator/editor/README.md#activity-console) to review, copy or clear recent edits, renders and refused actions, or detach it into a live separate window; unavailable **Edit mesh** states explain the next step in place.
 
 ### Save the editable project
 
