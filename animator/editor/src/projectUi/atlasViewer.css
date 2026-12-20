@@ -398,3 +398,133 @@
     min-height: 0;
   }
 }
+
+/* All textures: every project texture file as a responsive, scrollable grid. */
+.atlasViewerAllToggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.atlasViewerGridSummary {
+  align-self: center;
+}
+.atlasViewerGridScroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 12px;
+  background: #14171d;
+}
+.atlasViewerGridHint {
+  margin: 0 0 10px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.atlasViewerGrid {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(148px, 1fr));
+  gap: 10px;
+}
+.atlasViewerGrid li {
+  min-width: 0;
+}
+.atlasTextureTile {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 4px;
+  width: 100%;
+  min-width: 0;
+  padding: 8px;
+  border: 1px solid #353c48;
+  border-radius: 8px;
+  background: #1d222c;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.atlasTextureTile:hover {
+  border-color: var(--mint);
+  background: #26303b;
+}
+.atlasTextureTile:focus-visible {
+  outline: 2px solid var(--mint);
+  outline-offset: 1px;
+  border-color: var(--mint);
+}
+.atlasTextureThumb {
+  box-sizing: border-box;
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 8px;
+  border: 1px solid #353c48;
+  border-radius: 6px;
+  background-color: #1a1d24;
+  background-image:
+    linear-gradient(45deg, #242832 25%, transparent 25%),
+    linear-gradient(-45deg, #242832 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, #242832 75%),
+    linear-gradient(-45deg, transparent 75%, #242832 75%);
+  background-size: 16px 16px;
+  background-position: 0 0, 0 8px, 8px -8px, -8px 0;
+}
+.atlasTextureThumb img {
+  display: block;
+  max-width: 100%;
+  max-height: 100%;
+  width: auto;
+  height: auto;
+  object-fit: contain;
+}
+.atlasTextureName {
+  overflow: hidden;
+  color: #eef4fa;
+  font-size: 12px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.atlasTexturePath {
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.atlasTextureMeta {
+  color: #aab4c2;
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+.atlasTextureLinks {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  color: #b7e8ff;
+  font-size: 11px;
+}
+.atlasTextureLinks span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.atlasTextureMissing {
+  padding: 4px;
+  color: #ffb4a8;
+  font-size: 11px;
+  text-align: center;
+}
+.atlasTextureTile[data-texture-state="missing"] .atlasTextureName {
+  color: #ffd28a;
+}
+@media (max-width: 720px) {
+  .atlasViewerGrid {
+    grid-template-columns: repeat(auto-fill, minmax(128px, 1fr));
+  }
+}
