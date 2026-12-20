@@ -65,6 +65,7 @@ import { Recovery, useRecovery } from "./recovery/Recovery";
 import type { RecoveryDraft } from "./recovery/store";
 import { Download, FilePlus, FolderOpen } from "lucide-react";
 import { createAnimatorSession, type AnimatorSession } from "./session";
+import { recordActivity } from "./activity/store";
 
 export type Project = {
   session: AnimatorSession;
@@ -549,6 +550,21 @@ export function ProjectFiles({
       // Example confirmation already ran before reading; other sources check here.
       if (!example && !confirmDiscard(filename)) return;
       if (controller) abortIfRequested(controller.signal);
+      if (example) {
+        recordActivity({
+          key: "exampleOpened",
+          severity: "success",
+          params: { name: exampleLabel(source) },
+        });
+      } else if (!source || imported) {
+        recordActivity({ key: "projectCreated", severity: "info" });
+      } else {
+        recordActivity({
+          key: "projectOpened",
+          severity: "info",
+          params: { name: filename },
+        });
+      }
       opened({
         session: candidate,
         filename,

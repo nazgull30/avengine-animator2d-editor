@@ -1,5 +1,9 @@
 import { useEffect, useState, type PointerEvent } from "react";
+import { X } from "lucide-react";
 import { Correctives } from "./Correctives";
+import { recordActivity } from "./activity/store";
+import { meshNoticeCopy } from "./activity/messages";
+import { useEditorLanguage } from "./editorLanguage";
 import type { MeshCorrectiveCommand, MeshVertexCommand } from "./session/commands";
 import type { Layer, MeshDraw, Vec2 } from "./session/types";
 import type { MeshPairedSample } from "./sampleForStage";
@@ -23,10 +27,14 @@ export function MeshSetup(props: MeshEditing & {
   legendInset?: number;
   /** Whether the geometry editor currently owns stage selection. */
   onEditingChange?: (editing: boolean) => void;
+  /** Opens Mesh weights without converting anything on the user's behalf. */
+  onOpenWeights?: () => void;
 }) {
   const top = Math.max(10, props.legendInset ?? 0);
+  const language = useEditorLanguage();
+  const copy = meshNoticeCopy(language);
   const [active, setActive] = useState(false);
-  const [notice, setNotice] = useState("");
+  const [notice, setNotice] = useState<"" | "rigid" | "empty">("");
   const [choice, choose] = useState("");
   const meshes = props.sample.meshes ?? [];
   const id = (m: MeshDraw) => JSON.stringify([props.sample.skin, m.slot, m.attachment]);
@@ -49,15 +57,36 @@ export function MeshSetup(props: MeshEditing & {
         title={mesh ? "Edit rest mesh geometry" : hasArtwork ? "No mesh attachments in this skin" : "No visible artwork in this skin"}
         onClick={() => {
           if (!mesh) {
-            setNotice(hasArtwork
-              ? "This skin has no mesh attachments; its visible artwork is rigid sprites. Convert an image in Mesh weights to edit geometry."
-              : "This skin has no visible artwork. Pick another skin or add artwork in Setup.");
+            const kind = hasArtwork ? "rigid" : "empty";
+            setNotice(kind);
+            recordActivity({
+              key: hasArtwork ? "rigidSpritesWarning" : "noArtworkWarning",
+              severity: "warning",
+              dedupeKey: `mesh-unavailable:${kind}`,
+              dedupeWindowMs: 8000,
+            });
             return;
           }
           setNotice("");
           setActive(true);
         }}>Edit mesh</button>
-      {notice && <span role="status">{notice}</span>}
+      {notice && (
+        <div className="meshNotice" role="status">
+          <span>{notice === "rigid" ? copy.rigid : copy.empty}</span>
+          {notice === "rigid" && props.onOpenWeights && (
+            <button type="button" className="meshNoticeAction"
+              aria-label={copy.shortcutAria}
+              onClick={() => props.onOpenWeights!()}>
+              {copy.shortcut}
+            </button>
+          )}
+          <button type="button" className="meshNoticeDismiss"
+            aria-label={copy.dismiss} title={copy.dismiss}
+            onClick={() => setNotice("")}>
+            <X size={12} aria-hidden="true" />
+          </button>
+        </div>
+      )}
     </div>
   );
   return <Editor key={id(mesh)} {...props} top={top} mesh={mesh} picker={<>
@@ -71,6 +100,7 @@ export function MeshSetup(props: MeshEditing & {
 function Editor({ sample, layers, revision, apply, mesh, view, pan, top, picker }: MeshEditing & {
   mesh: MeshDraw; view: View; pan: boolean; top: number; picker: React.ReactNode;
 }) {
+  const copy = meshNoticeCopy(useEditorLanguage());
   const [correcting, correct] = useState(false);
   const [adding, add] = useState(false);
   const [selection, select] = useState<{ revision: number } & ({ vertex: number } | { edge: string })>();
@@ -104,7 +134,7 @@ function Editor({ sample, layers, revision, apply, mesh, view, pan, top, picker 
     <div className="meshTools" style={{ top }}>
       {picker}
       <span role="status">{drawable?.kind.kind === "linked_mesh"
-        ? `Linked mesh. Edit source attachment "${drawable.kind.source}" in the skin that owns it, or pick another mesh.`
+        ? copy.linked(String(drawable.kind.source))
         : "Mesh geometry is not available in this pose."}</span>
     </div>
   );

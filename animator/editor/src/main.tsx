@@ -165,6 +165,9 @@ import orbit from "../demo/orbit.json?raw";
 import "./style.css";
 import { VideoExport } from "./video/VideoExport";
 import { appVersion } from "./version";
+import { ActivityConsole, ActivityFooter } from "./activity/ActivityConsole";
+import { recordActivity } from "./activity/store";
+import type { ActivityKey } from "./activity/types";
 
 /** Comparable text of the framing an automatic fit installed on the camera. */
 function cameraKey(camera: Camera) {
@@ -366,7 +369,19 @@ function AnimatorEditor({
     () => imageIds.filter((id) => !images.file(id)).length,
   );
   useEffect(() => () => images.dispose(), [images]);
-  const [error, report] = useState(project.notice ?? "");
+  const [error, setError] = useState(project.notice ?? "");
+  const report = React.useCallback((message: string) => {
+    setError(message);
+    if (message) {
+      recordActivity({
+        severity: "error",
+        text: message,
+        dedupeKey: `report:${message}`,
+        dedupeWindowMs: 5000,
+      });
+    }
+  }, []);
+  const [consoleOpen, setConsoleOpen] = useState(false);
   const [mode, setMode] = useState<Mode>(project.fresh ? "Setup" : "Animate"),
     [selectionId, setSelection] = useState(doc.skeleton.nodes[0]?.id ?? "");
   const selected = rig.has(selectionId) ? selectionId : doc.skeleton.nodes[0]?.id ?? "";
@@ -374,6 +389,7 @@ function AnimatorEditor({
   // closes. A joint, artwork, hierarchy or keyboard pick would otherwise swap
   // the selected bone and the edited mesh under a live vertex drag.
   const [geometryEditing, setGeometryEditing] = useState(false);
+  const geometryEditingRef = useRef(false);
   // Weight authoring is a mesh mode with the same isolation: while the weights
   // panel is open, stage and hierarchy picks must not swap the selected bone
   // under the inspected vertex or a paint stroke.
@@ -951,6 +967,13 @@ function AnimatorEditor({
     return () => observer.disconnect();
   }, [influenceMesh, painting, legendCompact]);
   const onGeometryEditing = React.useCallback((editing: boolean) => {
+    if (geometryEditingRef.current !== editing) {
+      geometryEditingRef.current = editing;
+      recordActivity({
+        key: editing ? "geometryOpened" : "geometryClosed",
+        severity: "info",
+      });
+    }
     setGeometryEditing(editing);
     // Geometry editing and the weight brush are exclusive stage modes;
     // leaving paint on would keep the expanded brush toolbar over the stage.
@@ -966,11 +989,26 @@ function AnimatorEditor({
       : undefined,
     apply(command: MeshVertexCommand | MeshCorrectiveCommand) {
       play(false);
-      session.apply(revision, command);
-      const next = session.snapshot();
-      refresh(next);
-      report("");
-      return next.revision;
+      try {
+        session.apply(revision, command);
+        const next = session.snapshot();
+        refresh(next);
+        report("");
+        recordActivity({
+          key: "geometryEdit",
+          severity: "success",
+          params: { revision: String(next.revision) },
+        });
+        return next.revision;
+      } catch (failure) {
+        recordActivity({
+          severity: "error",
+          text: failure instanceof Error ? failure.message : String(failure),
+          dedupeKey: "geometry-edit-error",
+          dedupeWindowMs: 3000,
+        });
+        throw failure;
+      }
     },
   } : undefined;
   const meshBrush = painting && editableMesh && target?.kind.kind === "mesh" ? {
@@ -999,8 +1037,19 @@ function AnimatorEditor({
       const next = session.snapshot();
       refresh(next);
       report("");
+      recordActivity({
+        key: "weightEdit",
+        severity: "success",
+        params: { revision: String(next.revision) },
+      });
       return next;
     } catch (failure) {
+      recordActivity({
+        severity: "error",
+        text: failure instanceof Error ? failure.message : String(failure),
+        dedupeKey: "weight-edit-error",
+        dedupeWindowMs: 3000,
+      });
       refresh(session.snapshot());
       throw failure;
     }
@@ -1026,8 +1075,19 @@ function AnimatorEditor({
       const next = session.snapshot();
       refresh(next);
       report("");
+      recordActivity({
+        key: "meshConverted",
+        severity: "success",
+        params: { revision: String(next.revision) },
+      });
       return next;
     } catch (failure) {
+      recordActivity({
+        severity: "error",
+        text: failure instanceof Error ? failure.message : String(failure),
+        dedupeKey: "mesh-convert-error",
+        dedupeWindowMs: 3000,
+      });
       refresh(session.snapshot());
       throw failure;
     }
@@ -1055,18 +1115,61 @@ function AnimatorEditor({
     };
   }, [influenceMesh, sample, clip, time_s]);
   const local = sample?.nodes.find((n) => n.id === selected)?.local;
-  function mutate(action: () => void, refusalHint = "") {
+  function mutate(
+    action: () => void,
+    refusalHint = "",
+    activityKey: ActivityKey = "editApplied",
+  ) {
     play(false);
+    const before = session.snapshot().revision;
     try {
       action();
       report("");
+      const next = session.snapshot().revision;
+      if (next !== before || activityKey !== "editApplied") {
+        recordActivity({
+          key: activityKey,
+          severity:
+            activityKey === "undo" || activityKey === "redo"
+              ? "info"
+              : "success",
+          params: { revision: String(next) },
+        });
+      }
     } catch (e) {
       report(refusalHint + (e instanceof Error ? e.message : String(e)));
     }
     refresh(session.snapshot());
   }
-  const undo = () => mutate(() => session.undo(revision));
-  const redo = () => mutate(() => session.redo(revision));
+  const undo = () => mutate(() => session.undo(revision), "", "undo");
+  const redo = () => mutate(() => session.redo(revision), "", "redo");
+  /** Open or close Mesh weights, keeping the inspector reachable for the shortcut. */
+  function toggleMeshWeights(open: boolean) {
+    if (open === weightOpen) return;
+    if (open && layout.hidden.includes("inspector")) {
+      setLayout((current) =>
+        current.hidden.includes("inspector")
+          ? {
+              ...current,
+              hidden: current.hidden.filter((id) => id !== "inspector"),
+            }
+          : current,
+      );
+    }
+    setWeightOpen(open);
+    if (!open) setPainting(false);
+    recordActivity({
+      key: open ? "meshWeightsOpened" : "meshWeightsClosed",
+      severity: "info",
+    });
+    if (open) {
+      requestAnimationFrame(() => {
+        document
+          .querySelector<HTMLButtonElement>("[data-mesh-weights-toggle]")
+          ?.focus();
+      });
+    }
+  }
   /**
    * Add one joint under the selected parent at a stage point.
    *
@@ -1822,6 +1925,13 @@ function AnimatorEditor({
                 // sentence instead of being dropped, so the status line can show
                 // what actually happened and a browser check can read it.
                 setRendererStatus({ kind: "fallback", failure, detail });
+                recordActivity({
+                  key: "rendererFallback",
+                  severity: "error",
+                  params: { failure },
+                  dedupeKey: `renderer:${failure}`,
+                  dedupeWindowMs: 4000,
+                });
                 releaseStageHost();
               }}
             />
@@ -1883,7 +1993,8 @@ function AnimatorEditor({
                     {meshEditing && (
                       <MeshSetup {...meshEditing} view={view} pan={pan || !!camera.fit}
                         legendInset={legendInset}
-                        onEditingChange={onGeometryEditing} />
+                        onEditingChange={onGeometryEditing}
+                        onOpenWeights={() => toggleMeshWeights(true)} />
                     )}
                     {weightEditing && weightDraw && !geometryEditing && !painting && (
                       <MeshWeightPick
@@ -2218,11 +2329,9 @@ function AnimatorEditor({
                     <div className="meshWeightPanel">
                       <button
                         aria-pressed={weightOpen}
+                        data-mesh-weights-toggle
                         title="Author mesh weights for one part"
-                        onClick={() => {
-                          setWeightOpen(!weightOpen);
-                          if (weightOpen) setPainting(false);
-                        }}
+                        onClick={() => toggleMeshWeights(!weightOpen)}
                       >
                         {weightOpen ? "Close mesh weights" : "Mesh weights"}
                       </button>
@@ -2796,6 +2905,7 @@ function AnimatorEditor({
           close={() => openVariants(false)}
         />
       )}
+      <ActivityConsole open={consoleOpen} setOpen={setConsoleOpen} />
       <footer>
         <span className={dirty ? "dirty" : ""} />
         {dirty ? "Unsaved changes" : "In memory"} <em />
@@ -2819,6 +2929,10 @@ function AnimatorEditor({
             {error}
           </strong>
         )}
+        <ActivityFooter
+          open={consoleOpen}
+          onOpen={() => setConsoleOpen(true)}
+        />
         <div className="space" />
         Wheel to zoom <em /> Alt + drag to pan{" "}
         {!setup && clip && (
@@ -2849,6 +2963,11 @@ createAnimatorSession()
         images = undefined;
       }
       session.loadJson(orbit);
+      recordActivity({
+        key: "sessionStarted",
+        severity: "info",
+        params: { name: "Orbit" },
+      });
       root.render(
         <Workspace initial={{ session, filename: "orbit.json", images }} />,
       );

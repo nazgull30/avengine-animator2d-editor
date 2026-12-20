@@ -86,7 +86,8 @@
         "title": "Panels and dividers",
         "paragraphs": [
           "The hierarchy panel lists joints, and in **Animate** it also hosts the poses section. The canvas shows the stage, the skeleton overlay and the selected joint handles. The inspector panel holds the local transform fields and, depending on the mode, the joint, slot, skin, constraint and slot key editors. The timeline sits below the canvas with the frame ruler, channel diamonds, the events lane and the playback controls.",
-          "Drag a panel divider to resize a panel. Panel sizes are interface state, not project data, and they do not appear in saved files or in undo history."
+          "Drag a panel divider to resize a panel. Panel sizes are interface state, not project data, and they do not appear in saved files or in undo history.",
+          "The footer shows the latest activity entry with its severity, time and message. Click it, or focus it and press Enter, to open the collapsible **Activity console** above the footer. The console keeps a bounded in-memory history of example loads, edits, mesh mode changes, undo, redo and failures; **Copy** copies the history as text, **Clear** empties it and resets the footer to **No activity yet**, and **Open in separate window** mirrors the same live history in one reusable popup that closes with the editor. History belongs to this tab only and is never saved or sent over the network."
         ]
       },
       {

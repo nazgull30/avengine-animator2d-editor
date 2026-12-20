@@ -1,0 +1,180 @@
+.activityConsole {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  max-height: min(32dvh, 280px);
+  min-height: 112px;
+  background: #1b1e24;
+  border-top: 1px solid var(--line);
+  user-select: text;
+}
+.activityConsole[hidden] {
+  display: none;
+}
+.activityBar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 32px;
+  padding: 4px 12px;
+  background: #1c1e25;
+  border-bottom: 1px solid #101217;
+  font-size: 12px;
+}
+.activityBar > svg {
+  color: var(--mint);
+}
+.activityBar strong {
+  font-weight: 600;
+}
+.activityCount {
+  color: var(--muted);
+  font-size: 11px;
+  white-space: nowrap;
+}
+.activityButton {
+  min-height: 24px;
+  padding: 3px 7px;
+  border: 1px solid #383d48;
+  border-radius: 4px;
+  background: #252932;
+  color: #c6cbd6;
+  font-size: 11px;
+  white-space: nowrap;
+}
+.activityButton:hover:not(:disabled) {
+  color: var(--mint);
+  border-color: #57766e;
+}
+.activityButton:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.activityCollapse {
+  padding: 3px 5px;
+}
+.activityNotice {
+  flex: none;
+  padding: 5px 12px;
+  color: #ffd29a;
+  background: #332b24;
+  font-size: 12px;
+}
+.activityList {
+  flex: 1;
+  min-height: 0;
+  margin: 0;
+  padding: 6px 12px 8px;
+  overflow: auto;
+  list-style: none;
+  display: grid;
+  align-content: start;
+  gap: 3px;
+  font-size: 12px;
+}
+.activityList li {
+  display: grid;
+  grid-template-columns: 14px auto auto minmax(0, 1fr);
+  align-items: baseline;
+  gap: 7px;
+  line-height: 1.45;
+}
+.activityList li > svg {
+  align-self: center;
+  color: #9fb0c8;
+}
+.activityList li[data-severity="success"] > svg {
+  color: var(--mint);
+}
+.activityList li[data-severity="warning"] > svg {
+  color: #fac371;
+}
+.activityList li[data-severity="error"] > svg {
+  color: #ffad86;
+}
+.activityList time,
+.activityLatest time {
+  color: #8f98a8;
+  font: 11px ui-monospace, Menlo, monospace;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.activitySeverity {
+  color: #a8b7cb;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+li[data-severity="success"] .activitySeverity {
+  color: var(--mint);
+}
+li[data-severity="warning"] .activitySeverity {
+  color: #fac371;
+}
+li[data-severity="error"] .activitySeverity {
+  color: #ffad86;
+}
+.activityMessage {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  color: #d9dce4;
+}
+.activityEmpty {
+  display: block !important;
+  color: var(--muted);
+  padding: 4px 0;
+}
+.activityLatest {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 6px;
+  min-width: 0;
+  max-width: min(42vw, 520px);
+  height: 21px;
+  padding: 0 5px;
+  border-radius: 4px;
+  color: #c6cbd6;
+  font-size: 11px;
+  text-align: left;
+  overflow: hidden;
+}
+.activityLatest:hover {
+  background: #ffffff0d;
+  color: #fff;
+}
+.activityLatest > svg {
+  color: #9fb0c8;
+}
+.activityLatest[data-severity="success"] > svg {
+  color: var(--mint);
+}
+.activityLatest[data-severity="warning"] > svg {
+  color: #fac371;
+}
+.activityLatest[data-severity="error"] > svg {
+  color: #ffad86;
+}
+.activityLatestText {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.activityLatest .activitySeverity {
+  flex: none;
+}
+.activityDetached {
+  flex: none;
+  color: var(--mint);
+  font-size: 11px;
+}
+@media (max-width: 1150px) {
+  .activityLatest {
+    max-width: 28vw;
+  }
+  .activityButton {
+    padding: 3px 5px;
+  }
+}

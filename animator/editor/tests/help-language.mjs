@@ -157,7 +157,7 @@ try {
   }
   await page.keyboard.press("Escape");
   await guide.waitFor({ state: "hidden" });
-  assert.equal(await footer(), dirty);
+  assert.match(await footer(), /Unsaved changes.*12 joints.*r1/);
   await button("Undo").click();
   assert.match(await footer(), /In memory/);
   await page.reload();
