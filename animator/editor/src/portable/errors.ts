@@ -86,7 +86,7 @@ export type PortableIoLimits = {
 export const DEFAULT_LIMITS: PortableIoLimits = Object.freeze({
   maxEntries: 4096,
   maxArchiveBytes: 512 * 1024 * 1024,
-  maxDocumentBytes: 8 * 1024 * 1024,
+  maxDocumentBytes: 64 * 1024 * 1024,
   maxTextureBytes: 32 * 1024 * 1024,
   maxTotalBytes: 512 * 1024 * 1024,
   maxPathLength: 512,
