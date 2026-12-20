@@ -23,6 +23,7 @@ import type { Command } from "../session/commands";
 import type { AnimDocument, Attachment, Clip, Snapshot } from "../session/types";
 import {
   createPlacedCommand,
+  currentSelection,
   defaultScale,
   drawOrderCommand,
   imageKind,
@@ -32,12 +33,14 @@ import {
   placementGeometry,
   placementProblem,
   pivotOf,
+  previewPivot,
   reorderSlots,
   reassignCommand,
   reassignProblem,
   slotHolding,
   slotOrder,
   turnsOf,
+  wrapTurns,
   type PlacedAttachment,
   type PlacementRegion,
   type ProblemLanguage,
@@ -71,9 +74,42 @@ const COPY = {
   title: { en: "Layered assembly", ru: "Сборка слоёв" },
   close: { en: "Close layered assembly", ru: "Закрыть сборку слоёв" },
   pose: {
-    en: "Edits preview over the pose on the stage, so show the reference overlay to place against it.",
-    ru: "Правки показываются поверх позы на сцене; включите референс, чтобы выравнивать по нему.",
+    en: "The stage shows the pending change on the character before Apply. The preview below inspects the cropped artwork and pivot without changing the document.",
+    ru: "Сцена показывает ожидаемое изменение на персонаже до применения. Предпросмотр ниже показывает обрезанную графику и пивот без изменения документа.",
   },
+  preview: { en: "Artwork preview", ru: "Предпросмотр графики" },
+  previewHint: {
+    en: "The cropped pixels keep their alpha and aspect ratio. The crosshair marks the pivot; nothing is committed here.",
+    ru: "Обрезанные пиксели сохраняют прозрачность и пропорции. Перекрестие отмечает пивот; здесь ничего не применяется.",
+  },
+  previewPivot: { en: "Pivot {x}, {y} px", ru: "Пивот {x}, {y} px" },
+  previewOutside: {
+    en: "Pivot is outside the visible cell.",
+    ru: "Пивот находится за пределами видимой ячейки.",
+  },
+  previewEmpty: {
+    en: "No artwork to preview yet. Choose a bound PNG below to see its pixels and pivot.",
+    ru: "Пока нечего показывать. Выберите привязанный PNG ниже, чтобы увидеть пиксели и пивот.",
+  },
+  previewUnavailable: {
+    en: "Texture {asset} is not bound or cannot be decoded. Bind its file in Setup, Images, then return here.",
+    ru: "Текстура {asset} не привязана или не декодируется. Привяжите файл в Setup, Images, и вернитесь сюда.",
+  },
+  previewInvalid: {
+    en: "The visible cell is outside the texture or has invalid numbers. Fix the source or cell values to preview it.",
+    ru: "Видимая ячейка выходит за текстуру или задана неверными числами. Исправьте источник или ячейку для предпросмотра.",
+  },
+  noSlots: {
+    en: "No slots yet. Create a slot in Setup, then return here to inspect its artwork.",
+    ru: "Слотов пока нет. Создайте слот в Setup, затем вернитесь сюда, чтобы посмотреть графику.",
+  },
+  artworkParts: { en: "Slot artwork", ru: "Вложения слота" },
+  spriteParts: { en: "Bound sprites", ru: "Привязанные спрайты" },
+  selectArtwork: {
+    en: "Select artwork {name} ({id})",
+    ru: "Выбрать вложение {name} ({id})",
+  },
+  selectSprite: { en: "Select sprite {id}", ru: "Выбрать спрайт {id}" },
   place: { en: "Place artwork", ru: "Разместить графику" },
   placeHint: {
     en: "Numbers are source pixels. The store derives the displayed size, pivot offset and rotation, so trimming and turning keep the visible artwork in place.",
@@ -388,6 +424,251 @@ function useStageDraft(
   }, [open, JSON.stringify(command), revision, skin, time_s]);
 }
 
+function useImageUpdates(images: ImageAssets) {
+  const [, setVersion] = useState(0);
+  useEffect(
+    () => images.subscribe(() => setVersion((current) => current + 1)),
+    [images],
+  );
+}
+
+function PartCanvas({
+  images,
+  asset,
+  region,
+  turns = 0,
+  max = 512,
+  className,
+}: {
+  images: ImageAssets;
+  asset: string;
+  region: readonly [number, number, number, number] | null;
+  turns?: number;
+  max?: number;
+  className?: string;
+}) {
+  const canvas = useRef<HTMLCanvasElement>(null);
+  const view = images.view(asset, region);
+  const quarter = wrapTurns(turns);
+  const displayedWidth =
+    typeof view === "string"
+      ? 1
+      : quarter === 90 || quarter === 270
+        ? view.height
+        : view.width;
+  const displayedHeight =
+    typeof view === "string"
+      ? 1
+      : quarter === 90 || quarter === 270
+        ? view.width
+        : view.height;
+  const scale = Math.min(1, max / Math.max(displayedWidth, displayedHeight));
+  const canvasWidth = Math.max(1, Math.round(displayedWidth * scale));
+  const canvasHeight = Math.max(1, Math.round(displayedHeight * scale));
+  useEffect(() => {
+    const element = canvas.current;
+    if (!element || typeof view === "string") return;
+    const context = element.getContext("2d");
+    if (!context) return;
+    context.clearRect(0, 0, element.width, element.height);
+    context.save();
+    context.translate(element.width / 2, element.height / 2);
+    context.rotate((quarter * Math.PI) / 180);
+    const drawWidth = view.region.width * (element.width / displayedWidth);
+    const drawHeight = view.region.height * (element.height / displayedHeight);
+    context.drawImage(
+      view.bitmap,
+      view.region.x,
+      view.region.y,
+      view.region.width,
+      view.region.height,
+      -drawWidth / 2,
+      -drawHeight / 2,
+      drawWidth,
+      drawHeight,
+    );
+    context.restore();
+  }, [view, quarter, canvasWidth, canvasHeight, displayedWidth, displayedHeight]);
+  if (typeof view === "string") return null;
+  return (
+    <canvas
+      ref={canvas}
+      className={className}
+      width={canvasWidth}
+      height={canvasHeight}
+      style={{ aspectRatio: `${displayedWidth} / ${displayedHeight}` }}
+      aria-hidden="true"
+    />
+  );
+}
+
+function AssemblyPreview({
+  doc,
+  images,
+  imageIds,
+  form,
+  copy,
+}: {
+  doc: AnimDocument;
+  images: ImageAssets;
+  imageIds: readonly string[];
+  form: Form;
+  copy: (key: CopyKey) => string;
+}) {
+  const text = (key: CopyKey) => copy(key);
+  if (doc.slots.length === 0) {
+    return (
+      <section
+        className="assemblyPreview"
+        aria-label={text("preview")}
+        data-preview-state="empty"
+      >
+        <h3>{text("preview")}</h3>
+        <p role="status">{text("noSlots")}</p>
+      </section>
+    );
+  }
+  const asset = form.asset;
+  const region = form.cell
+    ? ([
+        Number(form.cellX),
+        Number(form.cellY),
+        Number(form.cellWidth),
+        Number(form.cellHeight),
+      ] as const)
+    : null;
+  const view = asset ? images.view(asset, region) : null;
+  if (!asset || typeof view === "string" || view === null) {
+    const state = asset ? "unavailable" : "empty";
+    const hint = !asset
+      ? text("previewEmpty")
+      : !form.cell && !imageIds.includes(asset)
+        ? fill(text("previewUnavailable"), { asset })
+        : form.cell
+          ? text("previewInvalid")
+          : fill(text("previewUnavailable"), { asset });
+    return (
+      <section
+        className="assemblyPreview"
+        aria-label={text("preview")}
+        data-preview-state={state}
+        data-asset={asset}
+      >
+        <h3>{text("preview")}</h3>
+        <p>{text("previewHint")}</p>
+        <p className="assemblyProblem" role="status">
+          {hint}
+        </p>
+      </section>
+    );
+  }
+  const turns = Number(form.turns);
+  const pivot = previewPivot(
+    { x: Number(form.pivotX), y: Number(form.pivotY) },
+    view.region,
+    Number.isFinite(turns) ? turns : 0,
+  );
+  const left = Math.min(100, Math.max(0, (pivot.x / pivot.width) * 100));
+  const top = Math.min(100, Math.max(0, (pivot.y / pivot.height) * 100));
+  return (
+    <section
+      className="assemblyPreview"
+      aria-label={text("preview")}
+      data-preview-state="ready"
+      data-asset={asset}
+      data-region={region ? region.join(",") : "whole"}
+      data-crop={`${view.width}x${view.height}`}
+      data-pivot-x={round(pivot.x)}
+      data-pivot-y={round(pivot.y)}
+      data-pivot-inside={pivot.inside ? "true" : "false"}
+    >
+      <h3>{text("preview")}</h3>
+      <p>{text("previewHint")}</p>
+      <div className="assemblyPreviewStage">
+        <div className="assemblyPreviewCrop">
+          <PartCanvas
+            images={images}
+            asset={asset}
+            region={region}
+            turns={Number.isFinite(turns) ? turns : 0}
+            className="assemblyPreviewCanvas"
+          />
+          <span
+            className={"assemblyPivot" + (pivot.inside ? "" : " outside")}
+            style={{ left: `${left}%`, top: `${top}%` }}
+            title={fill(text("previewPivot"), {
+              x: round(Number(form.pivotX)),
+              y: round(Number(form.pivotY)),
+            })}
+            data-pivot-marker="true"
+          />
+        </div>
+      </div>
+      <output className="assemblyPreviewMeta">
+        {fill(text("previewPivot"), {
+          x: round(Number(form.pivotX)),
+          y: round(Number(form.pivotY)),
+        })}
+        {" · "}
+        {view.width}×{view.height} px
+        {!pivot.inside && ` · ${text("previewOutside")}`}
+      </output>
+    </section>
+  );
+}
+
+function PartThumbnails({
+  images,
+  items,
+  selected,
+  label,
+  ariaLabel,
+  onSelect,
+}: {
+  images: ImageAssets;
+  items: readonly {
+    id: string;
+    name: string;
+    asset: string | null;
+    region: readonly [number, number, number, number] | null;
+  }[];
+  selected: string;
+  label: (item: { id: string; name: string }) => string;
+  ariaLabel: string;
+  onSelect: (id: string) => void;
+}) {
+  if (!items.length) return null;
+  return (
+    <div className="assemblyThumbs" aria-label={ariaLabel} role="group">
+      {items.map((item) => (
+        <button
+          key={item.id}
+          type="button"
+          className={"assemblyThumb" + (selected === item.id ? " selected" : "")}
+          aria-pressed={selected === item.id}
+          aria-label={label(item)}
+          title={`${item.name} · ${item.id}`}
+          onClick={() => onSelect(item.id)}
+        >
+          <span className="assemblyThumbFrame">
+            {item.asset ? (
+              <PartCanvas
+                images={images}
+                asset={item.asset}
+                region={item.region}
+                max={72}
+                className="assemblyThumbCanvas"
+              />
+            ) : (
+              <span className="assemblyThumbMissing">—</span>
+            )}
+          </span>
+          <span className="assemblyThumbName">{item.name}</span>
+        </button>
+      ))}
+    </div>
+  );
+}
 export function AssemblyPanel({
   doc,
   revision,
@@ -402,12 +683,14 @@ export function AssemblyPanel({
   pause,
 }: Props) {
   const language = useLanguage();
+  useImageUpdates(images);
   const [open, show] = useState(false);
   const order = useMemo(() => slotOrder(doc), [doc]);
-  const [slotId, setSlotId] = useState(() => order[0] ?? "");
-  const [targetId, setTargetId] = useState("");
+  const initial = currentSelection(doc, skin, order);
+  const [slotId, setSlotId] = useState(() => initial.slot);
+  const [targetId, setTargetId] = useState(() => initial.attachment);
   const [form, setForm] = useState<Form>(() =>
-    formFor(doc, images, imageIds, skin, order[0] ?? "", ""),
+    formFor(doc, images, imageIds, skin, initial.slot, initial.attachment),
   );
   const [message, setMessage] = useState<{ tone: "ok" | "error"; text: string }>();
 
@@ -570,6 +853,20 @@ export function AssemblyPanel({
         aria-haspopup="dialog"
         onClick={() => {
           pause();
+          const selection = currentSelection(doc, skin, order);
+          setSlotId(selection.slot);
+          setTargetId(selection.attachment);
+          setForm(
+            formFor(
+              doc,
+              images,
+              imageIds,
+              skin,
+              selection.slot,
+              selection.attachment,
+            ),
+          );
+          setMessage(undefined);
           show(true);
         }}
       >
@@ -586,6 +883,7 @@ export function AssemblyPanel({
               slotId,
               targetId,
               form,
+              images,
               resolution,
               artworks,
               moveProblem,
@@ -617,6 +915,7 @@ export function AssemblyPanel({
 
 type DialogProps = {
   doc: AnimDocument;
+  images: ImageAssets;
   order: readonly string[];
   language: AssemblyLanguage;
   copy: (key: CopyKey) => string;
@@ -642,6 +941,7 @@ type DialogProps = {
 
 function Dialog({
   doc,
+  images,
   order,
   copy,
   slotId,
@@ -712,6 +1012,13 @@ function Dialog({
           submit();
         }}
       >
+        <AssemblyPreview
+          doc={doc}
+          images={images}
+          imageIds={imageIds}
+          form={form}
+          copy={copy}
+        />
         <fieldset>
           <legend>{text("place")}</legend>
           <p>{text("placeHint")}</p>
@@ -746,6 +1053,26 @@ function Dialog({
               </select>
             </label>
           </div>
+          {artworks.length > 0 && (
+            <PartThumbnails
+              images={images}
+              label={(item) =>
+                fill(text("selectArtwork"), { name: item.name, id: item.id })
+              }
+              ariaLabel={text("artworkParts")}
+              selected={targetId}
+              onSelect={chooseArtwork}
+              items={artworks.map((attachment) => {
+                const image = imageKind(attachment);
+                return {
+                  id: attachment.id,
+                  name: attachment.name,
+                  asset: image?.asset ?? null,
+                  region: image?.region ?? null,
+                };
+              })}
+            />
+          )}
           {!targetId && (
             <div className="assemblyRow">
               <label>
@@ -771,6 +1098,21 @@ function Dialog({
                 />
               </label>
             </div>
+          )}
+          {!targetId && (
+            <PartThumbnails
+              images={images}
+              label={(item) => fill(text("selectSprite"), { id: item.id })}
+              ariaLabel={text("spriteParts")}
+              selected={form.asset}
+              onSelect={chooseAsset}
+              items={imageIds.map((id) => ({
+                id,
+                name: id,
+                asset: id,
+                region: null,
+              }))}
+            />
           )}
           {!targetId && imageIds.length === 0 && (
             <p role="status">{text("noImages")}</p>

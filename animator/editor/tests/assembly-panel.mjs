@@ -60,11 +60,96 @@ test("layered assembly controls write one revision at a time", async () => {
     const dialog = page.locator("dialog.assemblyPanel");
     await dialog.waitFor();
     assert.match(await dialog.textContent(), /Layered assembly/);
-    assert.match(await dialog.textContent(), /reference overlay/);
+    assert.match(await dialog.textContent(), /pending change/);
+
+    // Opening resolves the current slot and existing attachment, with a real
+    // cropped preview, alpha and pivot marker inside the panel itself.
+    assert.equal(
+      await page.getByLabel("Slot", { exact: true }).inputValue(),
+      "body_slot",
+    );
+    assert.equal(
+      await page.getByLabel("Artwork", { exact: true }).inputValue(),
+      "body_image",
+    );
+    await page.waitForSelector('.assemblyPreview[data-preview-state="ready"]');
+    const preview = dialog.locator("section.assemblyPreview");
+    assert.equal(await preview.getAttribute("data-asset"), "body");
+    assert.equal(await preview.getAttribute("data-crop"), "80x40");
+    assert.equal(await preview.getAttribute("data-pivot-x"), "40");
+    assert.equal(await preview.getAttribute("data-pivot-y"), "20");
+    const pixels = await page.evaluate(() => {
+      const canvas = document.querySelector(".assemblyPreviewCanvas");
+      const context = canvas.getContext("2d");
+      const corner = context.getImageData(0, 0, 1, 1).data;
+      const center = context.getImageData(
+        Math.floor(canvas.width / 2),
+        Math.floor(canvas.height / 2),
+        1,
+        1,
+      ).data;
+      return {
+        width: canvas.width,
+        height: canvas.height,
+        corner: [...corner],
+        center: [...center],
+      };
+    });
+    assert.equal(pixels.width, 80);
+    assert.equal(pixels.height, 40);
+    assert.equal(pixels.corner[3], 0);
+    assert.equal(pixels.center[3], 255);
+    // Numeric pivot fields stay reflected in the panel preview.
+    await page.getByLabel("Pivot X px").fill("10");
+    await page.waitForFunction(
+      () =>
+        document
+          .querySelector(".assemblyPreview")
+          ?.getAttribute("data-pivot-x") === "10",
+    );
+    await page.getByLabel("Pivot X px").fill("40");
+
+    // Atlas regions get cropped thumbnails and a cropped preview with alpha.
+    await dialog
+      .getByRole("button", { name: "Select artwork Body Cell (body_cell)" })
+      .click();
+    await page.waitForFunction(
+      () =>
+        document
+          .querySelector(".assemblyPreview")
+          ?.getAttribute("data-region") === "0,0,24,20",
+    );
+    assert.equal(await preview.getAttribute("data-crop"), "24x20");
+    assert.equal(await preview.getAttribute("data-pivot-x"), "12");
+    assert.equal(await preview.getAttribute("data-pivot-y"), "10");
+    assert.equal(await preview.getAttribute("data-pivot-inside"), "true");
+    const cellPixels = await page.evaluate(() => {
+      const canvas = document.querySelector(".assemblyPreviewCanvas");
+      const context = canvas.getContext("2d");
+      const corner = context.getImageData(0, 0, 1, 1).data;
+      const center = context.getImageData(12, 10, 1, 1).data;
+      return {
+        width: canvas.width,
+        height: canvas.height,
+        corner: [...corner],
+        center: [...center],
+      };
+    });
+    assert.equal(cellPixels.width, 24);
+    assert.equal(cellPixels.height, 20);
+    assert.equal(cellPixels.corner[3], 0);
+    assert.equal(cellPixels.center[3], 255);
+    await page.screenshot({
+      path: join(captures, "assembly-preview-region.png"),
+    });
 
     // A separate PNG is placed from source pixels and a source-pixel pivot.
     await page.getByLabel("Slot", { exact: true }).selectOption("hand_slot");
-    await page.getByLabel("PNG asset", { exact: true }).selectOption("hand");
+    await dialog.getByRole("button", { name: "Select sprite hand" }).click();
+    assert.equal(
+      await page.getByLabel("PNG asset", { exact: true }).inputValue(),
+      "hand",
+    );
     await page.getByLabel("Pivot X px").fill("10");
     await page.getByLabel("Pivot Y px").fill("8");
     await page.waitForFunction(() =>
@@ -254,12 +339,27 @@ test("layered assembly controls write one revision at a time", async () => {
       lockedRevision,
     );
 
+    // An unavailable texture points to where its file can be bound.
+    await page.evaluate(() => window.fixture.images.clear("head"));
+    await page.getByLabel("Slot", { exact: true }).selectOption("arm_slot");
+    await page.getByLabel("Artwork", { exact: true }).selectOption("head_image");
+    await page.waitForSelector('.assemblyPreview[data-preview-state="unavailable"]');
+    assert.match(
+      await dialog.locator(".assemblyPreview").textContent(),
+      /Bind its file in Setup, Images, then return here/,
+    );
+
     // The Russian controls name the same sections and actions.
     await page.evaluate(() => window.fixture.setLanguage("ru"));
     await page.getByText("Сборка слоёв").first().waitFor();
     assert.match(await dialog.textContent(), /Разместить графику/);
     assert.match(await dialog.textContent(), /Порядок отрисовки/);
     assert.match(await dialog.textContent(), /Пивот/);
+    assert.match(await dialog.textContent(), /Предпросмотр графики/);
+    assert.equal(
+      await dialog.getByRole("group", { name: "Вложения слота" }).count(),
+      1,
+    );
 
     // The slot default still refuses the move, and the sentence is Russian
     // now: no English refusal is left in the localized panel.
@@ -274,8 +374,25 @@ test("layered assembly controls write one revision at a time", async () => {
     );
     assert.doesNotMatch(await dialog.textContent(), /defaults to attachment/);
     await page.screenshot({ path: join(captures, "assembly-ru.png") });
+    await page.setViewportSize({ width: 420, height: 760 });
+    const small = await dialog.boundingBox();
+    assert.ok(small && small.width <= 420);
+    assert.equal(await dialog.locator(".assemblyPreview").isVisible(), true);
+    await page.screenshot({ path: join(captures, "assembly-ru-small.png") });
     await page.getByRole("button", { name: "Закрыть сборку слоёв" }).click();
     assert.equal(await dialog.count(), 0);
+
+    // An empty project shows an actionable hint instead of a blank preview.
+    await page.evaluate(() => window.fixture.setLanguage("en"));
+    await page.evaluate(() => window.fixture.loadEmpty());
+    await page.getByRole("button", { name: "Layered assembly" }).click();
+    await page.waitForSelector('.assemblyPreview[data-preview-state="empty"]');
+    assert.match(
+      await dialog.locator(".assemblyPreview").textContent(),
+      /No slots yet\. Create a slot in Setup/,
+    );
+    await page.screenshot({ path: join(captures, "assembly-empty.png") });
+    await dialog.getByRole("button", { name: "Close layered assembly" }).click();
 
     assert.deepEqual(errors, []);
   } finally {

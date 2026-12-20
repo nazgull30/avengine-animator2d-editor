@@ -40,6 +40,19 @@ base.skins[0].slots.push({
     },
   ],
 });
+base.skins[0].slots
+  .find((group) => group.slot === "body_slot")
+  .attachments.push({
+    id: "body_cell",
+    name: "Body Cell",
+    pivot: { offset: { x: 0.7, y: -0.25 }, rotation_rad: 0 },
+    kind: {
+      kind: "image",
+      asset: "body",
+      region: [0, 0, 24, 20],
+      size: { x: 0.6, y: 0.5 },
+    },
+  });
 base.textures = { ...base.textures, hand: "parts/hand.png" };
 
 let images = new ImageAssets();
@@ -86,6 +99,27 @@ window.fixture = {
       await png(40, 32, (context) => {
         context.fillStyle = "rgb(80,200,120)";
         context.fillRect(8, 6, 24, 20);
+      }),
+    );
+    history = { undo: 0, redo: 0 };
+    this.commands.length = 0;
+    this.drafts.length = 0;
+    this.mount();
+  },
+  /** Load a project with no slots so the panel has to explain the empty state. */
+  async loadEmpty() {
+    this.unmount();
+    session = await createAnimatorSession();
+    session.loadJson(
+      JSON.stringify({
+        ...base,
+        slots: [],
+        skins: [{ id: "default", name: "Default", slots: [] }],
+        default_skin: "default",
+        masks: [],
+        clips: [],
+        poses: [],
+        constraints: [],
       }),
     );
     history = { undo: 0, redo: 0 };
