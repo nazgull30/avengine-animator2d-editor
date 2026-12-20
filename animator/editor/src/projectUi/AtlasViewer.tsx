@@ -15,6 +15,7 @@
 
 import {
   useCallback,
+  type KeyboardEvent as ReactKeyboardEvent,
   useEffect,
   useId,
   useLayoutEffect,
@@ -23,6 +24,7 @@ import {
   useState,
 } from "react";
 import {
+  Grid2X2,
   Lock,
   LockOpen,
   Maximize2,
@@ -165,6 +167,31 @@ const COPY = {
   close: { en: "Close atlas viewer", ru: "Закрыть просмотр атласа" },
   compact: { en: "Minimize atlas viewer", ru: "Свернуть просмотр атласа" },
   restore: { en: "Restore atlas viewer", ru: "Развернуть просмотр атласа" },
+  allTextures: { en: "All textures", ru: "Все текстуры" },
+  allTexturesHint: {
+    en: "Show every project texture file as a grid",
+    ru: "Показать все файлы текстур проекта сеткой",
+  },
+  backToPage: {
+    en: "Return to the packed page view",
+    ru: "Вернуться к просмотру страницы",
+  },
+  allTexturesGrid: { en: "All project textures", ru: "Все текстуры проекта" },
+  textureFiles: { en: "Texture files", ru: "Файлы текстур" },
+  textureHint: {
+    en: "Select a texture tile to inspect its page and regions.",
+    ru: "Выберите плитку текстуры, чтобы открыть её страницу и области.",
+  },
+  textureCount: {
+    en: "{count} textures",
+    ru: "{count} текстур",
+  },
+  textureRegions: { en: "{count} regions", ru: "{count} регионов" },
+  textureBones: { en: "Bones: {names}", ru: "Кости: {names}" },
+  textureSlots: { en: "Slots: {names}", ru: "Слоты: {names}" },
+  textureSharedFile: { en: "shared file", ru: "общий файл" },
+  textureNoPath: { en: "No declared path", ru: "Путь не объявлен" },
+  textureMissing: { en: "Missing image", ru: "Изображение отсутствует" },
   page: { en: "Atlas page", ru: "Страница атласа" },
   pageOption: {
     en: "{asset} — {size} · {count} regions",
@@ -388,6 +415,72 @@ async function readAlphaPixels(
   }
 }
 
+function TextureThumb({ blob }: { blob: Blob }) {
+  const [url, setUrl] = useState<string | null>(null);
+  useEffect(() => {
+    const next = URL.createObjectURL(blob);
+    setUrl(next);
+    return () => URL.revokeObjectURL(next);
+  }, [blob]);
+  return url ? <img src={url} alt="" draggable={false} /> : null;
+}
+
+/** Keyboard navigation between texture tiles in the scrollable grid. */
+function handleGridKeyDown(event: ReactKeyboardEvent<HTMLButtonElement>) {
+  const grid = event.currentTarget.closest(".atlasViewerGrid");
+  const buttons = Array.from(
+    grid?.querySelectorAll<HTMLButtonElement>("[data-texture-tile]") ?? [],
+  );
+  const current = event.currentTarget;
+  const at = buttons.indexOf(current);
+  if (at < 0) return;
+  let next: HTMLButtonElement | undefined;
+  switch (event.key) {
+    case "ArrowRight":
+      next = buttons[(at + 1) % buttons.length];
+      break;
+    case "ArrowLeft":
+      next = buttons[(at - 1 + buttons.length) % buttons.length];
+      break;
+    case "Home":
+      next = buttons[0];
+      break;
+    case "End":
+      next = buttons[buttons.length - 1];
+      break;
+    case "ArrowDown":
+    case "ArrowUp": {
+      const down = event.key === "ArrowDown";
+      const rect = current.getBoundingClientRect();
+      const candidates = buttons.filter((button) => {
+        if (button === current) return false;
+        const other = button.getBoundingClientRect();
+        return down ? other.top > rect.top + 4 : other.top < rect.top - 4;
+      });
+      if (candidates.length) {
+        const rowTop = candidates.reduce((best, button) => {
+          const top = button.getBoundingClientRect().top;
+          return down ? Math.min(best, top) : Math.max(best, top);
+        }, down ? Infinity : -Infinity);
+        const row = candidates.filter(
+          (button) => Math.abs(button.getBoundingClientRect().top - rowTop) <= 2,
+        );
+        next = row.reduce((best, button) =>
+          Math.abs(button.getBoundingClientRect().left - rect.left) <
+          Math.abs(best.getBoundingClientRect().left - rect.left)
+            ? button
+            : best,
+        );
+      }
+      break;
+    }
+  }
+  if (next) {
+    event.preventDefault();
+    next.focus();
+  }
+}
+
 export function AtlasViewer({
   images,
   textures,
@@ -456,10 +549,33 @@ export function AtlasViewer({
     // `generation` is the registry's publish counter, so a rebind rebuilds.
     [images, textures, projectDocument, generation],
   );
+  const textureTiles = useMemo(() => {
+    const pathCounts = new Map<string, number>();
+    for (const page of pages) {
+      if (!page.path) continue;
+      pathCounts.set(page.path, (pathCounts.get(page.path) ?? 0) + 1);
+    }
+    return pages.map((page) => ({
+      page,
+      bones: [
+        ...new Set(
+          page.regions
+            .map((region) => region.bone)
+            .filter((bone): bone is string => !!bone),
+        ),
+      ],
+      slots: [...new Set(page.regions.map((region) => region.slotName || region.slot))],
+      sharedFile: !!page.path && (pathCounts.get(page.path) ?? 0) > 1,
+      loaded: !!page.size && !!images.blob(page.asset),
+    }));
+  }, [pages, images]);
   const [asset, setAsset] = useState(() => pages[0]?.asset ?? "");
   const current = pages.find((page) => page.asset === asset) ?? pages[0];
   const [query, setQuery] = useState("");
   const [selected, setSelected] = useState<string | null>(null);
+  const [allTextures, setAllTextures] = useState(false);
+  /** Region to select after a grid tile navigates to another page. */
+  const pendingTexture = useRef<{ asset: string; key: string } | null>(null);
   const [alpha, setAlpha] = useState(false);
   const [outlines, setOutlines] = useState(true);
   const [labels, setLabels] = useState(true);
@@ -767,7 +883,7 @@ export function AtlasViewer({
     const observer = new ResizeObserver(measure);
     observer.observe(element);
     return () => observer.disconnect();
-  }, []);
+  }, [allTextures]);
 
   // A new page starts fitted, and a stale selection is dropped with it. The
   // alpha texels are reset by their own effect, so a later viewport measure
@@ -801,7 +917,15 @@ export function AtlasViewer({
     setActiveId(null);
     setCheckedIds([]);
     setDeclaration(null);
+    const pending = pendingTexture.current;
+    pendingTexture.current = null;
     fit(current, viewport.width, viewport.height);
+    if (pending?.asset === current.asset) {
+      const region = current.regions.find(
+        (candidate) => atlasRegionKey(candidate) === pending.key,
+      );
+      if (region) choose(region);
+    }
   }, [current, viewport.width, viewport.height, fit]);
 
   // A followed bone's art may be off screen, because the view kept the zoom of
@@ -1001,6 +1125,26 @@ export function AtlasViewer({
     }
     const at = hits.findIndex((region) => atlasRegionKey(region) === selected);
     choose(hits[(at + 1) % hits.length]);
+  }
+
+  /** Open one texture's page and its first relevant region from the grid. */
+  function openTexture(page: AtlasPage) {
+    const target =
+      (selectedBone &&
+        page.regions.find((region) => region.bone === selectedBone)) ||
+      page.regions[0] ||
+      null;
+    if (page.asset !== current?.asset) {
+      pendingTexture.current = target
+        ? { asset: page.asset, key: atlasRegionKey(target) }
+        : null;
+      setAsset(page.asset);
+    } else if (target) {
+      choose(target);
+    } else {
+      fit(page);
+    }
+    setAllTextures(false);
   }
 
   const writable = Boolean(edit);
@@ -1747,11 +1891,32 @@ export function AtlasViewer({
       ) : (
         <>
           <div className="atlasViewerToolbar">
+            <button
+              type="button"
+              className="atlasViewerAllToggle"
+              aria-pressed={allTextures}
+              aria-label={text.allTextures}
+              title={allTextures ? text.backToPage : text.allTexturesHint}
+              onClick={() => setAllTextures((value) => !value)}
+            >
+              <Grid2X2 size={14} aria-hidden="true" />
+              {text.allTextures}
+            </button>
+            {allTextures ? (
+              <span className="atlasViewerFile atlasViewerGridSummary" role="status">
+                {fill(text.textureCount, { count: textureTiles.length })}
+              </span>
+            ) : (
+              <>
             <select
               aria-label={text.page}
               title={text.page}
               value={current?.asset ?? ""}
-              onChange={(event) => setAsset(event.target.value)}
+              onChange={(event) => {
+                pendingTexture.current = null;
+                setAllTextures(false);
+                setAsset(event.target.value);
+              }}
             >
               {pages.map((page) => (
                 <option key={page.asset} value={page.asset}>
@@ -1851,7 +2016,71 @@ export function AtlasViewer({
             >
               {text.labels}
             </button>
+              </>
+            )}
           </div>
+          {allTextures ? (
+            <div
+              className="atlasViewerGridScroll"
+              role="region"
+              aria-label={text.allTexturesGrid}
+            >
+              <p className="atlasViewerGridHint">{text.textureHint}</p>
+              <ul className="atlasViewerGrid" aria-label={text.textureFiles}>
+                {textureTiles.map(({ page, bones, slots, sharedFile, loaded }) => (
+                  <li key={page.asset}>
+                    <button
+                      type="button"
+                      className="atlasTextureTile"
+                      data-texture-tile={page.asset}
+                      data-texture-path={page.path ?? ""}
+                      data-texture-state={loaded ? "ready" : "missing"}
+                      data-texture-shared={sharedFile ? "on" : undefined}
+                      title={page.problem ?? page.path ?? page.asset}
+                      onKeyDown={handleGridKeyDown}
+                      onClick={() => openTexture(page)}
+                    >
+                      <span
+                        className="atlasTextureThumb"
+                        data-texture-thumb={loaded ? "ready" : "missing"}
+                      >
+                        {loaded ? (
+                          <TextureThumb blob={images.blob(page.asset) as Blob} />
+                        ) : (
+                          <span className="atlasTextureMissing">
+                            {text.textureMissing}
+                          </span>
+                        )}
+                      </span>
+                      <span className="atlasTextureName">{page.asset}</span>
+                      <span className="atlasTexturePath" title={page.path ?? undefined}>
+                        {page.path ?? text.textureNoPath}
+                      </span>
+                      <span className="atlasTextureMeta">
+                        {sizeText(page.size)} ·{" "}
+                        {fill(text.textureRegions, { count: page.regions.length })}
+                        {sharedFile ? ` · ${text.textureSharedFile}` : ""}
+                      </span>
+                      {(bones.length > 0 || slots.length > 0) && (
+                        <span className="atlasTextureLinks">
+                          {bones.length > 0 && (
+                            <span title={bones.join(", ")}>
+                              {fill(text.textureBones, { names: bones.join(", ") })}
+                            </span>
+                          )}
+                          {slots.length > 0 && (
+                            <span title={slots.join(", ")}>
+                              {fill(text.textureSlots, { names: slots.join(", ") })}
+                            </span>
+                          )}
+                        </span>
+                      )}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ) : (
           <div className="atlasViewerBody">
             <div className="atlasViewerStage" ref={stage}>
               <canvas
@@ -2397,15 +2626,18 @@ export function AtlasViewer({
               ) : null}
             </aside>
           </div>
-          <footer className="atlasViewerStatus" role="status">
-            {probe
-              ? fill(text.probe, {
-                  x: probe.x,
-                  y: probe.y,
-                  alpha: probe.alpha,
-                })
-              : text.probeOut}
-          </footer>
+          )}
+          {!allTextures && (
+            <footer className="atlasViewerStatus" role="status">
+              {probe
+                ? fill(text.probe, {
+                    x: probe.x,
+                    y: probe.y,
+                    alpha: probe.alpha,
+                  })
+                : text.probeOut}
+            </footer>
+          )}
         </>
       )}
     </dialog>
