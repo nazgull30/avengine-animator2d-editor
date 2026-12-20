@@ -167,3 +167,155 @@
 .assemblyOrder li button {
   padding: 3px 5px;
 }
+
+.assemblyPreview {
+  display: flex;
+  flex-flow: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border: 1px solid #333c47;
+  border-radius: 8px;
+  background: #171b21;
+}
+.assemblyPreview h3 {
+  margin: 0;
+  color: #c7d0dc;
+  font-size: 12px;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+.assemblyPreviewStage {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 120px;
+  padding: 8px;
+  border: 1px solid #2c343e;
+  border-radius: 8px;
+  background-color: #0f1217;
+  background-image:
+    linear-gradient(45deg, #202630 25%, transparent 25%),
+    linear-gradient(-45deg, #202630 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, #202630 75%),
+    linear-gradient(-45deg, transparent 75%, #202630 75%);
+  background-position: 0 0, 0 8px, 8px -8px, -8px 0;
+  background-size: 16px 16px;
+  overflow: auto;
+}
+.assemblyPreviewCrop {
+  position: relative;
+  display: inline-block;
+  max-width: 100%;
+  line-height: 0;
+}
+.assemblyPreviewCanvas {
+  display: block;
+  width: auto;
+  height: auto;
+  max-width: 100%;
+  max-height: 260px;
+}
+.assemblyPivot {
+  position: absolute;
+  width: 18px;
+  height: 18px;
+  margin: -9px 0 0 -9px;
+  pointer-events: none;
+}
+.assemblyPivot::before,
+.assemblyPivot::after {
+  content: "";
+  position: absolute;
+  background: #ffd166;
+  box-shadow: 0 0 0 1px #1a1a1a;
+}
+.assemblyPivot::before {
+  top: 0;
+  left: 8px;
+  width: 2px;
+  height: 18px;
+}
+.assemblyPivot::after {
+  top: 8px;
+  left: 0;
+  width: 18px;
+  height: 2px;
+}
+.assemblyPivot.outside {
+  opacity: 0.65;
+}
+.assemblyPreviewMeta {
+  color: #9fe8cf;
+  font-size: 12px;
+}
+.assemblyThumbs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.assemblyPanel .assemblyThumb {
+  display: flex;
+  flex-flow: column;
+  align-items: center;
+  gap: 3px;
+  width: 78px;
+  padding: 5px;
+  border: 1px solid #333c47;
+  border-radius: 8px;
+  background: #171b21;
+  color: #c7d0dc;
+  font-size: 11px;
+}
+.assemblyPanel .assemblyThumb.selected {
+  border-color: var(--mint);
+  background: #1b2a27;
+}
+.assemblyThumbFrame {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 64px;
+  height: 48px;
+  border: 1px solid #2c343e;
+  border-radius: 6px;
+  background-color: #0f1217;
+  background-image:
+    linear-gradient(45deg, #202630 25%, transparent 25%),
+    linear-gradient(-45deg, #202630 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, #202630 75%),
+    linear-gradient(-45deg, transparent 75%, #202630 75%);
+  background-position: 0 0, 0 6px, 6px -6px, -6px 0;
+  background-size: 12px 12px;
+  overflow: hidden;
+}
+.assemblyThumbCanvas {
+  display: block;
+  width: auto;
+  height: auto;
+  max-width: 100%;
+  max-height: 100%;
+}
+.assemblyThumbMissing {
+  color: #8896a8;
+}
+.assemblyThumbName {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+@media (max-width: 560px) {
+  .assemblyPanel {
+    width: 96vw;
+  }
+  .assemblyPreviewStage {
+    min-height: 96px;
+  }
+  .assemblyPanel .assemblyThumb {
+    width: 68px;
+  }
+  .assemblyThumbFrame {
+    width: 54px;
+    height: 42px;
+  }
+}

@@ -35,6 +35,7 @@ const file = join(dir, "placement.mjs");
 await writeFile(file, out);
 const {
   createPlacedCommand,
+  currentSelection,
   defaultScale,
   drawOrderCommand,
   drawOrderProblem,
@@ -43,6 +44,7 @@ const {
   placementGeometry,
   placementProblem,
   pivotOf,
+  previewPivot,
   reorderSlots,
   reassignCommand,
   reassignProblem,
@@ -350,4 +352,47 @@ test("a pivot edit sends one attachment command and touches no pose data", () =>
     "turns",
     "type",
   ]);
+});
+
+test("the panel opens on the current slot and existing attachment", () => {
+  const doc = document();
+  const order = slotOrder(doc);
+  assert.deepEqual(currentSelection(doc, "default", order), {
+    slot: "body",
+    attachment: "body.art",
+  });
+  assert.deepEqual(currentSelection(doc, "default", ["arm_l", "body"]), {
+    slot: "body",
+    attachment: "body.art",
+  });
+  assert.deepEqual(currentSelection(doc, "default", ["arm_l"]), {
+    slot: "arm_l",
+    attachment: "",
+  });
+});
+
+test("the preview pivot follows the crop and quarter turns", () => {
+  const crop = { x: 8, y: 4, width: 24, height: 20 };
+  assert.deepEqual(previewPivot({ x: 20, y: 14 }, crop, 0), {
+    x: 12,
+    y: 10,
+    width: 24,
+    height: 20,
+    inside: true,
+  });
+  assert.deepEqual(previewPivot({ x: 20, y: 14 }, crop, 90), {
+    x: 10,
+    y: 12,
+    width: 20,
+    height: 24,
+    inside: true,
+  });
+  assert.deepEqual(previewPivot({ x: 20, y: 14 }, crop, 180), {
+    x: 12,
+    y: 10,
+    width: 24,
+    height: 20,
+    inside: true,
+  });
+  assert.equal(previewPivot({ x: 80, y: 14 }, crop, 0).inside, false);
 });

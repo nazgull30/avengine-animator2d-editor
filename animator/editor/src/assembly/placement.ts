@@ -554,3 +554,70 @@ export function slotHolding(doc: AnimDocument, skinId: string, attachment: strin
   );
   return doc.slots.find((entry) => entry.id === group?.slot) ?? null;
 }
+
+/**
+ * The slot and existing attachment the panel opens on: the first slot in draw
+ * order that already carries artwork, preferring its declared default attachment.
+ */
+export function currentSelection(
+  doc: AnimDocument,
+  skinId: string,
+  order: readonly string[],
+): { slot: string; attachment: string } {
+  const skin = doc.skins.find((entry) => entry.id === skinId);
+  for (const slotId of order) {
+    const slot = doc.slots.find((entry) => entry.id === slotId);
+    const attachments =
+      skin?.slots.find((group) => group.slot === slotId)?.attachments ?? [];
+    if (!attachments.length) continue;
+    const preferred =
+      slot?.default_attachment &&
+      attachments.some((entry) => entry.id === slot.default_attachment)
+        ? slot.default_attachment
+        : attachments.find((entry) => entry.kind.kind === "image")?.id ??
+          attachments[0].id;
+    return { slot: slotId, attachment: preferred };
+  }
+  return { slot: order[0] ?? "", attachment: "" };
+}
+
+/**
+ * Pivot position inside one cropped part, in the displayed orientation after
+ * the placement's clockwise quarter turns. Width and height are the displayed
+ * crop extent; `inside` says whether the pivot lands on the visible cell.
+ */
+export function previewPivot(
+  pivot: { readonly x: number; readonly y: number },
+  crop: { readonly x: number; readonly y: number; readonly width: number; readonly height: number },
+  turns: number,
+): { x: number; y: number; width: number; height: number; inside: boolean } {
+  const { width: w, height: h } = crop;
+  const localX = pivot.x - crop.x;
+  const localY = pivot.y - crop.y;
+  const angle = wrapTurns(turns);
+  let x = localX;
+  let y = localY;
+  let width = w;
+  let height = h;
+  if (angle === 90) {
+    width = h;
+    height = w;
+    x = h - localY;
+    y = localX;
+  } else if (angle === 180) {
+    x = w - localX;
+    y = h - localY;
+  } else if (angle === 270) {
+    width = h;
+    height = w;
+    x = localY;
+    y = w - localX;
+  }
+  return {
+    x,
+    y,
+    width,
+    height,
+    inside: x >= 0 && x <= width && y >= 0 && y <= height,
+  };
+}

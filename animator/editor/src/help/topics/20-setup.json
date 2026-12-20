@@ -244,7 +244,7 @@
       {
         "title": "Place artwork and edit regions",
         "image": "layered-assembly.png",
-        "caption": "The Layered assembly placement controls set the slot, PNG asset, source size, pivot, quarter turn and rig units per pixel, with the complete draw order in the same panel.",
+        "caption": "The Layered assembly panel opens on a slot with existing artwork and previews the cropped pixels, transparency and pivot, beside the placement controls, artwork thumbnails and complete draw order.",
         "steps": [
           "Press **Layered assembly** in the toolbar, then choose the **Slot** and an existing **Artwork**, or **New attachment** with an **Attachment name**.",
           "Choose the **PNG asset**, then type **Source width px** and **Source height px**, the **Pivot X px** and **Pivot Y px**, a **Quarter turn** and **Rig units per pixel**. **Visible cell** off samples the whole source; on adds **Cell X px**, **Cell Y px**, **Cell width px** and **Cell height px** for one page cell.",
@@ -252,6 +252,7 @@
           "To move only an attachment's registration, edit **Offset X**, **Offset Y** and **Rotation °** and press **Update pivot**. **Move to another slot** keeps the id, name, pivot, region, size and every clip track."
         ],
         "paragraphs": [
+          "Opening **Layered assembly** selects the first slot that already carries artwork and its default attachment when one exists. **Artwork preview** draws the current crop with alpha and aspect ratio, marks the pivot, and shows slot artwork and bound sprites as thumbnails; an unbound texture or empty project names the next setup step instead of showing a blank box. Nothing is committed until **Place artwork**, **Update placement**, **Update pivot**, or a draw-order or slot move is used.",
           "**Draw order** moves a slot earlier or later, one revision and one undo step per move, and nothing in the panel rewrites clip keys.",
           "The viewer authors regions too. Tick **Edit regions**, then **Draw region** to drag a rectangle on the page or **Adjust region** to drag its handles or type whole pixels, and press **Apply**. **Crop region** trims the sampled pixels without moving the artwork on the stage, and **Rename asset** changes the id in the textures map and in every attachment.",
           "**Import metadata** opens a packed `.atlas.json` file. The table previews each row as **create**, **update**, **invalid** or **unplaced**, and the button names the count, for example **Import 12 regions**. The whole preview is one revision and undo removes it, while a member this build does not model stays in the file untouched.",
