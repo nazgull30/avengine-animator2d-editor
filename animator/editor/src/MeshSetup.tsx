@@ -26,20 +26,38 @@ export function MeshSetup(props: MeshEditing & {
 }) {
   const top = Math.max(10, props.legendInset ?? 0);
   const [active, setActive] = useState(false);
-  const notify = props.onEditingChange;
-  useEffect(() => {
-    notify?.(active);
-  }, [active, notify]);
-  useEffect(() => () => notify?.(false), [notify]);
+  const [notice, setNotice] = useState("");
   const [choice, choose] = useState("");
   const meshes = props.sample.meshes ?? [];
   const id = (m: MeshDraw) => JSON.stringify([props.sample.skin, m.slot, m.attachment]);
   const mesh = meshes.find((m) => id(m) === choice)
     ?? meshes.find((m) => id(m) === props.preferred) ?? meshes[0];
+  const hasArtwork = props.sample.drawables.length > 0;
+  const drawable = mesh && props.sample.drawables.find((d) =>
+    d.slot === mesh.slot && d.attachment_id === mesh.attachment);
+  // Linked meshes and missing drawables cannot supply editable geometry. Keep
+  // their toolbar open for an explanation without locking stage selection.
+  const editing = active && drawable?.kind.kind === "mesh";
+  const notify = props.onEditingChange;
+  useEffect(() => {
+    notify?.(editing);
+  }, [editing, notify]);
+  useEffect(() => () => notify?.(false), [notify]);
   if (!mesh || !active) return (
     <div className="meshTools" style={{ top }}>
-      <button disabled={!mesh} title={mesh ? "Edit rest mesh geometry" : "No visible mesh in this skin"}
-        onClick={() => setActive(true)}>Edit mesh</button>
+      <button aria-disabled={!mesh || undefined}
+        title={mesh ? "Edit rest mesh geometry" : hasArtwork ? "No mesh attachments in this skin" : "No visible artwork in this skin"}
+        onClick={() => {
+          if (!mesh) {
+            setNotice(hasArtwork
+              ? "This skin has no mesh attachments; its visible artwork is rigid sprites. Convert an image in Mesh weights to edit geometry."
+              : "This skin has no visible artwork. Pick another skin or add artwork in Setup.");
+            return;
+          }
+          setNotice("");
+          setActive(true);
+        }}>Edit mesh</button>
+      {notice && <span role="status">{notice}</span>}
     </div>
   );
   return <Editor key={id(mesh)} {...props} top={top} mesh={mesh} picker={<>
@@ -82,7 +100,14 @@ function Editor({ sample, layers, revision, apply, mesh, view, pan, top, picker 
   const selected = current && "vertex" in current ? current.vertex : undefined;
   const { slot, attachment, positions } = mesh;
   const drawable = sample.drawables.find((d) => d.slot === slot && d.attachment_id === attachment);
-  if (!drawable || drawable.kind.kind !== "mesh") return null;
+  if (!drawable || drawable.kind.kind !== "mesh") return (
+    <div className="meshTools" style={{ top }}>
+      {picker}
+      <span role="status">{drawable?.kind.kind === "linked_mesh"
+        ? `Linked mesh. Edit source attachment "${drawable.kind.source}" in the skin that owns it, or pick another mesh.`
+        : "Mesh geometry is not available in this pose."}</span>
+    </div>
+  );
   const { kind, attachment_world: w } = drawable;
   const edges = new Map<string, { pair: [number, number]; count: number }>();
   for (const triangle of kind.triangles) {

@@ -510,6 +510,7 @@ h2 small {
 .correcting [role=alert] { color: #ffad86; }
 .meshTools button { padding: 5px; }
 .meshTools button[aria-pressed=true] { color: var(--mint); }
+.meshTools button[aria-disabled=true] { opacity: .6; cursor: not-allowed; }
 .meshTools span { flex-basis: 100%; overflow-wrap: anywhere; }
 .meshWeightPanel { display: grid; gap: 6px; }
 .meshWeightPanel > button { justify-self: start; }
