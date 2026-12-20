@@ -3,7 +3,9 @@ import { createRequire } from "node:module";
 import { mkdir } from "node:fs/promises";
 import { preview } from "vite";
 
-const { chromium } = createRequire(import.meta.url)("playwright");
+const { chromium, webkit } = createRequire(import.meta.url)("playwright");
+const engineName = process.env.BROWSER === "webkit" ? "webkit" : "chromium";
+const engine = engineName === "webkit" ? webkit : chromium;
 const dir = process.argv[2];
 assert(dir, "Usage: node tests/help.mjs <capture-dir> [dist-dir]");
 await mkdir(dir, { recursive: true });
@@ -13,10 +15,12 @@ const server = await preview({
 });
 let browser;
 try {
-  browser = await chromium.launch({
-    executablePath: process.env.CHROMIUM_PATH,
-    args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"],
-  });
+  browser = await engine.launch(engineName === "chromium"
+    ? {
+        executablePath: process.env.CHROMIUM_PATH,
+        args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"],
+      }
+    : {});
   console.log(browser.version());
   const page = await browser.newPage({
     viewport: { width: 1280, height: 720 },
@@ -66,6 +70,9 @@ try {
   assert.match(dirty, /Unsaved changes/);
   await button("Play").click();
   await button("Pause").waitFor();
+  // WebKit does not focus a button on mouse click, so focus it explicitly;
+  // closing the guide must still return focus to its launcher there.
+  await help.focus();
   await help.click();
   await dialog.waitFor();
   assert(await focused(search));

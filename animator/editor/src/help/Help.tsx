@@ -79,6 +79,8 @@ export const Help = memo(function Help({
   onOpenOrbit?: () => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
+  const launcher = useRef<HTMLButtonElement>(null);
+  const returnFocus = useRef<HTMLElement | null>(null);
   const search = useRef<HTMLInputElement>(null);
   const reader = useRef<HTMLElement>(null);
   const [query, setQuery] = useState("");
@@ -200,9 +202,20 @@ export const Help = memo(function Help({
   };
   function open() {
     pause();
+    const active = document.activeElement;
+    returnFocus.current = active instanceof HTMLElement && active !== document.body
+      ? active
+      : launcher.current;
     dialog.current!.showModal();
     search.current!.focus();
     search.current!.select();
+  }
+  function close() {
+    const target = returnFocus.current;
+    dialog.current!.close();
+    // WebKit leaves focus on <body> when a modal dialog closes programmatically;
+    // restore the launcher focus explicitly on every browser.
+    if (target?.isConnected) target.focus({ preventScroll: true });
   }
   useEffect(() => {
     function shortcut(event: KeyboardEvent) {
@@ -221,6 +234,7 @@ export const Help = memo(function Help({
   return (
     <>
       <button
+        ref={launcher}
         className="helpLaunch"
         type="button"
         title="Help (F1)"
@@ -239,12 +253,17 @@ export const Help = memo(function Help({
         className="helpGuide"
         lang={language}
         aria-labelledby="helpTitle"
+        onClose={() => {
+          const target = returnFocus.current;
+          returnFocus.current = null;
+          if (target?.isConnected) target.focus({ preventScroll: true });
+        }}
         onKeyDown={(e) => {
           e.stopPropagation();
           if (e.key === "F1") e.preventDefault();
           if (e.key === "Escape") {
             e.preventDefault();
-            dialog.current!.close();
+            close();
           }
         }}
       >
@@ -299,7 +318,7 @@ export const Help = memo(function Help({
           <button
             aria-label="Close Help"
             title="Close Help (Esc)"
-            onClick={() => dialog.current!.close()}
+            onClick={close}
           >
             <X size={20} />
           </button>

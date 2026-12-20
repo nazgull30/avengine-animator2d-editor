@@ -5,6 +5,36 @@ project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) for
 the editor, the portable folder and the Rust workspace, which share one version
 number.
 
+## [1.3.1] - 2026-12-20
+
+Seventh versioned release. **Edit mesh** stays reachable while **Paint weights**
+is active, and the English and Russian Help chapters describe the exclusive
+stage mode and toolbar placement.
+
+### Fixed
+
+- **Edit mesh** in Setup sits below the expanded influence legend, so the
+  button and geometry toolbar receive pointer clicks while bone influence is
+  shown.
+- Opening **Edit mesh** releases **Paint weights** and ends the brush mode,
+  keeping the two stage modes exclusive and their toolbars clear of each
+  other.
+- Closing **Help** restores focus to its launcher in Chromium and WebKit,
+  including when the modal dialog closes programmatically.
+
+### Changed
+
+- The Edit mesh browser regression covers image conversion and existing mesh
+  editing, including vertex selection, drag undo and redo, on Chromium and
+  WebKit.
+
+### Documentation
+
+- English and Russian Setup help explain that opening **Edit mesh** releases
+  **Paint weights**, places its toolbar below the influence legend, and starts
+  its mesh picker on the influenced mesh.
+- The README editor screenshot is refreshed from the current production build.
+
 ## [1.3.0] - 2026-12-20
 
 Sixth versioned release. Static WebP textures share one bounded decoder
@@ -456,6 +486,7 @@ and portable folder are all published from one revision.
 - `THIRD_PARTY_NOTICES.md` gains an example-art section with the attribution and
   the noncommercial limits of the licensed packs.
 
+[1.3.1]: https://github.com/nazgull30/avengine-animator2d-editor/releases/tag/v1.3.1
 [1.3.0]: https://github.com/nazgull30/avengine-animator2d-editor/releases/tag/v1.3.0
 [1.2.0]: https://github.com/nazgull30/avengine-animator2d-editor/releases/tag/v1.2.0
 [1.1.0]: https://github.com/nazgull30/avengine-animator2d-editor/releases/tag/v1.1.0

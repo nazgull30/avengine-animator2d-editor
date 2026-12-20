@@ -6,7 +6,9 @@ import { mkdir, readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { preview } from "vite";
 
-const { chromium } = createRequire(import.meta.url)("playwright");
+const { chromium, webkit } = createRequire(import.meta.url)("playwright");
+const engineName = process.env.BROWSER === "webkit" ? "webkit" : "chromium";
+const engine = engineName === "webkit" ? webkit : chromium;
 const dir = process.argv[2];
 const dist = process.argv[3] ?? "dist";
 assert(dir, "Usage: node tests/header-version.mjs <capture-dir> [dist-dir]");
@@ -26,10 +28,12 @@ const server = await preview({
 });
 let browser;
 try {
-  browser = await chromium.launch({
-    executablePath: process.env.CHROMIUM_PATH,
-    args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"],
-  });
+  browser = await engine.launch(engineName === "chromium"
+    ? {
+        executablePath: process.env.CHROMIUM_PATH,
+        args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"],
+      }
+    : {});
   for (const width of [1600, 1440, 1024]) {
     const page = await browser.newPage({ viewport: { width, height: 900 } });
     page.setDefaultTimeout(9000);
