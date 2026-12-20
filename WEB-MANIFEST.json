@@ -2,8 +2,8 @@
   "format": 1,
   "generator": "scripts/pack-web.mjs",
   "folder": "avengine-animator-web",
-  "version": "1.3.1",
-  "tag": "v1.3.1",
+  "version": "1.3.2",
+  "tag": "v1.3.2",
   "serving": {
     "base": "relative",
     "nested": true,
@@ -131,9 +131,9 @@
       "sha256": "0815d8599e536838b0c6c248150f8c473184b8afd96fd4c03bc979896503ac60"
     },
     {
-      "path": "assets/avengine_animator_wasm_bg-nnQcVJTe.wasm",
-      "bytes": 8243968,
-      "sha256": "002fbe48a5ba62f0654d616d48deaf936ec4f42ea0b281d2718310344b301585"
+      "path": "assets/avengine_animator_wasm_bg-h2KZDGsN.wasm",
+      "bytes": 8238732,
+      "sha256": "5b3bdf0f44fa84f8da1232770c09b13508d7127c7f6a614d27f31d12f89b5991"
     },
     {
       "path": "assets/back-arm-B5MZnVkn.png",
@@ -266,14 +266,14 @@
       "sha256": "91e63c827c62d6d8aae49cf74c7ee465cf70f36f6eb07ed0f820a6067dd46a25"
     },
     {
-      "path": "assets/export-Cp8YFejz.js",
+      "path": "assets/export-BQsGiAls.js",
       "bytes": 9145,
-      "sha256": "dd8bd2f8b5d86fa267c17748536668eb887b82babe2e06736907c3659f61d556"
+      "sha256": "83579d64249d6260c060602db4dafc29750f63e819030300f0780fc900f9c84b"
     },
     {
-      "path": "assets/export-DLDvEfvT.js",
+      "path": "assets/export-DyaFTBgs.js",
       "bytes": 24837,
-      "sha256": "b1490cc2aeaea843345c1655320660caca75b130f869cc005c736dfd8309c66c"
+      "sha256": "115a3ee17761938208e59b61fb15f3f43858fb09f98b6f094f3a55785a0bf31a"
     },
     {
       "path": "assets/eyes-open-vw8msII6.png",
@@ -601,14 +601,14 @@
       "sha256": "2677aa0821fe274f4db95db4bde7f0e92450e80f895f9ad1d1696ec0b6200c52"
     },
     {
-      "path": "assets/index-DmqzUAZ3.css",
-      "bytes": 114957,
-      "sha256": "c78c8582924f052bca65c9dcb394fc16787dcaf902e06c0295b650189f312645"
+      "path": "assets/index-BawYvaVY.js",
+      "bytes": 1669087,
+      "sha256": "ddcf3525c1cffbf6a8fda61e01f419c65381d7e38fa7c4e72d9a700e575c87f6"
     },
     {
-      "path": "assets/index-wlg_2UH8.js",
-      "bytes": 1630526,
-      "sha256": "e100663d060e3c9f46bcf1a3b761fe87836806201afff5706498f0e4271cbdb4"
+      "path": "assets/index-P9AA_wNJ.css",
+      "bytes": 123028,
+      "sha256": "721569004b79242f00bada8185eb2a89ff120b7b117f382ce745c0f39c9e35e6"
     },
     {
       "path": "assets/leaf-1-C_VV1QzB.png",
@@ -786,9 +786,9 @@
       "sha256": "fdb780b73203bdb22b3cad9ea47e30b014ebf1fe88bdbb648d3a0629d0ded761"
     },
     {
-      "path": "assets/select-nnWJS_nc.js",
+      "path": "assets/select-BiS0CIJ7.js",
       "bytes": 1414,
-      "sha256": "e45afe43bbc8ff204761dec60d586e8bcaf63a2a2053ae6e178dc2541be80db6"
+      "sha256": "338b6c92ceb4ed0fddf2a3e091cd713292dfb59e41a66d73fb43bcad90d01874"
     },
     {
       "path": "assets/smoke-puff01-fg-DeJfkyp1.png",
@@ -927,8 +927,8 @@
     },
     {
       "path": "help/atlas-viewer.png",
-      "bytes": 252879,
-      "sha256": "beb46023c6bbe863aa3d1e83c6b6b85e1eaa79cc75260ecc49b100ebb4da1763"
+      "bytes": 255491,
+      "sha256": "01a4cdd0e88d09b69e3f3e31f7ecbb2a2f8a0509d06b28a0540c4aa6fd429d20"
     },
     {
       "path": "help/breathing.png",
@@ -957,13 +957,13 @@
     },
     {
       "path": "help/key.png",
-      "bytes": 27506,
-      "sha256": "fc8eb3c6a4bc02d845545036276ac3f56267b3779fb709588d29ce43b47105f0"
+      "bytes": 29063,
+      "sha256": "47bc52def3eb26006a24e4ecee274d96e7916b190b85107127d74ac9ef1d74ba"
     },
     {
       "path": "help/layered-assembly.png",
-      "bytes": 234493,
-      "sha256": "9ef3466075a61d659e2d201c1add2ce2fd855f128b68e3f4291c8c5e47f22ebb"
+      "bytes": 352969,
+      "sha256": "224007362e251f8e21e8ed1e7df610fcfc052d58e4c8f55720815ec658cd1be9"
     },
     {
       "path": "help/mixer.png",
@@ -972,23 +972,23 @@
     },
     {
       "path": "help/orbit.png",
-      "bytes": 263135,
-      "sha256": "bf253d0e08deb7d20981e9371b5ab7be5ed288495b9c62b099979f5bd86c431a"
+      "bytes": 269991,
+      "sha256": "c42ce75bb314268788efb921a18c20dedc22aa8ba0fe3d1965869160a2713c0d"
     },
     {
       "path": "help/pose.png",
-      "bytes": 18977,
-      "sha256": "0f3235182eeee1e915c4260b4cb59031d21eb41efe5ea304c79807d6280df24c"
+      "bytes": 19417,
+      "sha256": "c9ecf70f3771c0c4c9d8d2bd260e1212ce1521942715b3741fc894d8c79f566f"
     },
     {
       "path": "help/psd-layers.png",
-      "bytes": 99842,
-      "sha256": "171dc67451cc24c1deb39dcd64f4c142ffad3b7eef6200747b05acf55b37e2e3"
+      "bytes": 101417,
+      "sha256": "8da2055fd6dff1ec870e506f302b7fc51842d558fbd96d8fea8daed1d53c1119"
     },
     {
       "path": "index.html",
       "bytes": 715,
-      "sha256": "4138ed95591085cfee5599b1bf158922268dcb4bf82d78c478d51d9cb834cbfb"
+      "sha256": "44b258d001c5889d66747929bdb7ae3c15b7044351fce7c45190233e02e8e64b"
     },
     {
       "path": "webgl2/avengine_animator_wasm_render.js",
@@ -997,13 +997,13 @@
     },
     {
       "path": "webgl2/avengine_animator_wasm_render_bg.wasm",
-      "bytes": 6593317,
-      "sha256": "dd6c968ce1718e67abdf75022bb6baf57ee73b04c3d798d134729c411535ff57"
+      "bytes": 6591928,
+      "sha256": "ec0a2f61a63b38884e92f1c06f2f6e23ca6d5f03c2bfd58d59cc45e01124d064"
     },
     {
       "path": "webgl2/manifest.json",
       "bytes": 622,
-      "sha256": "55b1711f15f93f97fe1fef48a3e1198ebd0a0b013fbf7fb25fc3b41a0295336a"
+      "sha256": "dcde26dc650b209ccb2fe6a1c9b4e194971d11b5e283a878ad0a47a78f28c1f8"
     },
     {
       "path": "webgl2/package.json",
@@ -1017,13 +1017,13 @@
     },
     {
       "path": "webgpu/avengine_animator_wasm_render_bg.wasm",
-      "bytes": 2724177,
-      "sha256": "8f60caffa8f8ccc973e039c30ebbcc96dd87a5e33cc99aa22b9a1730994b6a26"
+      "bytes": 2722780,
+      "sha256": "d342c20e4c722e0e10ba3f1e283e999ea2336c71a16be34efd5cd4a667bdabc7"
     },
     {
       "path": "webgpu/manifest.json",
       "bytes": 621,
-      "sha256": "d3a61dddbd8062a33e1a091648d3eaf39c59de5889e65d22af0c6c1a228a4848"
+      "sha256": "400a33195353bde38053c7f39952058c485dad42d435fed713ee5102eca58306"
     },
     {
       "path": "webgpu/package.json",

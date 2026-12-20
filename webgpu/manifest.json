@@ -10,8 +10,8 @@
     },
     {
       "name": "avengine_animator_wasm_render_bg.wasm",
-      "bytes": 2724177,
-      "sha256": "8f60caffa8f8ccc973e039c30ebbcc96dd87a5e33cc99aa22b9a1730994b6a26"
+      "bytes": 2722780,
+      "sha256": "d342c20e4c722e0e10ba3f1e283e999ea2336c71a16be34efd5cd4a667bdabc7"
     },
     {
       "name": "package.json",
