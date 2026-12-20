@@ -19,9 +19,12 @@ type Drag = { pointer: number; vertex: number; start: Vec2; point: Vec2 };
 export function MeshSetup(props: MeshEditing & {
   view: View;
   pan: boolean;
+  /** Top offset that keeps the toolbar clear of the influence legend. */
+  legendInset?: number;
   /** Whether the geometry editor currently owns stage selection. */
   onEditingChange?: (editing: boolean) => void;
 }) {
+  const top = Math.max(10, props.legendInset ?? 0);
   const [active, setActive] = useState(false);
   const notify = props.onEditingChange;
   useEffect(() => {
@@ -34,12 +37,12 @@ export function MeshSetup(props: MeshEditing & {
   const mesh = meshes.find((m) => id(m) === choice)
     ?? meshes.find((m) => id(m) === props.preferred) ?? meshes[0];
   if (!mesh || !active) return (
-    <div className="meshTools">
+    <div className="meshTools" style={{ top }}>
       <button disabled={!mesh} title={mesh ? "Edit rest mesh geometry" : "No visible mesh in this skin"}
         onClick={() => setActive(true)}>Edit mesh</button>
     </div>
   );
-  return <Editor key={id(mesh)} {...props} mesh={mesh} picker={<>
+  return <Editor key={id(mesh)} {...props} top={top} mesh={mesh} picker={<>
     <select aria-label="Mesh attachment" value={id(mesh)} onChange={(e) => choose(e.target.value)}>
       {meshes.map((m) => <option key={id(m)} value={id(m)}>{m.slot} / {m.attachment}</option>)}
     </select>
@@ -47,8 +50,8 @@ export function MeshSetup(props: MeshEditing & {
   </>} />;
 }
 
-function Editor({ sample, layers, revision, apply, mesh, view, pan, picker }: MeshEditing & {
-  mesh: MeshDraw; view: View; pan: boolean; picker: React.ReactNode;
+function Editor({ sample, layers, revision, apply, mesh, view, pan, top, picker }: MeshEditing & {
+  mesh: MeshDraw; view: View; pan: boolean; top: number; picker: React.ReactNode;
 }) {
   const [correcting, correct] = useState(false);
   const [adding, add] = useState(false);
@@ -127,7 +130,7 @@ function Editor({ sample, layers, revision, apply, mesh, view, pan, picker }: Me
     y: view.y - y * view.scale + (drag?.vertex === i ? drag.point.y - drag.start.y : 0),
   }));
   return <>
-    <div className={correcting ? "meshTools correcting" : "meshTools"}>
+    <div className={correcting ? "meshTools correcting" : "meshTools"} style={{ top }}>
       {picker}
       <button aria-pressed={correcting} onClick={() => { correct(!correcting); add(false); report(""); }}>
         Correctives ({kind.corrective_shapes?.length ?? 0})
