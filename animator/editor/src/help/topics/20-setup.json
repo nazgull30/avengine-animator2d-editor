@@ -95,7 +95,7 @@
           "In **Animate**, animate the same mesh without changing its rest geometry: open **Slot keys**, find **Mesh deformation**, choose a **Vertex**, set **Offset X** and **Offset Y**, then press **Set key**."
         ],
         "paragraphs": [
-          "**Bone influence** draws weight dots and the wireframe on the stage in both modes, but those dots are an overlay rather than drag handles. Only **Edit mesh** in **Setup** turns the visible vertices into clickable handles, and its mesh picker starts on the mesh whose influence is shown.",
+          "**Bone influence** draws weight dots and the wireframe on the stage in both modes, but those dots are an overlay rather than drag handles. Only **Edit mesh** in **Setup** turns the visible vertices into clickable handles, and its mesh picker starts on the mesh whose influence is shown. Opening **Edit mesh** releases **Paint weights**, and its toolbar sits below the influence legend.",
           "Geometry edits change rest vertices and triangles and are undone like any other edit. A sampled pose that bends the mesh, or a corrective shape that is blending, blocks geometry editing until the bones return to rest and the correctives are neutralized; use **Mesh deformation** in **Slot keys** for animation offsets instead.",
           "A locked layer or a singular attachment transform also blocks the editor, and the stage status names the reason."
         ],

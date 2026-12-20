@@ -950,6 +950,12 @@ function AnimatorEditor({
     observer.observe(pane);
     return () => observer.disconnect();
   }, [influenceMesh, painting, legendCompact]);
+  const onGeometryEditing = React.useCallback((editing: boolean) => {
+    setGeometryEditing(editing);
+    // Geometry editing and the weight brush are exclusive stage modes;
+    // leaving paint on would keep the expanded brush toolbar over the stage.
+    if (editing) setPainting(false);
+  }, []);
   const meshEditing = setup && !pathId && sample ? {
     sample, revision, layers: doc.layers,
     // The overlay shows the influenced mesh; its vertices are the ones the
@@ -1876,7 +1882,8 @@ function AnimatorEditor({
                   <>
                     {meshEditing && (
                       <MeshSetup {...meshEditing} view={view} pan={pan || !!camera.fit}
-                        onEditingChange={setGeometryEditing} />
+                        legendInset={legendInset}
+                        onEditingChange={onGeometryEditing} />
                     )}
                     {weightEditing && weightDraw && !geometryEditing && !painting && (
                       <MeshWeightPick
