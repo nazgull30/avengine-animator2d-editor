@@ -175,10 +175,19 @@ try {
   );
   await search.fill("временную позу");
   await search.press("Enter");
-  await article.locator("h2:focus mark").waitFor();
+  await article.locator("h2:focus").waitFor();
   assert.equal(
     await article.locator("h2:focus").innerText(),
     reviewRussian.sections[reviewSectionIndex].title,
+  );
+  assert.equal(
+    await article
+      .locator("section")
+      .nth(reviewSectionIndex)
+      .locator("p mark")
+      .first()
+      .innerText(),
+    "временную позу",
   );
   await button("English").click();
   assert.equal(
@@ -191,10 +200,19 @@ try {
   );
   await search.fill("temporary pose");
   await search.press("Enter");
-  await article.locator("h2:focus mark").waitFor();
+  await article.locator("h2:focus").waitFor();
   assert.equal(
     await article.locator("h2:focus").innerText(),
     reviewEnglish.sections[reviewSectionIndex].title,
+  );
+  assert.equal(
+    await article
+      .locator("section")
+      .nth(reviewSectionIndex)
+      .locator("p mark")
+      .first()
+      .innerText(),
+    "temporary pose",
   );
   await button("Clear Help search").click();
   await page.keyboard.press("Escape");
@@ -203,7 +221,7 @@ try {
   await button("Undo").click();
   assert.match(await footer(), /In memory/);
   await page.reload();
-  await open("ru");
+  await open("en");
   await page.addInitScript(() =>
     Object.defineProperty(window, "localStorage", {
       get() {
