@@ -1116,3 +1116,64 @@ test("HTML budget is rejected before camera work", async () => {
     await composed.close();
   });
 });
+
+test("status and waited export apply the default duration page bound", async () => {
+  await withRoot(async (root) => {
+    const document = {
+      schema_version: 2,
+      name: "Many Clips",
+      clips: Array.from({ length: 60 }, (_, index) => ({
+        id: `clip-${String(index).padStart(2, "0")}`,
+        duration_s: 1,
+        transform_tracks: [{ node: "root" }],
+      })),
+      textures: {},
+    };
+    const composed = composeReviewExport(currentOwner({ revision: 3, document }), {
+      env: { AVENGINE_ANIMATOR_MCP_PROJECT_ROOT: root },
+      assemble: fakeAssembler().assemble,
+    });
+    const exported = parse(
+      await composed.call("animator_export_html", {
+        operation: "export",
+        source: "current",
+        base_revision: 3,
+        output: "review.html",
+        wait_ms: 5000,
+      }),
+    );
+    assert.equal(exported.isError, false, JSON.stringify(exported.body));
+    assert.equal(exported.body.durations.length, 50);
+    assert.deepEqual(exported.body.durationPage, {
+      cursor: 0,
+      limit: 50,
+      total: 60,
+      nextCursor: 50,
+    });
+    const jobId = exported.body.job_id;
+    const status = parse(await composed.call("animator_export_html", { operation: "status", job_id: jobId }));
+    assert.equal(status.body.result.durations.length, 50);
+    assert.deepEqual(status.body.result.durationPage, {
+      cursor: 0,
+      limit: 50,
+      total: 60,
+      nextCursor: 50,
+    });
+    const next = parse(
+      await composed.call("animator_export_html", {
+        operation: "result",
+        job_id: jobId,
+        cursor: 50,
+        limit: 50,
+      }),
+    );
+    assert.equal(next.body.result.durations.length, 10);
+    assert.deepEqual(next.body.result.durationPage, {
+      cursor: 50,
+      limit: 50,
+      total: 60,
+      nextCursor: null,
+    });
+    await composed.close();
+  });
+});

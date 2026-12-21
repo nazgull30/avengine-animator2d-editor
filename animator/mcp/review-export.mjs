@@ -1420,6 +1420,14 @@ function pageResult(result, { cursor, limit }) {
   };
 }
 
+function pageSnapshot(snapshot) {
+  if (!isPlainObject(snapshot) || !isPlainObject(snapshot.result)) return snapshot;
+  return {
+    ...snapshot,
+    result: pageResult(snapshot.result, { cursor: 0, limit: DEFAULT_PAGE_LIMIT }),
+  };
+}
+
 // ---------------------------------------------------------------------------
 // Composition
 // ---------------------------------------------------------------------------
@@ -1679,7 +1687,12 @@ export function composeReviewExport(owner, options = {}) {
       await state.registry.wait(job, parsed.waitMs);
     }
     if (job.state === "done" && parsed.waitMs > 0) {
-      return { ok: true, job_id: job.id, state: job.state, ...job.result };
+      return {
+        ok: true,
+        job_id: job.id,
+        state: job.state,
+        ...pageResult(job.result, { cursor: 0, limit: DEFAULT_PAGE_LIMIT }),
+      };
     }
     if (parsed.waitMs > 0 && (job.state === "failed" || job.state === "cancelled")) {
       return failureResult(job.error ?? makeError("render_failed", "The review export job failed"), {
@@ -1693,7 +1706,7 @@ export function composeReviewExport(owner, options = {}) {
   async function statusCall(parsed, state) {
     const job = state.registry.get(parsed.jobId);
     if (parsed.waitMs > 0) await state.registry.wait(job, parsed.waitMs);
-    return state.registry.snapshot(job);
+    return pageSnapshot(state.registry.snapshot(job));
   }
 
   function cancelCall(parsed, state) {
