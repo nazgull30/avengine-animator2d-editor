@@ -1138,11 +1138,43 @@ async function computeCamerasWithShared({ plan, facts, projects, owner, signal, 
 }
 
 const REQUIRED_RUNTIME_PACKAGE_IDS = Object.freeze(["adapter", "render-webgl2"]);
+const HARDLINK_UNSUPPORTED_CODES = new Set([
+  "ENOTSUP",
+  "EOPNOTSUPP",
+  "EPERM",
+  "EXDEV",
+  "ENOSYS",
+]);
 
-function validateRuntimePackages(runtime) {
+let wasmValidatorPromise = null;
+
+async function loadWasmValidator() {
+  if (wasmValidatorPromise === null) {
+    wasmValidatorPromise = import("../review/builder/assets.mjs").then(
+      (module) => {
+        if (typeof module.validateRuntimeWasmBytes !== "function") {
+          throw new Error("validateRuntimeWasmBytes is missing");
+        }
+        return module.validateRuntimeWasmBytes;
+      },
+      () => {
+        wasmValidatorPromise = null;
+        throw makeError(
+          "wasm_package_unavailable",
+          "The shared WASM runtime validator is unavailable",
+          {},
+        );
+      },
+    );
+  }
+  return wasmValidatorPromise;
+}
+
+async function validateRuntimePackages(runtime) {
   if (!isPlainObject(runtime) || !Array.isArray(runtime.packages) || runtime.packages.length === 0) {
     throw makeError("wasm_package_unavailable", "The shared review asset loader returned no WASM runtime packages", {});
   }
+  const validateWasmBytes = await loadWasmValidator();
   const ids = new Set();
   let bytes = 0;
   for (const pkg of runtime.packages) {
@@ -1159,6 +1191,15 @@ function validateRuntimePackages(runtime) {
       throw makeError("wasm_package_unavailable", `Runtime package ${pkg.id} has no bytes`, {
         packageId: pkg.id,
       });
+    }
+    try {
+      validateWasmBytes(pkg.bytes, pkg.id);
+    } catch {
+      throw makeError(
+        "wasm_package_unavailable",
+        `Runtime package ${pkg.id} is not a valid WebAssembly module`,
+        { packageId: pkg.id },
+      );
     }
     bytes += pkg.bytes.length;
   }
@@ -1204,7 +1245,7 @@ async function defaultAssemble(input, context) {
   const loadedAssets = await loadSharedAssets({ env, limits, assets });
   throwIfAborted(signal);
   const runtime = isPlainObject(loadedAssets?.runtime) ? loadedAssets.runtime : null;
-  const runtimeBytes = validateRuntimePackages(runtime);
+  const runtimeBytes = await validateRuntimePackages(runtime);
 
   const estimated = core.collect.estimateReview(plan, facts, { limits, runtimeBytes });
   throwIfAborted(signal);
@@ -1264,7 +1305,7 @@ async function defaultCapabilities({ env, limits, assets }) {
   try {
     const loaded = await loadSharedAssets({ env, limits, assets });
     const loadedRuntime = isPlainObject(loaded?.runtime) ? loaded.runtime : null;
-    validateRuntimePackages(loadedRuntime);
+    await validateRuntimePackages(loadedRuntime);
     runtime.available = true;
     runtime.packages = loadedRuntime.packages.map((pkg) => ({
       id: pkg.id,
@@ -1312,6 +1353,7 @@ export async function publishBytesAtomically({
   overwrite = true,
   commit = (work) => work(),
   beforeCommit,
+  linkFile = link,
 }) {
   throwIfAborted(signal);
   const directory = dirname(target.path);
@@ -1339,13 +1381,20 @@ export async function publishBytesAtomically({
         return;
       }
       try {
-        await link(temporary, target.path);
+        await linkFile(temporary, target.path);
       } catch (error) {
         if (error && error.code === "EEXIST") {
           throw makeError(
             "target_exists",
             `${target.relative} already exists; pass overwrite: true to replace it`,
             { path: target.relative },
+          );
+        }
+        if (error && HARDLINK_UNSUPPORTED_CODES.has(error.code)) {
+          throw makeError(
+            "write_failed",
+            "Exclusive publication (overwrite: false) requires hard-link support on the target filesystem; retry with overwrite: true to use atomic rename, or choose a different output directory",
+            { reason: "hard_link_unsupported" },
           );
         }
         throw error;

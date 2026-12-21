@@ -16,6 +16,7 @@ import vm from "node:vm";
 import {
   REVIEW_GPU_MANIFEST,
   buildReviewAssets,
+  buildReviewRuntime,
   loadReviewWebgl2Package,
   normalizeReviewPackageManifest,
 } from "../builder/assets.mjs";
@@ -298,4 +299,37 @@ test("loaded assets build and assemble a real deck with no duplicate payloads", 
     assert.equal(html.html.split(`data-payload="${id}"`).length - 1, 1);
   }
   assert.ok(html.html.indexOf("ReviewPlayerRuntime") < html.html.indexOf("RP.createPlaybackState"));
+});
+
+test("shared runtime builder validates real wasm module bytes", async () => {
+  const glue = await readFile(join(COMMITTED_ADAPTER_DIR, "avengine_animator_wasm.js"), "utf8");
+  const minimal = new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]);
+  assert.equal(WebAssembly.validate(minimal), true);
+  const built = buildReviewRuntime({
+    adapter: { glueSource: glue, wasmBytes: minimal },
+    renderer: { glueSource: glue, wasmBytes: minimal },
+  });
+  assert.equal(built.runtime.packages.length, 2);
+  assert.throws(
+    () =>
+      buildReviewRuntime({
+        adapter: { glueSource: glue, wasmBytes: new Uint8Array([1, 2, 3]) },
+        renderer: { glueSource: glue, wasmBytes: minimal },
+      }),
+    (error) =>
+      error.code === "wasm_package_unavailable" &&
+      /JSON adapter/.test(error.message) &&
+      /valid WebAssembly/.test(error.message),
+  );
+  assert.throws(
+    () =>
+      buildReviewRuntime({
+        adapter: { glueSource: glue, wasmBytes: minimal },
+        renderer: { glueSource: glue, wasmBytes: new Uint8Array([0x00, 0x61, 0x73, 0x6d]) },
+      }),
+    (error) =>
+      error.code === "wasm_package_unavailable" &&
+      /WebGL2 renderer/.test(error.message) &&
+      /valid WebAssembly/.test(error.message),
+  );
 });

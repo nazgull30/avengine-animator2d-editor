@@ -56,6 +56,40 @@ export function reviewAssetError(component, reason) {
   });
 }
 
+/** Cache of WebAssembly.validate results keyed by the exact byte array instance. */
+const wasmValidationCache = new WeakMap();
+
+/**
+ * Validate real WebAssembly module bytes once per byte-array instance. Throws a
+ * path-free `wasm_package_unavailable` error naming the component when the
+ * bytes are empty or not a valid WebAssembly module.
+ *
+ * @param {Uint8Array} bytes
+ * @param {string} [component]
+ * @returns {Uint8Array}
+ */
+export function validateRuntimeWasmBytes(bytes, component = "Review runtime package") {
+  if (!(bytes instanceof Uint8Array) || bytes.byteLength === 0) {
+    throw reviewAssetError(component, "wasm bytes are missing or empty");
+  }
+  let valid = wasmValidationCache.get(bytes);
+  if (valid === undefined) {
+    try {
+      valid =
+        typeof WebAssembly === "object" &&
+        typeof WebAssembly.validate === "function" &&
+        WebAssembly.validate(bytes) === true;
+    } catch {
+      valid = false;
+    }
+    wasmValidationCache.set(bytes, valid);
+  }
+  if (!valid) {
+    throw reviewAssetError(component, "wasm bytes are not a valid WebAssembly module");
+  }
+  return bytes;
+}
+
 function requireText(value, component, what) {
   if (typeof value !== "string" || value.trim().length === 0) {
     throw reviewAssetError(component, `${what} is missing or empty`);
@@ -109,8 +143,14 @@ export function buildReviewRuntime(input = {}) {
   const renderer = requirePlainObject(input.renderer, "WebGL2 renderer", "wasm package");
   const adapterGlue = requireText(adapter.glueSource, "JSON adapter", "wasm glue source");
   const rendererGlue = requireText(renderer.glueSource, "WebGL2 renderer", "wasm glue source");
-  const adapterBytes = requireBytes(adapter.wasmBytes, "JSON adapter", "wasm bytes");
-  const rendererBytes = requireBytes(renderer.wasmBytes, "WebGL2 renderer", "wasm bytes");
+  const adapterBytes = validateRuntimeWasmBytes(
+    requireBytes(adapter.wasmBytes, "JSON adapter", "wasm bytes"),
+    "JSON adapter",
+  );
+  const rendererBytes = validateRuntimeWasmBytes(
+    requireBytes(renderer.wasmBytes, "WebGL2 renderer", "wasm bytes"),
+    "WebGL2 renderer",
+  );
 
   if (!isWasmBindgenGlue(adapterGlue)) {
     throw reviewAssetError("JSON adapter", "wasm glue is not wasm-bindgen --target web glue");

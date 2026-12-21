@@ -207,6 +207,42 @@ function sha256(bytes) {
   return createHash("sha256").update(bytes).digest("hex");
 }
 
+function minimalWasm(size = 8) {
+  const header = [0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00];
+  if (!Number.isSafeInteger(size) || size < header.length) {
+    throw new RangeError(`invalid wasm fixture size ${size}`);
+  }
+  if (size === header.length) return Uint8Array.from(header);
+  const leb = (value) => {
+    const out = [];
+    let remaining = value;
+    do {
+      let byte = remaining & 0x7f;
+      remaining >>>= 7;
+      if (remaining > 0) byte |= 0x80;
+      out.push(byte);
+    } while (remaining > 0);
+    return out;
+  };
+  for (let pad = Math.max(0, size - 16); pad <= size; pad += 1) {
+    const contentLength = 1 + pad;
+    const lengthBytes = leb(contentLength);
+    const total = header.length + 1 + lengthBytes.length + contentLength;
+    if (total !== size) continue;
+    const bytes = new Uint8Array(size);
+    bytes.set(header, 0);
+    let offset = header.length;
+    bytes[offset] = 0;
+    offset += 1;
+    bytes.set(lengthBytes, offset);
+    offset += lengthBytes.length;
+    bytes[offset] = 0;
+    assert.equal(WebAssembly.validate(bytes), true, "minimal wasm fixture must validate");
+    return bytes;
+  }
+  throw new RangeError(`cannot build a minimal wasm fixture of ${size} bytes`);
+}
+
 test("capabilities reports interactive only, exact limits, write state and no host paths", async () => {
   await withRoot(async (root) => {
     const owner = currentOwner();
@@ -696,8 +732,8 @@ test("default assembler composes the shared builder with injected assets and cam
         profile: "webgpu-then-webgl2",
         jsonAdapter: "committed-pkg",
         packages: [
-          { id: "adapter", bytes: new Uint8Array([1, 2, 3]), mime: "application/wasm" },
-          { id: "render-webgl2", bytes: new Uint8Array([4, 5, 6]), mime: "application/wasm" },
+          { id: "adapter", bytes: minimalWasm(), mime: "application/wasm" },
+          { id: "render-webgl2", bytes: minimalWasm(), mime: "application/wasm" },
         ],
         glue: { bytes: new TextEncoder().encode("glue"), mime: "text/javascript" },
       },
@@ -937,6 +973,51 @@ test("overwrite false publication refuses a concurrently created target without 
   });
 });
 
+test("unsupported hard links fail actionably without leaking paths and clean staging files", async () => {
+  await withRoot(async (root) => {
+    const targetPath = join(root, "review.html");
+    const target = { path: targetPath, relative: "review.html", info: null };
+    for (const code of ["ENOTSUP", "EPERM"]) {
+      await assert.rejects(
+        publishBytesAtomically({
+          target,
+          bytes: new TextEncoder().encode("<!doctype html><html>NEW</html>"),
+          signal: new AbortController().signal,
+          overwrite: false,
+          linkFile: async () => {
+            throw Object.assign(new Error("hard links are not supported"), { code });
+          },
+        }),
+        (error) => {
+          assert.equal(error.code, "write_failed");
+          assert.equal(error.details?.reason, "hard_link_unsupported");
+          assert.match(error.message, /overwrite: true/);
+          assert.equal(error.message.includes(root), false);
+          assert.equal(error.message.includes("review.html"), false);
+          return true;
+        },
+      );
+      await assert.rejects(stat(targetPath));
+      assert.ok(!(await readdir(root)).some((name) => name.endsWith(".tmp")));
+    }
+    await writeFile(targetPath, "PREVIOUS");
+    await assert.rejects(
+      publishBytesAtomically({
+        target: { ...target, info: await stat(targetPath) },
+        bytes: new TextEncoder().encode("<!doctype html><html>NEW</html>"),
+        signal: new AbortController().signal,
+        overwrite: false,
+        linkFile: async () => {
+          throw Object.assign(new Error("hard links are not supported"), { code: "EOPNOTSUPP" });
+        },
+      }),
+      (error) => error.code === "write_failed" && error.details?.reason === "hard_link_unsupported",
+    );
+    assert.equal(await readFile(targetPath, "utf8"), "PREVIOUS");
+    assert.ok(!(await readdir(root)).some((name) => name.endsWith(".tmp")));
+  });
+});
+
 test("clip still metadata reacts to every animation-bearing track kind", async () => {
   await withRoot(async (root) => {
     const document = {
@@ -1083,8 +1164,8 @@ test("HTML budget is rejected before camera work", async () => {
         profile: "webgpu-then-webgl2",
         jsonAdapter: "committed-pkg",
         packages: [
-          { id: "adapter", bytes: new Uint8Array(50000), mime: "application/wasm" },
-          { id: "render-webgl2", bytes: new Uint8Array(50000), mime: "application/wasm" },
+          { id: "adapter", bytes: minimalWasm(50000), mime: "application/wasm" },
+          { id: "render-webgl2", bytes: minimalWasm(50000), mime: "application/wasm" },
         ],
         glue: { bytes: new TextEncoder().encode("glue"), mime: "text/javascript" },
       },
@@ -1178,7 +1259,7 @@ test("status and waited export apply the default duration page bound", async () 
   });
 });
 
-test("runtime readiness rejects empty or incomplete WASM package bytes", async () => {
+test("runtime readiness rejects empty, incomplete or corrupt WASM package bytes without publishing", async () => {
   await withRoot(async (root) => {
     const baseAssets = (packages) => async () => ({
       shell: "<!doctype html><html><head><!--REVIEW_STYLE--></head><body><!--REVIEW_DATA--><!--REVIEW_SCRIPT--></body></html>",
@@ -1195,9 +1276,19 @@ test("runtime readiness rejects empty or incomplete WASM package bytes", async (
     const cases = [
       [
         { id: "adapter", bytes: new Uint8Array(0) },
-        { id: "render-webgl2", bytes: new Uint8Array([1, 2, 3]) },
+        { id: "render-webgl2", bytes: minimalWasm() },
       ],
-      [{ id: "adapter", bytes: new Uint8Array([1, 2, 3]) }],
+      [
+        { id: "adapter", bytes: minimalWasm() },
+      ],
+      [
+        { id: "adapter", bytes: new Uint8Array([1, 2, 3]) },
+        { id: "render-webgl2", bytes: new Uint8Array([4, 5, 6]) },
+      ],
+      [
+        { id: "adapter", bytes: minimalWasm() },
+        { id: "render-webgl2", bytes: new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0, 99]) },
+      ],
     ];
     for (const packages of cases) {
       let cameraCalls = 0;
@@ -1213,6 +1304,7 @@ test("runtime readiness rejects empty or incomplete WASM package bytes", async (
       assert.equal(caps.isError, false);
       assert.equal(caps.body.runtime.available, false);
       assert.equal(caps.body.runtime.code, "wasm_package_unavailable");
+      assert.equal(caps.body.runtime.message.includes(root), false);
       assert.deepEqual(caps.body.runtime.packages, []);
       const exported = parse(
         await composed.call("animator_export_html", {
@@ -1227,6 +1319,66 @@ test("runtime readiness rejects empty or incomplete WASM package bytes", async (
       assert.equal(exported.body.error.code, "wasm_package_unavailable");
       assert.equal(cameraCalls, 0);
       await assert.rejects(stat(join(root, "review.html")));
+      await composed.close();
+    }
+  });
+});
+
+test("runtime WASM validation runs once per package byte array across capabilities and export", async () => {
+  await withRoot(async (root) => {
+    const loaded = {
+      shell: "<!doctype html><html><head><!--REVIEW_STYLE--></head><body><!--REVIEW_DATA--><!--REVIEW_SCRIPT--></body></html>",
+      style: "body{}",
+      scripts: {
+        state: "(function(){})();",
+        wasmMode: "(function(){})();",
+        ui: "(function(){})();",
+        bootstrap: "(function(){})();",
+      },
+      runtimeGlue: "(function(){})();",
+      runtime: {
+        profile: "webgpu-then-webgl2",
+        jsonAdapter: "committed-pkg",
+        packages: [
+          { id: "adapter", bytes: minimalWasm(64), mime: "application/wasm" },
+          { id: "render-webgl2", bytes: minimalWasm(96), mime: "application/wasm" },
+        ],
+        glue: { bytes: new TextEncoder().encode("glue"), mime: "text/javascript" },
+      },
+    };
+    const originalValidate = WebAssembly.validate;
+    let validationCalls = 0;
+    WebAssembly.validate = function (bytes) {
+      validationCalls += 1;
+      return originalValidate.call(this, bytes);
+    };
+    const composed = composeReviewExport(currentOwner({ revision: 3 }), {
+      env: { AVENGINE_ANIMATOR_MCP_PROJECT_ROOT: root },
+      assets: async () => loaded,
+    });
+    try {
+      const caps = parse(await composed.call("animator_export_html", { operation: "capabilities" }));
+      assert.equal(caps.body.runtime.available, true);
+      assert.equal(validationCalls, 2);
+      const exported = parse(
+        await composed.call("animator_export_html", {
+          operation: "export",
+          source: "current",
+          base_revision: 3,
+          output: "review.html",
+          capture: {
+            width: 640,
+            height: 480,
+            fps: 25,
+            camera: { scope: "clip", fit: "explicit", explicit: { scale: 0.5, originPx: [320, 240] } },
+          },
+          wait_ms: 5000,
+        }),
+      );
+      assert.equal(exported.isError, false, JSON.stringify(exported.body));
+      assert.equal(validationCalls, 2, "validated bytes stay cached across capabilities and publication");
+    } finally {
+      WebAssembly.validate = originalValidate;
       await composed.close();
     }
   });
