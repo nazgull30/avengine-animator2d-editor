@@ -93,6 +93,23 @@ function currentOwner({ revision = 3, document = fakeDocument(), exportedDocumen
   return owner;
 }
 
+function boundCurrentOwner({ revision = 3, document = fakeDocument(), boundPath = null } = {}) {
+  const base = currentOwner({ revision, document });
+  if (boundPath === null) return base;
+  return {
+    ...base,
+    async call(name, args) {
+      if (name === "animator_project") {
+        return {
+          content: [{ type: "text", text: JSON.stringify({ ok: true, path: boundPath }) }],
+          isError: false,
+        };
+      }
+      return base.call(name, args);
+    },
+  };
+}
+
 function summaryFromInput(input, durations = null) {
   const projects = input.facts.projects.map((project) => ({
     id: project.id,
@@ -963,6 +980,139 @@ test("clip still metadata reacts to every animation-bearing track kind", async (
       events: false,
       timemap: false,
     });
+    await composed.close();
+  });
+});
+
+test("resource budgets reject over-budget textures and clips during collection", async () => {
+  await withRoot(async (root) => {
+    const proj = join(root, "proj");
+    await mkdir(join(proj, "parts"), { recursive: true });
+    await writeFile(join(proj, "animator.ron"), "BOUND");
+    const validPng = join(REPO, "examples/fabric/parts/fabric.png");
+    await cp(validPng, join(proj, "parts/a.png"));
+    const size = (await stat(validPng)).size;
+    await writeFile(join(proj, "parts/b.png"), Buffer.alloc(size, 0));
+    const document = {
+      schema_version: 2,
+      name: "Budget Rig",
+      clips: [{ id: "idle", duration_s: 1, transform_tracks: [] }],
+      textures: { a: "parts/a.png", b: "parts/b.png" },
+    };
+    const assembled = fakeAssembler();
+    const composed = composeReviewExport(boundCurrentOwner({ document, boundPath: "proj/animator.ron" }), {
+      env: {
+        AVENGINE_ANIMATOR_MCP_PROJECT_ROOT: root,
+        AVENGINE_ANIMATOR_REVIEW_MAX_TOTAL_TEXTURE_BYTES: String(size * 2 - 1),
+      },
+      assemble: assembled.assemble,
+    });
+    const overTextures = parse(
+      await composed.call("animator_export_html", {
+        operation: "export",
+        source: "current",
+        base_revision: 3,
+        output: "review.html",
+        wait_ms: 5000,
+      }),
+    );
+    assert.equal(overTextures.isError, true);
+    assert.equal(overTextures.body.error.code, "budget_exceeded");
+    assert.equal(overTextures.body.error.asset, "b");
+    assert.equal(assembled.calls.length, 0);
+    await composed.close();
+  });
+
+  await withRoot(async (root) => {
+    const proj = join(root, "proj");
+    await mkdir(proj, { recursive: true });
+    await writeFile(join(proj, "animator.ron"), "BOUND");
+    const document = {
+      schema_version: 2,
+      name: "Clip Budget Rig",
+      clips: [
+        { id: "one", duration_s: 1 },
+        { id: "two", duration_s: 1 },
+        { id: "three", duration_s: 1 },
+      ],
+      textures: { missing: "missing.png" },
+    };
+    let cameraCalls = 0;
+    let assetCalls = 0;
+    const composed = composeReviewExport(boundCurrentOwner({ document, boundPath: "proj/animator.ron" }), {
+      env: {
+        AVENGINE_ANIMATOR_MCP_PROJECT_ROOT: root,
+        AVENGINE_ANIMATOR_REVIEW_MAX_TOTAL_CLIPS: "2",
+      },
+      camera: async () => {
+        cameraCalls += 1;
+        return {};
+      },
+      assets: async () => {
+        assetCalls += 1;
+        return {};
+      },
+    });
+    const overClips = parse(
+      await composed.call("animator_export_html", {
+        operation: "export",
+        source: "current",
+        base_revision: 3,
+        output: "review.html",
+        wait_ms: 5000,
+      }),
+    );
+    assert.equal(overClips.isError, true);
+    assert.equal(overClips.body.error.code, "budget_exceeded");
+    assert.equal(overClips.body.error.totalClips, 3);
+    assert.equal(cameraCalls, 0);
+    assert.equal(assetCalls, 0);
+    await composed.close();
+  });
+});
+
+test("HTML budget is rejected before camera work", async () => {
+  await withRoot(async (root) => {
+    let cameraCalls = 0;
+    const assets = async () => ({
+      shell: "<!doctype html><html><head><!--REVIEW_STYLE--></head><body><!--REVIEW_DATA--><!--REVIEW_SCRIPT--></body></html>",
+      style: "body{}",
+      scripts: { state: "", wasmMode: "", ui: "", bootstrap: "" },
+      runtimeGlue: "(function(){})();",
+      runtime: {
+        profile: "webgpu-then-webgl2",
+        jsonAdapter: "committed-pkg",
+        packages: [
+          { id: "adapter", bytes: new Uint8Array(50000), mime: "application/wasm" },
+          { id: "render-webgl2", bytes: new Uint8Array(50000), mime: "application/wasm" },
+        ],
+        glue: { bytes: new TextEncoder().encode("glue"), mime: "text/javascript" },
+      },
+    });
+    const composed = composeReviewExport(currentOwner({ revision: 3 }), {
+      env: {
+        AVENGINE_ANIMATOR_MCP_PROJECT_ROOT: root,
+        AVENGINE_ANIMATOR_REVIEW_MAX_HTML_BYTES: "140000",
+      },
+      assets,
+      camera: async () => {
+        cameraCalls += 1;
+        return {};
+      },
+    });
+    const result = parse(
+      await composed.call("animator_export_html", {
+        operation: "export",
+        source: "current",
+        base_revision: 3,
+        output: "review.html",
+        wait_ms: 5000,
+      }),
+    );
+    assert.equal(result.isError, true);
+    assert.equal(result.body.error.code, "budget_exceeded");
+    assert.equal(cameraCalls, 0);
+    await assert.rejects(stat(join(root, "review.html")));
     await composed.close();
   });
 });

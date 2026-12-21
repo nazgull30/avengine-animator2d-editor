@@ -539,7 +539,31 @@ function textureDeclarations(document) {
   return Object.entries(raw);
 }
 
-async function collectTextures({ document, basePath, projectId, root, limits, signal }) {
+function enforceHtmlLowerBound(budget, limits) {
+  const estimatedBytes = budget.documentBytes + budget.textureBytes;
+  const htmlEstimatedBytes = Math.ceil(estimatedBytes / 3) * 4 + 128 * 1024;
+  if (estimatedBytes > limits.maxHtmlBytes || htmlEstimatedBytes > limits.maxHtmlBytes) {
+    throw makeError(
+      "budget_exceeded",
+      "Estimated interactive HTML exceeds the HTML byte budget",
+      { estimatedBytes, htmlEstimatedBytes, maxHtmlBytes: limits.maxHtmlBytes },
+    );
+  }
+}
+
+function enforceClipBudget(budget, input, clips, limits) {
+  const count = Array.isArray(input.clips) ? input.clips.length : clips.length;
+  budget.clipCount += count;
+  if (budget.clipCount > limits.maxTotalClips) {
+    throw makeError(
+      "budget_exceeded",
+      "Request exceeds the clip budget",
+      { projectId: input.id, totalClips: budget.clipCount, maxTotalClips: limits.maxTotalClips },
+    );
+  }
+}
+
+async function collectTextures({ document, basePath, projectId, root, limits, signal, budget }) {
   const entries = textureDeclarations(document);
   const textures = [];
   const canonicalPaths = new Set();
@@ -602,6 +626,14 @@ async function collectTextures({ document, basePath, projectId, root, limits, si
         },
       );
     }
+    if (budget.textureBytes + file.info.size > limits.maxTotalTextureBytes) {
+      throw makeError("budget_exceeded", "Total texture bytes exceed the budget", {
+        projectId,
+        asset,
+        totalTextureBytes: budget.textureBytes + file.info.size,
+        maxTotalTextureBytes: limits.maxTotalTextureBytes,
+      });
+    }
     let bytes;
     try {
       bytes = await readFile(file.path);
@@ -625,6 +657,16 @@ async function collectTextures({ document, basePath, projectId, root, limits, si
         },
       );
     }
+    if (budget.textureBytes + bytes.length > limits.maxTotalTextureBytes) {
+      throw makeError("budget_exceeded", "Total texture bytes exceed the budget", {
+        projectId,
+        asset,
+        totalTextureBytes: budget.textureBytes + bytes.length,
+        maxTotalTextureBytes: limits.maxTotalTextureBytes,
+      });
+    }
+    budget.textureBytes += bytes.length;
+    enforceHtmlLowerBound(budget, limits);
     let header;
     try {
       if (isWebp(bytes)) {
@@ -753,7 +795,7 @@ function staleRevisionError(expected, actual) {
   );
 }
 
-async function collectCurrentProject({ owner, input, root, limits, signal }) {
+async function collectCurrentProject({ owner, input, root, limits, signal, budget }) {
   throwIfAborted(signal);
   let snapshot;
   try {
@@ -833,7 +875,10 @@ async function collectCurrentProject({ owner, input, root, limits, signal }) {
       }
     }
   }
+  budget.documentBytes += new TextEncoder().encode(documentText).length;
+  enforceHtmlLowerBound(budget, limits);
   const clips = extractClips(document);
+  enforceClipBudget(budget, input, clips, limits);
   const { textures, canonicalPaths, identities } = await collectTextures({
     document,
     basePath: boundPath,
@@ -841,6 +886,7 @@ async function collectCurrentProject({ owner, input, root, limits, signal }) {
     root,
     limits,
     signal,
+    budget,
   });
   if (boundCanonicalPath !== null) canonicalPaths.add(boundCanonicalPath);
   if (boundIdentity !== null) identities.add(boundIdentity);
@@ -863,7 +909,7 @@ async function collectCurrentProject({ owner, input, root, limits, signal }) {
   };
 }
 
-async function collectProjectFile({ input, root, limits, signal }) {
+async function collectProjectFile({ input, root, limits, signal, budget }) {
   throwIfAborted(signal);
   let file;
   try {
@@ -904,7 +950,11 @@ async function collectProjectFile({ input, root, limits, signal }) {
     lower.endsWith(".json") || (!lower.endsWith(".ron") && text.trimStart().startsWith("{"))
       ? "json"
       : "ron";
+  budget.documentBytes += new TextEncoder().encode(text).length;
+  enforceHtmlLowerBound(budget, limits);
   const document = await parseProjectDocument(format, text, file.relative);
+  const clips = extractClips(document);
+  enforceClipBudget(budget, input, clips, limits);
   const directory = posix.dirname(file.relative);
   const basePath = directory === "." ? file.relative : `${directory}/animator.ron`;
   const { textures, canonicalPaths, identities } = await collectTextures({
@@ -914,6 +964,7 @@ async function collectProjectFile({ input, root, limits, signal }) {
     root,
     limits,
     signal,
+    budget,
   });
   canonicalPaths.add(file.path);
   const documentIdentity = fileIdentity(file.info);
@@ -932,7 +983,7 @@ async function collectProjectFile({ input, root, limits, signal }) {
     },
     document: { format, text },
     textures,
-    clips: extractClips(document),
+    clips,
     canonicalPaths,
     identities,
   };
@@ -942,6 +993,7 @@ async function collectFacts({ owner, plan, root, limits, signal, progress }) {
   const projects = [];
   const canonicalPaths = new Set();
   const identities = new Set();
+  const budget = { textureBytes: 0, documentBytes: 0, clipCount: 0 };
   const total = plan.inputs.length;
   for (let index = 0; index < plan.inputs.length; index += 1) {
     throwIfAborted(signal);
@@ -954,8 +1006,8 @@ async function collectFacts({ owner, plan, root, limits, signal, progress }) {
     });
     const collected =
       input.source === "current"
-        ? await collectCurrentProject({ owner, input, root, limits, signal })
-        : await collectProjectFile({ input, root, limits, signal });
+        ? await collectCurrentProject({ owner, input, root, limits, signal, budget })
+        : await collectProjectFile({ input, root, limits, signal, budget });
     for (const path of collected.canonicalPaths) canonicalPaths.add(path);
     for (const identity of collected.identities) identities.add(identity);
     delete collected.canonicalPaths;
@@ -1097,25 +1149,7 @@ async function defaultAssemble(input, context) {
   throwIfAborted(signal);
   const resolved = core.collect.resolveReviewProjects(plan, facts, { limits });
 
-  const cameraMap = await computeCamerasWithShared({
-    plan,
-    facts,
-    projects: resolved,
-    owner,
-    signal,
-    progress,
-    camera,
-  });
-  const validatedCameras = validateCameraMap(cameraMap, resolved);
-  const projectsWithCameras = resolved.map((project) => ({
-    ...project,
-    clips: project.clips.map((clip) => ({
-      ...clip,
-      camera: validatedCameras[project.id][clip.id],
-    })),
-  }));
-
-  progress({ phase: "assets", fraction: 0.25 });
+  progress({ phase: "assets", fraction: 0.15 });
   const loadedAssets = await loadSharedAssets({ env, limits, assets });
   throwIfAborted(signal);
   const runtime = isPlainObject(loadedAssets?.runtime) ? loadedAssets.runtime : null;
@@ -1133,6 +1167,26 @@ async function defaultAssemble(input, context) {
 
   const estimated = core.collect.estimateReview(plan, facts, { limits, runtimeBytes });
   throwIfAborted(signal);
+
+  const cameraMap = await computeCamerasWithShared({
+    plan,
+    facts,
+    projects: resolved,
+    owner,
+    signal,
+    progress,
+    camera,
+  });
+  throwIfAborted(signal);
+  const validatedCameras = validateCameraMap(cameraMap, resolved);
+  const projectsWithCameras = resolved.map((project) => ({
+    ...project,
+    clips: project.clips.map((clip) => ({
+      ...clip,
+      camera: validatedCameras[project.id][clip.id],
+    })),
+  }));
+
   progress({ phase: "build", fraction: 0.5 });
   const built = manifest.buildReviewDeck({
     plan,
