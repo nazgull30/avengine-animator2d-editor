@@ -5,6 +5,20 @@ project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) for
 the editor, the portable folder and the Rust workspace, which share one version
 number.
 
+## [1.4.0] - 2026-12-21
+Ninth versioned release. **Review Player (.html)** export publishes the current character as one self-contained, offline interactive HTML file that plays live through the embedded Rust WASM runtime with WebGL2 required, and the standalone MCP server adds `animator_export_html` for ordered multi-character decks.
+### Added
+- **Review Player (.html)** beside **Export Video** exports the current character with one, many or all clips as a single offline `.html` file. The dialog sets title, player language, background, resolution preset or custom dimensions, stepping FPS, margin and fixed camera scope and fit, lets each clip be renamed, reordered, excluded and given a hold before repeat, shows the estimated size and extractability warning, reports progress, supports cancellation and offers **Download HTML** as a Blob link.
+- The shared `animator/review` core and builder validate and bound a versioned interactive deck, enforce deterministic payload and HTML budgets, share one fixed camera per clip or character, inline the committed JSON adapter and assemble marker-based single-file HTML with a strict no-network CSP.
+- The Review Player plays live through the embedded Rust WASM runtime (WebGL2 required), with play, pause, restart, frame stepping, scrubbing, playback speed, looping, character and animation switching, recorded-camera zoom and pan with reset, optional bone, mesh and IK-target overlays, draggable temporary IK targets with reset, keyboard shortcuts and English and Russian chrome. It has no GIF mode, prerecorded frames or network requests.
+- Standalone MCP tool `animator_export_html` offers `capabilities`, `export`, `status`, `cancel` and `result` for `current` and ordered relative `projects` decks with selected clips, labels, holds and looping. Jobs are bounded by concurrency, runtime, TTL and cancel-grace limits; output is staged to a temporary sibling, fsynced and renamed atomically, and guarded by relative-path, realpath, symlink, stale-revision, output-conflict and scoped-editing checks. Results never include HTML, base64 or host paths.
+- The portable package ships the shared review modules, builder assets and player, so both archives include the live player runtime.
+### Fixed
+- Static and non-static clip classification uses the presence of animation track data consistently in both editor and MCP exports.
+- The live player maps camera Y and frames visible IK targets correctly, serializes project and clip loads so rapid switches cannot overlap renderers on one canvas, and reports clear errors when WebGL2 is unavailable.
+- Review export refuses filesystem aliases of input documents and textures, hides the configured host root in errors, protects the bound current document from output conflicts, validates embedded runtime package bytes and serializes publication commits against cancellation.
+### Documentation
+- README, the editor and MCP guides, the animator-mcp skill and English and Russian Help describe Review Player export, live WASM and WebGL2 requirements, extractability and MCP multi-character export.
 ## [1.3.2] - 2026-12-20
 
 Eighth versioned release. **Project → Inspect texture atlas…** gains an **All textures** grid for every project texture, **Layered assembly** previews cropped artwork and its pivot, refused **Edit mesh** attempts explain the next step, and the footer tracks session activity in a collapsible console with a detached window.
@@ -507,6 +521,7 @@ and portable folder are all published from one revision.
 - `THIRD_PARTY_NOTICES.md` gains an example-art section with the attribution and
   the noncommercial limits of the licensed packs.
 
+[1.4.0]: https://github.com/nazgull30/avengine-animator2d-editor/releases/tag/v1.4.0
 [1.3.2]: https://github.com/nazgull30/avengine-animator2d-editor/releases/tag/v1.3.2
 [1.3.1]: https://github.com/nazgull30/avengine-animator2d-editor/releases/tag/v1.3.1
 [1.3.0]: https://github.com/nazgull30/avengine-animator2d-editor/releases/tag/v1.3.0

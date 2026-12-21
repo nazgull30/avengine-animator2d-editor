@@ -1,0 +1,210 @@
+// Current-character snapshot collection for the Review Player export.
+//
+// The editor is the only adapter that reads the live AnimatorSession: it takes
+// the RON text of the current revision (including unsaved edits), the schema
+// version, the authored clips and the bound texture bytes exactly as they were
+// loaded. Nothing here mutates the session, its history, the selection, the
+// playhead, locks or the dirty state; the caller's image registry is only read.
+
+import { reviewError } from "../../../review/core/errors.mjs";
+import { sha256Hex } from "../../../review/core/sha256.mjs";
+import { documentImageIds } from "../examples/characterPacks";
+import { imageHeaderDimensions } from "../imageHeader";
+import type { ImageAssets } from "../imageAssets";
+import { imageKindOf } from "../projectImages";
+import type { AnimatorSession } from "../session";
+
+/** One clip fact consumed by the shared review builder. */
+export type EditorReviewClipFact = {
+  readonly id: string;
+  readonly label: string;
+  readonly durationMs: number;
+  readonly holdMs: number;
+  readonly looping: boolean;
+  readonly still: boolean;
+};
+
+/** One texture fact with its exact stored bytes. */
+export type EditorReviewTextureFact = {
+  readonly asset: string;
+  readonly mime: "image/png" | "image/webp";
+  readonly bytes: Uint8Array;
+  readonly width: number;
+  readonly height: number;
+};
+
+/** Source metadata for the editor's current document revision. */
+export type EditorReviewSourceFact = {
+  readonly kind: "editor-current";
+  readonly path: null;
+  readonly revision: number;
+  readonly documentFormat: "ron";
+  readonly documentVersion: number;
+  readonly documentSha256: string;
+};
+
+/** One project fact in the shape `resolveReviewProjects` expects. */
+export type EditorReviewProjectFact = {
+  readonly id: string;
+  readonly name: string;
+  readonly source: EditorReviewSourceFact;
+  readonly document: { readonly format: "ron"; readonly text: string };
+  readonly textures: readonly EditorReviewTextureFact[];
+  readonly clips: readonly EditorReviewClipFact[];
+};
+
+/** Facts aligned with the single `current` input of a browser export. */
+export type EditorReviewFacts = {
+  readonly projects: readonly [EditorReviewProjectFact];
+};
+
+export type CollectReviewOptions = {
+  /** Project id the facts belong to; defaults to the first input id `p0`. */
+  readonly projectId?: string;
+  /** Display name from the opened project; the document name wins when set. */
+  readonly name?: string;
+  /** Held videos/captures observe cancellation between asset reads. */
+  readonly signal?: AbortSignal;
+};
+
+const ANIMATION_TRACK_ARRAYS = [
+  "transform_tracks",
+  "attachment_tracks",
+  "draw_order_tracks",
+  "influence_tracks",
+  "mesh_deform_tracks",
+  "color_tracks",
+  "path_tracks",
+  "events",
+] as const;
+
+function clipHasTracks(clip: unknown): boolean {
+  if (!clip || typeof clip !== "object") return false;
+  const record = clip as Record<string, unknown>;
+  return (
+    ANIMATION_TRACK_ARRAYS.some((key) => {
+      const value = record[key];
+      return Array.isArray(value) && value.length > 0;
+    }) ||
+    (record.time_map !== undefined && record.time_map !== null)
+  );
+}
+
+function throwIfAborted(signal?: AbortSignal) {
+  if (signal?.aborted) {
+    throw new DOMException("Review export aborted", "AbortError");
+  }
+}
+
+function textureIds(textures: Readonly<Record<string, string>>, document: Parameters<typeof documentImageIds>[0]) {
+  const ordered: string[] = [];
+  const seen = new Set<string>();
+  const add = (id: string) => {
+    if (seen.has(id)) return;
+    seen.add(id);
+    ordered.push(id);
+  };
+  for (const id of Object.keys(textures)) add(id);
+  for (const id of documentImageIds(document)) add(id);
+  return ordered;
+}
+
+/**
+ * Read the current editor document and its bound images without changing any
+ * editor state. Rejects `missing_texture` naming the asset when a declared or
+ * referenced texture has no bound PNG/WebP bytes.
+ */
+export async function collectEditorReviewFacts(
+  session: AnimatorSession,
+  images: ImageAssets,
+  options: CollectReviewOptions = {},
+): Promise<EditorReviewFacts> {
+  throwIfAborted(options.signal);
+  if (session.disposed || !session.loaded) {
+    throw reviewError("stale_revision", "The editor has no loaded document to export", {
+      expected: 0,
+      actual: session.disposed ? 0 : -1,
+    });
+  }
+  const snapshot = session.snapshot();
+  const exported = session.exportRon();
+  const revision = session.revision;
+  if (exported.revision !== snapshot.revision || revision !== snapshot.revision) {
+    throw reviewError("stale_revision", "The document changed while reading the review snapshot", {
+      expected: exported.revision,
+      actual: revision,
+    });
+  }
+  throwIfAborted(options.signal);
+
+  const projectId = options.projectId ?? "p0";
+  const document = snapshot.document;
+  const bytes = new TextEncoder().encode(exported.document);
+  const declared = document.textures ?? {};
+  const textures: EditorReviewTextureFact[] = [];
+
+  for (const asset of textureIds(declared, document)) {
+    throwIfAborted(options.signal);
+    const file = images.file(asset);
+    if (!file) {
+      throw reviewError("missing_texture", `Texture "${asset}" is not bound in the editor`, {
+        projectId,
+        asset,
+      });
+    }
+    const data = new Uint8Array(await file.arrayBuffer());
+    throwIfAborted(options.signal);
+    const kind = imageKindOf(data);
+    if (!kind) {
+      throw reviewError("missing_texture", `Texture "${asset}" is not a PNG or WebP image`, {
+        projectId,
+        asset,
+      });
+    }
+    const mime = kind === "png" ? "image/png" : "image/webp";
+    let width = 0;
+    let height = 0;
+    try {
+      const dimensions = imageHeaderDimensions(data, mime);
+      width = dimensions.width;
+      height = dimensions.height;
+    } catch {
+      throw reviewError("missing_texture", `Texture "${asset}" has an invalid image header`, {
+        projectId,
+        asset,
+      });
+    }
+    textures.push({ asset, mime, bytes: data, width, height });
+  }
+
+  const clips: EditorReviewClipFact[] = document.clips.map((clip) => ({
+    id: clip.id,
+    label: clip.name?.trim() ? clip.name : clip.id,
+    durationMs: Math.max(0, Math.round(clip.duration_s * 1_000_000) / 1000),
+    holdMs: 0,
+    looping: Boolean(clip.looping),
+    still: !clipHasTracks(clip),
+  }));
+
+  const name = document.name?.trim() || options.name?.trim() || "Current character";
+
+  return {
+    projects: [
+      {
+        id: projectId,
+        name,
+        source: {
+          kind: "editor-current",
+          path: null,
+          revision: snapshot.revision,
+          documentFormat: "ron",
+          documentVersion: document.schema_version,
+          documentSha256: sha256Hex(bytes),
+        },
+        document: { format: "ron", text: exported.document },
+        textures,
+        clips,
+      },
+    ],
+  };
+}

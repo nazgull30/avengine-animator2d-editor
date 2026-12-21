@@ -17,6 +17,10 @@ import { webgl2Package } from "./vite.webgl2";
 // permission.
 const examples = fileURLToPath(new URL("../../examples", import.meta.url));
 const mcp = fileURLToPath(new URL("../mcp", import.meta.url));
+// The Review Player export imports the shared review builder/player sources and
+// the committed JSON adapter package with Vite `?raw`/`?url` imports.
+const review = fileURLToPath(new URL("../review", import.meta.url));
+const wasmPackage = fileURLToPath(new URL("../crates/wasm/pkg", import.meta.url));
 
 // The release version lives in the root package.json; the editor manifest
 // carries the same number. Read it once at config time so the running studio
@@ -35,7 +39,13 @@ export default {
   define: { __APP_VERSION__: JSON.stringify(releaseVersion) },
   server: {
     fs: {
-      allow: [searchForWorkspaceRoot(process.cwd()), examples, mcp],
+      allow: [
+        searchForWorkspaceRoot(process.cwd()),
+        examples,
+        mcp,
+        review,
+        wasmPackage,
+      ],
     },
   },
 };

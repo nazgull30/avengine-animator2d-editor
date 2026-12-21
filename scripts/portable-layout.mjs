@@ -16,6 +16,7 @@
 //   animator/launcher/*.mjs      the three launcher modules listed below
 //   animator/mcp/*               the stdio modules and tools.json
 //   animator/mcp/node_modules/   only the dependencies animator/mcp declares
+//   animator/review/**           the shared live-WASM review core, builder and player assets
 //   animator/editor/dist/**      the production bundle
 //   animator/editor/dist/webgpu/**  the WebGPU renderer: manifest, glue, module
 //   animator/editor/dist/webgl2/**  its WebGL2 fallback, built from the same crate
@@ -114,6 +115,8 @@ export const MCP_FILES = [
   "image-labels.mjs",
   "comparison.mjs",
   "generate-feedback.mjs",
+  "review-export.mjs",
+  "review-jobs.mjs",
   "tools.json",
 ];
 
@@ -131,6 +134,39 @@ export const WASM_FILES = [
   // Marks the glue as ESM and names the package entry point; without it Node
   // reparses the glue and warns on every start.
   "package.json",
+];
+
+/**
+ * Shared Review Player runtime modules and browser assets, relative to
+ * `animator/review/`. The standalone MCP HTML export loader reads these files
+ * from the portable folder at the same repository-relative paths the editor
+ * build uses, so only the live Rust WASM paths ship: no GIF codec, no sidecar
+ * and no test tree. `assets.node.mjs` reads the committed JSON adapter under
+ * `animator/crates/wasm/pkg/` and the WebGL2 renderer under
+ * `animator/editor/dist/webgl2/`; both are shipped by their own allowlists.
+ */
+export const REVIEW_FILES = [
+  "core/base64.mjs",
+  "core/errors.mjs",
+  "core/format.mjs",
+  "core/limits.mjs",
+  "core/safe-json.mjs",
+  "core/sha256.mjs",
+  "core/timeline.mjs",
+  "builder/assemble-html.mjs",
+  "builder/assets.mjs",
+  "builder/assets.node.mjs",
+  "builder/camera.mjs",
+  "builder/camera.node.mjs",
+  "builder/collect.mjs",
+  "builder/manifest.mjs",
+  "builder/wasm-inline.mjs",
+  "assets/shell.html",
+  "assets/deck.css",
+  "assets/player/state.js",
+  "assets/player/wasm-mode.js",
+  "assets/player/ui.js",
+  "assets/player/bootstrap.js",
 ];
 
 /** The production bundle emits the WebAssembly module as one hashed asset. */
@@ -188,6 +224,7 @@ export const ALLOWED_PREFIXES = [
   "examples/",
   "animator/launcher/",
   "animator/mcp/",
+  "animator/review/",
   "animator/editor/dist/",
   "animator/crates/wasm/pkg/",
 ];
@@ -255,8 +292,9 @@ node animator/mcp/server.mjs
 
 It speaks JSON-RPC 2.0 on stdin/stdout; diagnostics go to stderr. There is no
 browser bridge and no live editor session: document, project, asset, library,
-storyboard, comparison and native preview work all run against the private
-store or files below a configured project root.
+storyboard, comparison, native preview and \`animator_export_html\` interactive
+live-WASM Review Player export all run against the private store or files below
+a configured project root.
 
 ## Layout
 
@@ -265,6 +303,7 @@ store or files below a configured project root.
 | \`start.mjs\` | portable entry point |
 | \`animator/launcher/\` | loopback server |
 | \`animator/mcp/\` | MCP server, protocol and tool list |
+| \`animator/review/\` | shared live-WASM Review Player core, builder and browser assets |
 | \`animator/editor/dist/\` | built editor bundle, with \`webgpu/\` and \`webgl2/\` beside it |
 | \`animator/crates/wasm/pkg/\` | prebuilt WebAssembly package and its glue |
 | \`PORTABLE-MANIFEST.json\` | path, size and SHA-256 of every shipped file |
@@ -516,6 +555,31 @@ async function assertNoUnlistedModules(root, relativeDir, allowlist) {
   }
 }
 
+async function assertNoUnlistedReviewAssets(root, allowlist) {
+  const listed = new Set(allowlist);
+  const stack = ["animator/review/assets"];
+  while (stack.length > 0) {
+    const current = stack.pop();
+    const absDir = path.join(root, current);
+    const info = await lstatOrNull(absDir);
+    if (info === null || !info.isDirectory()) return;
+    for (const name of await readdir(absDir)) {
+      const relativePath = `${current}/${name}`;
+      const childInfo = await lstatOrNull(path.join(absDir, name));
+      if (childInfo === null) continue;
+      if (childInfo.isDirectory()) {
+        stack.push(relativePath);
+        continue;
+      }
+      if (!listed.has(relativePath)) {
+        throw portableError(
+          `unlisted review asset ${relativePath}: add it to REVIEW_FILES in scripts/portable-layout.mjs or confirm it is not needed at runtime`,
+        );
+      }
+    }
+  }
+}
+
 /**
  * Collect the runtime dependencies of `animator/mcp/package.json`.
  *
@@ -698,6 +762,9 @@ export async function collectPortable({ root }) {
   for (const name of MCP_FILES) {
     files.push(await readShippedFile(context, `animator/mcp/${name}`, "the MCP server owns the document store and the stdio protocol"));
   }
+  for (const name of REVIEW_FILES) {
+    files.push(await readShippedFile(context, `animator/review/${name}`, "the shared live-WASM Review Player runtime and HTML export assets"));
+  }
   for (const name of WASM_FILES) {
     files.push(await readShippedFile(context, `animator/crates/wasm/pkg/${name}`, "the prebuilt WebAssembly package the standalone MCP server reads"));
   }
@@ -711,7 +778,11 @@ export async function collectPortable({ root }) {
   // Parse every shipped module with the Node that will run it. A syntax error
   // here would otherwise reach the user as a launcher that exits instantly.
   for (const file of files) {
-    if (file.path.endsWith(".mjs") || file.path === "animator/crates/wasm/pkg/avengine_animator_wasm.js") {
+    if (
+      file.path.endsWith(".mjs") ||
+      file.path === "animator/crates/wasm/pkg/avengine_animator_wasm.js" ||
+      file.path.startsWith("animator/review/assets/player/")
+    ) {
       assertModuleParses(path.join(resolvedRoot, file.path), file.path, file.sha256);
     }
   }
@@ -753,6 +824,10 @@ export async function collectPortable({ root }) {
 
   await assertNoUnlistedModules(resolvedRoot, "animator/launcher", LAUNCHER_FILES.map((name) => `animator/launcher/${name}`));
   await assertNoUnlistedModules(resolvedRoot, "animator/mcp", MCP_FILES.map((name) => `animator/mcp/${name}`));
+  const runtimeReviewFiles = REVIEW_FILES.map((name) => `animator/review/${name}`);
+  await assertNoUnlistedModules(resolvedRoot, "animator/review/core", runtimeReviewFiles);
+  await assertNoUnlistedModules(resolvedRoot, "animator/review/builder", runtimeReviewFiles);
+  await assertNoUnlistedReviewAssets(resolvedRoot, runtimeReviewFiles);
 
   files.push(await readShippedFile(context, "THIRD_PARTY_NOTICES.md", "licenses of the components in this build"));
   files.push(...(await collectExampleLicenses(context)));

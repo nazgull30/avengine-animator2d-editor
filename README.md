@@ -9,6 +9,7 @@ Turn layered artwork into an animated character in your browser. Build a skeleto
 | Rigging, posing and keyframe editing | ✅ | ✅ |
 | Orbit example and in-app Help | ✅ | ✅ |
 | Project files, GIF, WebP, video, PNG sequence and sprite sheet export | ✅ | ✅ |
+| Interactive Review Player HTML export | ✅ | ✅ |
 | MCP and AI assistant control | ❌ | ✅ |
 
 GitHub Pages serves static files without the local MCP server. The standalone stdio server, project and asset file access and native previews need a [local run](#quick-start); the static site keeps the interactive editor.
@@ -77,7 +78,9 @@ The server and its files stay on this machine. That does not make a session priv
 
 Edits can also be addressed by target: `animator_select` reads named nodes, clips, slots, layers and events, and `animator_patch` applies one atomic batch at a `base_revision`, so a stale or refused patch writes nothing. See [targeted editing](animator/mcp/tests/targets.md).
 
-A project folder is the agent handoff: set `AVENGINE_ANIMATOR_MCP_PROJECT_ROOT` to it, open `animator.ron` with `animator_project`, bind textures with `animator_assets` and save with the same tool. Previews return base64 PNGs inside the tool result; nothing writes PNG or video bytes to a path. In-tab video export and portable ZIP transfers stay browser features. The [retirement record](docs/bridge-retirement-audit.md) lists every limitation and the standalone alternatives.
+A project folder is the agent handoff: set `AVENGINE_ANIMATOR_MCP_PROJECT_ROOT` to it, open `animator.ron` with `animator_project`, bind textures with `animator_assets` and save with the same tool. Previews return base64 PNGs inside the tool result; besides guarded project, asset and review outputs, nothing writes PNG or video bytes to a path. In-tab GIF, WebP, video and PNG sequence export and portable ZIP transfers stay browser features. The [retirement record](docs/bridge-retirement-audit.md) lists every limitation and the standalone alternatives.
+
+With a configured project root, the standalone MCP tool `animator_export_html` publishes an interactive Review Player HTML file to a relative output path. The browser editor exports only the current character with one, many or all clips, while the standalone MCP tool also exports ordered multiple characters from relative project files. Both play live through the embedded Rust WASM runtime with WebGL2 required in the recipient browser, and both warn that interactive HTML embeds rig data and textures that recipients can extract. Existing GIF, WebP, video and PNG sequence exports stay separate editor features. See [Review Player HTML export](animator/mcp/README.md#review-player-html-export).
 
 ## Try Orbit
 
@@ -96,6 +99,7 @@ Try [changing the first curve in Reach](examples/README.md) to make the hand mov
 - **Set up the rig.** Choose **New**, add joints in **Setup** and attach artwork in slots. Use skins to swap parts while keeping the same skeleton.
 - **Shape the motion.** Create a clip, set keyframes and adjust easing in **Graph**. Use inverse kinematics to guide a limb or add spring motion to a chain of joints.
 - **Share a preview.** Export an animated GIF or WebP, or choose a video format supported by your browser. For compositing or frame-by-frame work, export a PNG sequence as one ZIP with transparent RGBA frames, or a sprite sheet as one padded PNG grid of the same frames. Available video encoders vary by browser and device.
+- **Share an interactive review.** Choose **Export → Review Player (.html)** to publish the current character with one, many or all clips as one autonomous HTML file that plays live through the embedded Rust WASM runtime (WebGL2 required). It works offline and embeds the rig document and bound textures, so recipients can extract the character, its animations and artwork; share it only with trusted recipients. The browser editor exports only the current character; multi-character decks stay in the standalone MCP tool. Existing GIF, WebP, video and PNG sequence export stays separate.
 - **Inspect and assemble artwork.** **Project > Inspect texture atlas…** opens the texture atlas viewer, where **All textures** shows every project texture as a thumbnail grid before jumping to a page and region. **Layered assembly** previews the current slot and attachment with its cropped artwork and pivot while you place separate parts; see the [assembly workflows](docs/character-assembly-workflows.md).
 - **Follow each change.** The footer shows the latest session activity. Open the [activity console](animator/editor/README.md#activity-console) to review, copy or clear recent edits, renders and refused actions, or detach it into a live separate window; unavailable **Edit mesh** states explain the next step in place.
 

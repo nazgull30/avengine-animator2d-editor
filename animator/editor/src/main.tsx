@@ -164,6 +164,7 @@ import type { AnimDocument } from "./session/types";
 import orbit from "../demo/orbit.json?raw";
 import "./style.css";
 import { VideoExport } from "./video/VideoExport";
+import { ReviewPlayerExport } from "./review/ReviewPlayerExport";
 import { appVersion } from "./version";
 import { ActivityConsole, ActivityFooter } from "./activity/ActivityConsole";
 import { recordActivity } from "./activity/store";
@@ -1574,19 +1575,31 @@ function AnimatorEditor({
           select={select}
           onAtlasHighlight={setAtlasLinks}
           video={
-            <VideoExport
-              key={revision}
-              project={project}
-              images={images}
-              clips={doc.clips}
-              clipLabels={clipLabels}
-              clip={clip?.id}
-              previewPose={previewPose}
-              skin={skin}
-              skins={doc.skins}
-              skinLabels={skinLabels}
-              pause={pauseForHelp}
-            />
+            <>
+              <VideoExport
+                key={revision}
+                project={project}
+                images={images}
+                clips={doc.clips}
+                clipLabels={clipLabels}
+                clip={clip?.id}
+                previewPose={previewPose}
+                skin={skin}
+                skins={doc.skins}
+                skinLabels={skinLabels}
+                pause={pauseForHelp}
+              />
+              <ReviewPlayerExport
+                key={`review-${revision}`}
+                session={session}
+                images={images}
+                filename={project.filename}
+                name={doc.name}
+                clips={doc.clips}
+                currentClip={clip?.id}
+                pause={pauseForHelp}
+              />
+            </>
           }
           opened={opened}
           saved={(portable) => {

@@ -155,13 +155,73 @@ try {
         );
     }
   }
+  const reviewChapterIndex = english.findIndex((c) => c.id === "project-files");
+  const reviewEnglish = english[reviewChapterIndex];
+  const reviewRussian = translations.get("project-files");
+  const reviewSectionIndex = reviewEnglish.sections.findIndex(
+    (section) => section.title === "Export a Review Player",
+  );
+  assert.ok(reviewSectionIndex >= 0, "Missing English Review Player section");
+  assert.ok(reviewRussian, "Missing Russian project-files chapter");
+  assert.match(reviewRussian.sections[reviewSectionIndex].title, /[а-я]/i);
+  await list.getByRole("button").nth(reviewChapterIndex).click();
+  assert.equal(
+    await article.locator("h2").nth(reviewSectionIndex).innerText(),
+    reviewRussian.sections[reviewSectionIndex].title,
+  );
+  assert.match(
+    await article.locator("section").nth(reviewSectionIndex).innerText(),
+    /извлечь персонажа/,
+  );
+  await search.fill("временную позу");
+  await search.press("Enter");
+  await article.locator("h2:focus").waitFor();
+  assert.equal(
+    await article.locator("h2:focus").innerText(),
+    reviewRussian.sections[reviewSectionIndex].title,
+  );
+  assert.equal(
+    await article
+      .locator("section")
+      .nth(reviewSectionIndex)
+      .locator("p mark")
+      .first()
+      .innerText(),
+    "временную позу",
+  );
+  await button("English").click();
+  assert.equal(
+    await article.locator("h2").nth(reviewSectionIndex).innerText(),
+    reviewEnglish.sections[reviewSectionIndex].title,
+  );
+  assert.match(
+    await article.locator("section").nth(reviewSectionIndex).innerText(),
+    /extract the character/,
+  );
+  await search.fill("temporary pose");
+  await search.press("Enter");
+  await article.locator("h2:focus").waitFor();
+  assert.equal(
+    await article.locator("h2:focus").innerText(),
+    reviewEnglish.sections[reviewSectionIndex].title,
+  );
+  assert.equal(
+    await article
+      .locator("section")
+      .nth(reviewSectionIndex)
+      .locator("p mark")
+      .first()
+      .innerText(),
+    "temporary pose",
+  );
+  await button("Clear Help search").click();
   await page.keyboard.press("Escape");
   await guide.waitFor({ state: "hidden" });
   assert.match(await footer(), /Unsaved changes.*12 joints.*r1/);
   await button("Undo").click();
   assert.match(await footer(), /In memory/);
   await page.reload();
-  await open("ru");
+  await open("en");
   await page.addInitScript(() =>
     Object.defineProperty(window, "localStorage", {
       get() {

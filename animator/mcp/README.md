@@ -85,8 +85,10 @@ host sets these; no tool argument chooses the executable or the root.
 | `atlas-segmentation.mjs` | Shared deterministic alpha segmentation of one atlas page: connected components, sparse and clipped proposals, a confidence per proposal, the area, region and pixel caps, and the merge, split, rectangle, accept and reject corrections the editor and an evaluation reuse |
 | `atlas-region-eval.mjs` | Evaluation-only comparison of blind segmentation with authored rectangles: per-part ink ownership, padding and two quarter-turn anchorings, matched, split, merge, miss and undeclared classification with ambiguity codes, pixel coverage kept apart from exact rectangle matches, page-qualified identity across a page list with repeated coordinates, explicit bound corrections, a confidence aggregate and a minimum-area recovery ladder; it imports nothing outside the two atlas modules, so it never runs in the editor, the server or a build |
 | `psd.mjs` | Standalone `animator_psd`: a bounded Node decoder for 8-bit RGB PSD with explicit PSB, 16-bit and CMYK refusals, the slot, attachment and texture document shape preview or one revisioned replacement applies, and atomic layer PNG writes under the shared project guards; `tests/standalone-psd.mjs` checks it over real stdio. |
+| `review-export.mjs` | Standalone-only `animator_export_html`: interactive live-WASM Review Player HTML export over the current snapshot or ordered relative project files, guarded path and overwrite checks, atomic temporary-sibling publish and compact results; assembly is injectable and defaults to the shared `animator/review` core and builder |
+| `review-jobs.mjs` | Bounded review export jobs: concurrency and runtime limits, terminal TTL with expired-id tracking, cooperative cancellation, progress merging and session-close cleanup |
 | `frame-selection.mjs` | Representative frame selection for `animator_storyboard`: category mapping over summary peaks, motion-report findings and contact windows, an even-context reservation and a bounded cell budget |
-| `tools.json` | The single copy of the twenty-five `tools/list` definitions, the canonical inventory in [Tools](#tools) |
+| `tools.json` | The single copy of the twenty-six `tools/list` definitions, the canonical inventory in [Tools](#tools) |
 | `tests/` | Node test suites, including the optional external-oracle parity check |
 
 The owner factory resolves to `{ call(name, args), close() }`, where
@@ -101,13 +103,14 @@ lockfile, must be pure JavaScript with no native addon, and is shipped from
 
 ## Tools
 
-`tools/list` advertises all twenty-five definitions, every one
+`tools/list` advertises all twenty-six definitions, every one
 of them served by the standalone store: the nine original document tools,
 `animator_select` and `animator_patch`, `animator_checkpoint`,
 `animator_reach`, `animator_variants`, `animator_native_preview`,
 `animator_motion_library`, `animator_motion`, `animator_storyboard`,
 `animator_compare`, `animator_project`, `animator_assets`,
-`animator_atlas`, `animator_psd`, `animator_rig` and `animator_mesh`.
+`animator_atlas`, `animator_psd`, `animator_rig`, `animator_mesh` and
+`animator_export_html`.
 The nine
 original tools keep their names, arguments, results and error codes; the
 additions need no protocol revision change and no mode switch. The one additive
@@ -4417,3 +4420,277 @@ the imported layers, and an optional `name` of at most 128 characters, refused
 as `invalid_argument` above that.
 `tests/standalone-psd.mjs` covers the round trip over real stdio against an
 independently built fixture, and the browser side stays in `animator/editor/tests`.
+
+## Review Player HTML export
+
+`animator_export_html` is a standalone-only tool that publishes one autonomous
+interactive live-WASM Review Player HTML file. The only mode is `interactive`
+(the alias `wasm` is accepted at the request boundary); `gif` and every other
+mode answer `unsupported_mode`. There is no GIF metadata, payload, codec or
+native sidecar in this path, and the existing `animator_export` JSON/RON tool
+is untouched. Interactive HTML embeds rig data and textures that recipients
+can extract; every result carries the `interactive_extractable` warning.
+
+Operations:
+
+- `capabilities` returns the supported modes, the exact resolved limits, write
+  availability, runtime package availability (ids, byte lengths and SHA-256
+  when the shared asset loader is present) and the extractability warning. It
+  has no side effects and never returns the absolute project root.
+- `export` takes `source: "current"` with a required `base_revision`, or
+  `source: "projects"` with an ordered array of relative project paths (each
+  optional `id`, `name` and `clips` selection with `label`, `holdMs` and
+  `looping`). It also takes `mode`, `title`, `language`, `background`,
+  `capture` (width, height, fps and camera scope/fit/padding/explicit), `player`,
+  relative `output`, explicit `overwrite` and optional `wait_ms`. A stale
+  current `base_revision` answers `stale_revision` with `expected` and `actual`;
+  a missing declared texture answers `missing_texture` naming the project and
+  asset; an existing target needs `overwrite: true` and answers `target_exists`
+  otherwise; an output resolving to any input document or texture answers
+  `output_conflict`. Under strict scoped editing `export` answers
+  `unscoped_write` before a job starts.
+- `status` reports `job_id`, `state` (`queued`, `running`, `done`, `failed` or
+  `cancelled`), `progress` and the terminal result or error; `wait_ms` may wait
+  for completion.
+- `cancel` aborts the job cooperatively, cleans any staging file and leaves a
+  previous target untouched; cancelling a terminal job is idempotent.
+- `result` returns the compact summary or a bounded page over `durations` with
+  `cursor` and `limit`; it never returns HTML or base64.
+
+Limits come from `animator/review/core/limits.mjs` and may be overridden
+through `AVENGINE_ANIMATOR_REVIEW_LIMITS` or `AVENGINE_ANIMATOR_REVIEW_*`
+environment variables; `capabilities` reports the resolved values. Jobs share
+those limits: `maxConcurrentJobs`, `maxJobRuntimeMs`, `jobTtlMs` after a
+terminal state and `cancelGraceMs`. Unknown job ids answer `job_not_found`;
+expired ids answer `job_expired`. Paths are guarded exactly like
+`animator_project`: relative paths only, canonical root containment below
+`AVENGINE_ANIMATOR_MCP_PROJECT_ROOT`, realpath prevention of symlink escapes
+and target symlinks, an existing parent directory, no host path in the
+manifest, result or error, and an atomic temporary-sibling write with `fsync`
+and `rename`. Failures and cancellation delete the temporary file and preserve
+the previous file.
+
+The HTML assembly is an injectable boundary in `composeReviewExport(owner, {
+assemble })`; the default adapter calls the shared `animator/review/core` and
+`animator/review/builder` modules and expects the shared asset-loader and
+camera-provider interfaces those modules expose. Focused coverage lives in
+`tests/review-export.test.mjs` alongside the protocol-surface checks.
+
+### Verified examples
+
+`node --test animator/mcp/tests/standalone-review-html.mjs` drives the real
+`server.mjs` over the standard stdio text client with the repository projects
+and textures below `AVENGINE_ANIMATOR_MCP_PROJECT_ROOT` and the working prebuilt
+WebGL2 package injected through the trusted host override
+`AVENGINE_ANIMATOR_REVIEW_WEBGL2_PACKAGE=runs/offline-wasm-proof/pkg-webgl`.
+It covers capabilities discovery, a current dirty snapshot, selected clips in
+two ordered projects, auto-fit cameras, status, paged results, hash checks,
+cancellation, refusals and preservation. The verified outputs and compact
+receipts are saved in `runs/review-mcp/`:
+`capabilities.json`, `current-dirty.html`, `current-dirty.result.json`,
+`two-projects.html` and `two-projects.result.json`.
+
+#### Discovery
+
+```json
+{"operation": "capabilities"}
+```
+
+The verified reply has no side effects, names no absolute project root, and
+reports the live-WASM-only modes, exact resolved limits, write state, the
+extractability warning and the real embedded package hashes (full reply in
+`runs/review-mcp/capabilities.json`):
+
+```json
+{
+  "ok": true,
+  "tool": "animator_export_html",
+  "operations": ["capabilities", "export", "status", "cancel", "result"],
+  "modes": {"interactive": true, "gif": false, "wasmAlias": "interactive"},
+  "write": {"enabled": true, "configured": true, "strictScopedEditing": false},
+  "warnings": [{
+    "code": "interactive_extractable",
+    "message": "Interactive review HTML embeds rig data and textures that recipients can extract."
+  }],
+  "runtime": {
+    "profile": "webgpu-then-webgl2",
+    "webgl2Required": true,
+    "packages": [
+      {"id": "adapter", "bytes": 8238732, "sha256": "5b3bdf0f44fa84f8da1232770c09b13508d7127c7f6a614d27f31d12f89b5991"},
+      {"id": "render-webgl2", "bytes": 6591928, "sha256": "ec0a2f61a63b38884e92f1c06f2f6e23ca6d5f03c2bfd58d59cc45e01124d064"}
+    ],
+    "available": true
+  }
+}
+```
+
+#### Current dirty snapshot
+
+After `animator_project { operation: "open", path: "examples/fabric/animator.ron" }`
+returns revision `0`, one patch sets the root node's local translation to
+`{ x: 25, y: 0 }` and produces revision `1`. The export below uses the `wasm`
+alias, selected clips with labels/holds/looping and an explicit fixed camera:
+
+```json
+{
+  "operation": "export",
+  "source": "current",
+  "mode": "wasm",
+  "base_revision": 1,
+  "clips": [
+    {"id": "breeze", "label": "Breeze dirty", "holdMs": 125, "looping": false},
+    {"id": "gust", "label": "Gust dirty", "holdMs": 0, "looping": true}
+  ],
+  "title": "Current dirty snapshot",
+  "capture": {
+    "width": 640, "height": 480, "fps": 10,
+    "camera": {"scope": "clip", "fit": "explicit", "explicit": {"scale": 1.5, "originPx": [320, 240]}}
+  },
+  "output": "runs/review-mcp/current-dirty.html",
+  "overwrite": true,
+  "wait_ms": 60000
+}
+```
+
+The verified compact reply (excerpt; full receipt in
+`runs/review-mcp/current-dirty.result.json`):
+
+```json
+{
+  "ok": true,
+  "state": "done",
+  "mode": "interactive",
+  "output": {
+    "path": "runs/review-mcp/current-dirty.html",
+    "bytes": 20448240,
+    "sha256": "1ea4249bb699764d674df6d37bc30290ed76dc999c18416d4960565e4fbeb05a"
+  },
+  "projects": [{
+    "id": "p0", "name": "Fabric", "revision": 1, "clipCount": 2, "textures": 1,
+    "documentSha256": "7e5cd733033d4dcd605a153ecf706cbd70ce012fe59cdba272427e032a6ef3a9"
+  }],
+  "counts": {"projects": 1, "clips": 2, "frames": 0, "textures": 1},
+  "capture": {"width": 640, "height": 480, "fps": 10, "stepMs": 100, "camera": {"scope": "clip", "fit": "explicit", "paddingPx": 16, "explicit": {"scale": 1.5, "originPx": [320, 240]}}},
+  "durations": [{
+    "projectId": "p0", "clipId": "breeze", "label": "Breeze dirty",
+    "durationMs": 2000, "holdMs": 125, "looping": false, "still": false,
+    "camera": {"scale": 1.5, "originPx": [320, 240]}
+  }],
+  "runtime": {"profile": "webgpu-then-webgl2", "jsonAdapter": "committed-pkg", "packages": ["adapter", "render-webgl2"], "glue": "rt-glue-js"}
+}
+```
+
+The published file matches `output.bytes` and its SHA-256, embeds the patched
+`p0-doc` JSON whose root translation is `25`, keeps every payload digest
+matching, leaves `examples/fabric/animator.ron` unchanged on disk and leaves
+the session dirty at revision `1` with `saved_revision: 0`. A stale
+`base_revision: 0` in the same state answers `stale_revision` with
+`expected: 0`, `actual: 1` and writes nothing.
+
+#### Selected clips across two ordered projects
+
+```json
+{
+  "operation": "export",
+  "source": "projects",
+  "mode": "interactive",
+  "projects": [
+    {
+      "path": "examples/ribbon/animator.ron", "id": "ribbon", "name": "Ribbon",
+      "clips": [{"id": "travel", "label": "Travel review", "holdMs": 200, "looping": false}]
+    },
+    {
+      "path": "examples/fabric/animator.ron", "id": "fabric", "name": "Fabric",
+      "clips": [{"id": "gust", "label": "Gust review", "holdMs": 150, "looping": false}, "breeze"]
+    }
+  ],
+  "title": "Review acceptance",
+  "language": "ru",
+  "background": "#101820",
+  "capture": {"width": 640, "height": 480, "fps": 10, "camera": {"scope": "project", "fit": "artwork"}},
+  "player": {"defaultProject": "fabric", "defaultClip": "gust", "loopDefault": false},
+  "output": "runs/review-mcp/two-projects.html",
+  "overwrite": true,
+  "wait_ms": 0
+}
+```
+
+The immediate reply is `{ "ok": true, "job_id": "rv-...", "state":
+"running", "progress": ... }`. Calling `status` with that `job_id` and
+`wait_ms: 90000` reached `done`; its compact result is saved in
+`runs/review-mcp/two-projects.result.json` and matches:
+
+```json
+{
+  "ok": true,
+  "job_id": "rv-8bc215d68fb6cc9e83",
+  "state": "done",
+  "result": {
+    "format": "avengine.animator.review",
+    "version": 1,
+    "mode": "interactive",
+    "output": {
+      "path": "runs/review-mcp/two-projects.html",
+      "bytes": 20476882,
+      "sha256": "b4bf03166a9b510e36789324ea14ad8b54de18671a80685b7fff80bd7d8fd247"
+    },
+    "projects": [
+      {"id": "ribbon", "name": "Ribbon", "revision": 0, "clipCount": 1, "textures": 3,
+       "documentSha256": "ebbaf32b5c3d8b85e6067dbb9ec61d4a2b6a2cb87ffecb0f2b86d68089cf567e"},
+      {"id": "fabric", "name": "Fabric", "revision": 0, "clipCount": 2, "textures": 1,
+       "documentSha256": "187e8bb0b8e8ad336ccd347d77a9d96b072c485ae55a261c1488cc7b319ffbbf"}
+    ],
+    "counts": {"projects": 2, "clips": 3, "frames": 0, "textures": 4},
+    "capture": {"width": 640, "height": 480, "fps": 10, "stepMs": 100, "camera": {"scope": "project", "fit": "artwork", "paddingPx": 16, "explicit": null}}
+  }
+}
+```
+
+The embedded deck keeps project order `ribbon` then `fabric`, clip order
+`travel`, `gust`, `breeze`, the labels and holds above and one auto-fit camera
+for every fabric clip because `scope` is `project`. The file bytes match the
+returned size and SHA-256, every embedded payload digest matches its bytes and
+no compact result contains HTML, base64 or the configured root. `result` pages
+the durations without payloads:
+
+```json
+{"operation": "result", "job_id": "rv-8bc215d68fb6cc9e83", "cursor": 0, "limit": 1}
+```
+
+answers a one-entry page whose `durationPage` is
+`{ "cursor": 0, "limit": 1, "total": 3, "nextCursor": 1 }`; `cursor: 1`
+returns `gust` with `nextCursor: 2`, and `cursor: 2` returns `breeze` with
+`nextCursor: null`.
+
+#### Cancellation, refusals and preservation
+
+Starting the same export for `examples/mix-and-match/animator.ron` with
+`wait_ms: 0` over an existing target and immediately cancelling returns:
+
+```json
+{"operation": "cancel", "job_id": "rv-be725eb0fc86a426ab"}
+```
+
+```json
+{"ok": true, "job_id": "rv-be725eb0fc86a426ab", "state": "cancelled", "cancelled": true}
+```
+
+A repeated cancel is idempotent, `status` reports `state: "cancelled"` with
+`error.code: "cancelled"`, the previous target keeps its original bytes and no
+temporary staging file remains. Refusals keep the same preservation contract:
+
+```json
+{"operation": "export", "source": "projects", "mode": "gif", "projects": [{"path": "examples/fabric/animator.ron"}], "output": "runs/review-mcp/.tmp/out.html", "overwrite": true, "wait_ms": 60000}
+```
+
+answers `isError: true` with
+`{ "ok": false, "error": { "code": "unsupported_mode", "message": "Unsupported review mode: gif. Only live WASM (interactive) is supported", "mode": "gif" } }`.
+A missing declared texture answers a failed job with `error.code:
+"missing_texture"`, `projectId: "p0"` and `asset: "fabric"`; an existing
+target without `overwrite: true` answers `target_exists` before any job
+starts; a stale current revision answers `stale_revision`; and with
+`AVENGINE_ANIMATOR_MCP_SCOPED_EDITING=1` `capabilities` reports
+`write.enabled: false` with `code: "unscoped_write"` and `export` refuses
+with `unscoped_write` before creating a job. In every refusal and in
+cancellation the previous target and the real input files stay byte-identical
+and no staging file is left behind.

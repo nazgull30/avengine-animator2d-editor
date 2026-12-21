@@ -62,7 +62,7 @@ The meaning of each tool, its arguments, its envelopes and its error codes are i
 
 ## Tool inventory
 
-The twenty-five live tools, grouped by the work they serve:
+The twenty-six live tools, grouped by the work they serve:
 
 - Documents and revisions: `animator_open`, `animator_export`,
   `animator_apply`, `animator_inspect`, `animator_sample`, `animator_generate`,
@@ -76,7 +76,7 @@ The twenty-five live tools, grouped by the work they serve:
   applies the parametric templates and pose presets, and
   `animator_motion_library` saves and transfers motion files.
 - Review: `animator_analyze`, `animator_storyboard`, `animator_compare`,
-  `animator_native_preview`.
+  `animator_native_preview`, `animator_export_html`.
 - Project files: `animator_project`, `animator_assets`, `animator_atlas`,
   `animator_psd`.
 
@@ -309,11 +309,115 @@ list ran.
   at `no_improvement` or `budget` has not fixed the clip, and the reply says
   which findings are still open.
 
+## Export the Review Player
+
+`animator_export_html` is a standalone-only tool that publishes one autonomous
+interactive live-WASM Review Player HTML file. Its only mode is `interactive`;
+the request-boundary alias `wasm` is accepted, and `gif` or any other mode
+answers `unsupported_mode`. There is no GIF mode, GIF metadata, codec or
+native sidecar in this path, and the existing `animator_export` document-text
+tool is untouched. Interactive HTML embeds the rig document and every bound
+texture, so recipients can extract the character, animations and artwork;
+every capability and export result carries the `interactive_extractable`
+warning.
+
+Start with `{ "operation": "capabilities" }`. It has no side effects, names no
+absolute project root, and returns the supported modes, exact resolved
+limits, write availability, runtime package ids, byte lengths and SHA-256,
+and that warning. The verified reply reports
+`runtime.profile: "webgpu-then-webgl2"`, `runtime.webgl2Required: true`, and the
+`adapter` and `render-webgl2` packages.
+`render-webgl2` packages.
+
+Choose the source:
+
+- `source: "current"` exports the loaded snapshot including unsaved edits and
+  requires `base_revision`; a stale value answers `stale_revision` with
+  `expected` and `actual` and writes nothing. Opening and exporting change no
+  document, revision, history, playhead, locks, dirty state or input file.
+- `source: "projects"` takes an ordered `projects` array of relative paths
+  below `AVENGINE_ANIMATOR_MCP_PROJECT_ROOT`, each with optional `id`, `name`
+  and `clips` selection (`"id"` or an object with `id`, `label`, `holdMs` and
+  `looping`). Use this for a multi-character or package deck; project and
+  clip order and labels are preserved and display names may repeat.
+
+Real export options are `operation: "export"`, `source`, `mode`, `title`,
+`language`, `background`, `capture` (`width`, `height`, `fps`, `camera` with
+`scope: "clip" | "project"`, `fit: "artwork" | "document" | "explicit"`,
+`paddingPx` and `explicit: { "scale", "originPx": [x, y] }`), `player`
+(`defaultProject`, `defaultClip`, `loopDefault`), `clips`, `projects`,
+`base_revision`, relative `output`, explicit `overwrite` and `wait_ms`. A
+verified current-snapshot export runs after
+`animator_project { operation: "open", path: "examples/fabric/animator.ron" }`
+(revision 0) and one patch to revision 1:
+to revision 1:
+
+```json
+{
+  "operation": "export",
+  "source": "current",
+  "mode": "wasm",
+  "base_revision": 1,
+  "clips": [
+    {"id": "breeze", "label": "Breeze dirty", "holdMs": 125, "looping": false},
+    {"id": "gust", "label": "Gust dirty", "holdMs": 0, "looping": true}
+  ],
+  "title": "Current dirty snapshot",
+  "capture": {
+    "width": 640, "height": 480, "fps": 10,
+    "camera": {"scope": "clip", "fit": "explicit", "explicit": {"scale": 1.5, "originPx": [320, 240]}}
+  },
+  "output": "runs/review-mcp/current-dirty.html",
+  "overwrite": true,
+  "wait_ms": 60000
+}
+```
+
+The compact reply reports `ok`, `state: "done"`, `mode: "interactive"`,
+`output` (`path`, `bytes`, `sha256`), `projects` (`id`, `name`, `revision`,
+`clipCount`, `textures`, `documentSha256`), `counts` (`projects`, `clips`,
+`frames`, `textures`), `capture`, `durations` and `runtime`; it never contains
+HTML, base64 or a host path.
+
+Two ordered multi-character projects use `source: "projects"` with ordered
+relative paths such as `examples/ribbon/animator.ron` then
+`examples/fabric/animator.ron`, optional project `id` and `name` and
+per-project `clips`. With `wait_ms: 0` the export returns
+`{ "ok": true, "job_id", "state": "running", "progress" }`. Poll
+`{ "operation": "status", "job_id", "wait_ms": 90000 }` until `state` is
+`done`, `failed` or `cancelled`;
+`{ "operation": "result", "job_id", "cursor", "limit" }` pages over
+`durations` only. `{ "operation": "cancel", "job_id" }` aborts
+cooperatively, removes the staging file and leaves a previous target
+untouched; cancelling a terminal job is idempotent. Unknown job ids answer
+`job_not_found` and expired ids `job_expired`; jobs are bounded by
+concurrent-job, runtime, TTL and cancel-grace limits.
+
+Call `capabilities` before export and keep within the reported write state.
+Paths are relative only inside `AVENGINE_ANIMATOR_MCP_PROJECT_ROOT`, with
+realpath containment and symlink refusal; an existing target needs
+`overwrite: true` or answers `target_exists`; an output matching an input
+document or texture answers `output_conflict`; a missing declared texture
+answers `missing_texture`; a budget overflow answers `budget_exceeded`; and
+strict scoped editing (`AVENGINE_ANIMATOR_MCP_SCOPED_EDITING=1`) refuses with
+`unscoped_write` before a job starts. Complete HTML is staged and published
+atomically through a temporary sibling, `fsync` and `rename`, so refusals,
+failures and cancellation preserve the previous file and real inputs.
+
+The published HTML is autonomous and offline, with a strict CSP and no
+network requests. It embeds the live Rust WASM runtime and requires WebGL2 in
+the recipient browser; when the host has not supplied a WebGL2 runtime
+package, the export reports `wasm_package_unavailable` instead of falling
+back. The browser editor exports only the current character with one, many or
+all clips; multi-character decks are exported through this standalone MCP
+tool. Existing editor GIF, WebP, video and PNG sequence export stays a
+separate browser feature, and the Review Player has no GIF mode.
+
 ## Export is not saving
 
 - `animator_export` returns the document text in the tool result and writes nothing to disk. Reimporting that text with `animator_open` is the round trip; user-visible saving stays in the editor's project and package commands.
 - A private session may open and save files with `animator_project` when the host sets `AVENGINE_ANIMATOR_MCP_PROJECT_ROOT` to an allowed directory. `open { path }` loads a RON or JSON file by relative path, `save { base_revision, path?, format?, create?, overwrite? }` replaces one file atomically, and `context` reports `root`, `path`, `format`, `revision`, `saved_revision`, `dirty` and `changed_on_disk`. Paths are relative, use `/`, and cannot leave the root, so traversal and symlink escapes answer `path_escape`; a file the session did not open needs `overwrite: true`, a new file needs `create: true`, and a file changed on disk answers `external_edit` instead of being replaced. A save never changes the revision, history or authoring locks, and every call answers `project_unavailable` when no root is configured.
-- No MCP tool encodes video or writes image files to a path. In-tab video export stays a browser UI feature, and a native preview or storyboard returns its PNG as base64 inside the tool result only.
+- No MCP tool encodes video or writes image or GIF files to a path. In-tab GIF, WebP, video and PNG sequence export stays a browser UI feature, and a native preview or storyboard returns its PNG as base64 inside the tool result only. The Review Player tool is the one file publisher for review decks: it writes a self-contained interactive HTML file to a relative `output` path and returns only a compact summary, never HTML or base64.
 - Loose RON and JSON files store image references only, so a document you export and reopen can lose its art bindings. Say so instead of implying a portable project.
 
 ## Invoking the server
@@ -334,7 +438,7 @@ Diagnostics go to stderr, so stdout stays parseable.
 
 ## Limits
 
-Every result is bounded so one request cannot flood the channel: `animator_native_preview` keeps cells at or below 512 px per side over at most 12 cells, its sidecar reply is bounded, `animator_storyboard` and `animator_compare` image budgets cannot exceed 4,718,592 bytes, an atlas region page caps `limit` at 64, `animator_project` reads at most 32 MiB per file, and `animator_psd` accepts at most 64 MiB, 512 layers, 8192 px per side and 16,777,216 pixels. MCP asset files and atlas sheets are capped at 16 MiB, and conversion coverage at 1,048,576 pixels. Shared texture decoding accepts 8192 px per side, 16,777,216 pixels and 32 MiB of encoded WebP input, while the renderer uploads only textures at most 2048 px per side; animated, malformed, truncated or oversized WebP must be re-encoded or resized as static art within those limits rather than retried. `animator_inspect` in summary mode and truncated `animator_select` pages keep context small. When a call reports a bound, narrow the request rather than retrying larger; the exact figures are in the [MCP guide](../../../animator/mcp/README.md).
+Every result is bounded so one request cannot flood the channel: `animator_native_preview` keeps cells at or below 512 px per side over at most 12 cells, its sidecar reply is bounded, `animator_storyboard` and `animator_compare` image budgets cannot exceed 4,718,592 bytes, an atlas region page caps `limit` at 64, `animator_project` reads at most 32 MiB per file, and `animator_psd` accepts at most 64 MiB, 512 layers, 8192 px per side and 16,777,216 pixels. MCP asset files and atlas sheets are capped at 16 MiB, and conversion coverage at 1,048,576 pixels. Shared texture decoding accepts 8192 px per side, 16,777,216 pixels and 32 MiB of encoded WebP input, while the renderer uploads only textures at most 2048 px per side; animated, malformed, truncated or oversized WebP must be re-encoded or resized as static art within those limits rather than retried. Review Player exports share the resolved `animator_export_html` limits: 32 projects, 512 clips, 2048 px per side and 4,194,304 pixels, 256 MiB of HTML, 32 MiB and 2048 px per texture with 128 MiB of textures total, 2 concurrent jobs, a 10-minute job runtime, a 15-minute terminal TTL, a 5-second cancel grace and 1024-character paths; `capabilities` reports any host overrides. `animator_inspect` in summary mode and truncated `animator_select` pages keep context small. When a call reports a bound, narrow the request rather than retrying larger; the exact figures are in the [MCP guide](../../../animator/mcp/README.md).
 
 ## Keep the session private
 

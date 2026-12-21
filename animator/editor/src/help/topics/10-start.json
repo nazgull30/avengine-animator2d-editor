@@ -201,7 +201,7 @@
   {
     "id": "project-files",
     "title": "Project folders, PSD and export",
-    "summary": "The Project menu, folder and package saves, PSD layer import, the texture atlas and video export, and which actions change the open project.",
+    "summary": "The Project menu, folder and package saves, PSD layer import, the texture atlas, video export and the current-character Review Player HTML export, and which actions change the open project.",
     "sections": [
       {
         "title": "Project menu and folders",
@@ -240,6 +240,24 @@
           "**Export Video** in the header opens a dialog with **Export profile**, **Clip**, **Skin**, **Preset**, **Repeats per clip**, **File limit (KB)** and **Background**. The formats are **MP4**, **WebM**, **GIF**, **WebP**, **PNG sequence** and **Sprite sheet**; the static formats add **Cell width (px)**, **Cell height (px)**, **Padding (px)** and **Columns**.",
           "**Export** starts the encode and shows a progress bar. When it finishes, a **Download** link saves the file, and **Cancel export** stops a running job without changing the project. Profiles and their settings are stored in this browser by **Save profile**.",
           "Animated **WebP** export preserves transparency; use a static PNG or WebP for textures, because native texture decoding refuses animated WebP."
+        ]
+      },
+      {
+        "title": "Export a Review Player",
+        "steps": [
+          "Choose **Review Player (.html)** beside **Export Video** in the header.",
+          "Set **Title**, **Player language** (**English** or **Русский**), **Background**, a resolution preset (**HD · 1280 × 960**, **Full HD · 1920 × 1080** or custom **Width (px)** and **Height (px)**), **Stepping FPS** and **Margin (px)**.",
+          "Choose **Fixed camera scope** (**Each clip** or **Whole character**) and **Fixed camera fit** (**Artwork** or **Document**).",
+          "In **Clips**, keep every clip selected or clear unwanted rows with **Clear**; rename a clip, reorder it with its arrows and set **Hold (ms)** before repeat for each selected clip.",
+          "Press **Export Review Player** and wait for the progress bar, then press **Download HTML** to save the file."
+        ],
+        "paragraphs": [
+          "The browser editor exports only the current character, with one, many or all of its clips, as one self-contained `.html` file. Multiple characters are exported only through the standalone MCP server tool `animator_export_html`. **Cancel export** stops a running export without changing the project; exporting never changes the document, undo history, selection, playhead, locks, dirty state or bound images, and includes unsaved edits from the current revision.",
+          "**Stepping FPS** sets frame stepping and timeline precision in the player. **Hold (ms)** is a separate pause before a loop repeats and never changes the clip's movement duration. **Fixed camera scope** fits one recorded camera per clip or one for the whole character over the full timeline; **Artwork** fits the drawn artwork, **Document** fits the document bounds, and **Margin (px)** adds padding.",
+          "The exported player plays live through the embedded Rust WASM runtime and needs WebGL2 in the recipient's browser. It is self-contained and works offline: it makes no network requests and opens directly from a local file. If WebGL2 is unavailable, the player reports an error instead of playing. There is no GIF mode or prerecorded-frame path in the Review Player; the editor's separate **Export Video** GIF export is unchanged.",
+          "Interactive review embeds the rig document and textures, so anyone who receives the `.html` file can extract the character, its animations and the artwork. Share it only with trusted recipients; the dialog shows this warning before export.",
+          "In the player, **Characters** and **Animations** switch decks, while **Play**, **Pause**, **Restart**, previous and next frame, the scrub slider, **Playback speed** and **Repeat** control playback; **Space**, arrows and **Shift**+arrows work as shortcuts. The recorded camera can be zoomed with **Zoom in**, **Zoom out** or the wheel and panned by dragging or pinching; **Reset view** returns to the recorded camera, and view changes are not saved into the file.",
+          "**Overlays** toggle **Bones**, **Meshes** and **IK targets** when the rig supports them. With **IK targets** visible, drag a target with the mouse or touch to test a temporary pose; **Reset IK** restores the original target. Temporary IK edits live only in the current player view and are never written into the embedded rig or animations; switching character or animation reloads the clip and discards them."
         ]
       }
     ]

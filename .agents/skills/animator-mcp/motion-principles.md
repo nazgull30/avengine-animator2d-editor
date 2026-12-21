@@ -292,7 +292,8 @@ stay out of this page rather than appear as plausible JSON:
 - **file and asset APIs** — `animator_assets`, `animator_project` and
   `animator_motion_library` need a configured root, `animator_native_preview`
   needs a configured sidecar, and stage screenshots and video export stay in
-  the editor tab, which this page deliberately does not depend on.
+  the editor tab, which this page deliberately does not depend on. Interactive
+  Review Player HTML export is documented in [the MCP guide](../../../animator/mcp/README.md#review-player-html-export).
 
 Add a verified example for any of these only after a check proves it.
 

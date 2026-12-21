@@ -15,7 +15,7 @@
 /** Server name reported by the MCP `initialize` handshake. */
 export const SERVER_NAME = 'avengine-animator-mcp';
 /** Server version reported by the MCP `initialize` handshake. */
-export const SERVER_VERSION = '1.3.2';
+export const SERVER_VERSION = '1.4.0';
 /** Latest MCP protocol revision understood by this server. */
 export const LATEST_PROTOCOL_VERSION = '2025-06-18';
 /** Protocol revisions this server can negotiate, newest first. */
@@ -166,6 +166,17 @@ export const RIG_TOOL_NAMES = Object.freeze(['animator_rig']);
  * It has no browser counterpart.
  */
 export const MESH_TOOL_NAMES = Object.freeze(['animator_mesh']);
+
+/**
+ * Additive standalone Review Player HTML export tool.
+ *
+ * `animator_export_html` composes a versioned interactive live-WASM deck from
+ * the current document snapshot or ordered relative project files below the
+ * host-configured project root, then atomically publishes one autonomous HTML
+ * file. It is standalone-only, has no GIF mode, and leaves the existing
+ * `animator_export` JSON/RON behaviour untouched.
+ */
+export const REVIEW_TOOL_NAMES = Object.freeze(['animator_export_html']);
 
 /** The tool names inherited from the previous server, in advertised order. */
 export const LEGACY_TOOL_NAMES = Object.freeze([...STANDALONE_TOOL_NAMES]);

@@ -39,6 +39,7 @@ import { composeMotionLibrary } from './motion-library.mjs';
 import { composeProject } from './project.mjs';
 import { composeAtlas } from './atlas.mjs';
 import { composePsd } from './psd.mjs';
+import { composeReviewExport } from './review-export.mjs';
 
 /** Advertised tool definitions. */
 export const tools = JSON.parse(readFileSync(new URL('./tools.json', import.meta.url), 'utf8'));
@@ -497,6 +498,10 @@ export async function main({
     // reads only atlas records and sheet bytes: no document is opened, so no
     // rig snapshot ever crosses this reply.
     owner = composeAtlas(owner, { env });
+    // The standalone Review Player export sits above every other composed tool:
+    // it reads snapshots, project context and project files through them and
+    // owns only its bounded jobs and atomic HTML publish.
+    owner = composeReviewExport(owner, { env });
     const session = createSession({
       tools,
       call: (name, args) => owner.call(name, args),

@@ -24,6 +24,11 @@
 //      other: the second save answers `external_edit`, the file stays as the
 //      first writer left it, and a stale `base_revision` answers
 //      `revision_conflict` instead of writing.
+//   5. the extracted package also exports single and multiple character live
+//      Review Player reports through `animator_export_html` with no developer
+//      overrides: the archive's own WebGL2 runtime bytes are embedded, the text
+//      result stays compact, and both reports load offline in Chromium when
+//      Playwright and a built renderer package are available.
 //
 // By default the suite reports packaging gaps as diagnostics rather than
 // failures: the fixture checkout supplies a stand-in bundle and the render step
@@ -38,20 +43,23 @@ import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { deflateSync } from "node:zlib";
 import { chmod, cp, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { after, before, describe, test } from "node:test";
 
 import { SIDECAR_BIN_NAME, resolveSidecar } from "../native-preview-discovery.mjs";
 import {
   LAUNCHER_FILES,
   MCP_FILES,
+  REVIEW_FILES,
   WASM_FILES,
   PORTABLE_FOLDER,
   buildPortableArchive,
 } from "../../../scripts/portable-layout.mjs";
 import { readZip } from "../../../scripts/portable-zip.mjs";
+import { parseEmbeddedDeck } from "../../review/core/safe-json.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(here, "../../..");
@@ -238,12 +246,44 @@ async function writeGpuPackage(root, served, sourceRel) {
   await write(`animator/editor/dist/${served}/manifest.json`, gpuManifest());
 }
 
+/** Copy the real built WebGL2 package from the read-only editor dist. */
+async function installRealWebgl2(root) {
+  const distRelative = "animator/editor/dist/webgl2";
+  const sourceRelative = "animator/crates/wasm-render/pkg-webgl";
+  const distFiles = [
+    "manifest.json",
+    "avengine_animator_wasm_render.js",
+    "avengine_animator_wasm_render_bg.wasm",
+    "package.json",
+  ];
+  const runtimeFiles = ["avengine_animator_wasm_render.js", "avengine_animator_wasm_render_bg.wasm"];
+  for (const name of distFiles) {
+    if (!(await present(join(REPO_ROOT, distRelative, name)))) return false;
+  }
+  for (const name of runtimeFiles) {
+    if (!(await present(join(REPO_ROOT, sourceRelative, name)))) return false;
+  }
+  const copy = async (relative, names) => {
+    const directory = join(root, relative);
+    await mkdir(directory, { recursive: true });
+    for (const name of names) {
+      await cp(join(REPO_ROOT, relative, name), join(directory, name));
+    }
+  };
+  await copy(distRelative, distFiles);
+  await copy(sourceRelative, runtimeFiles);
+  return true;
+}
+
 /**
- * A checkout the packer accepts, built from the real launcher, MCP and
- * WebAssembly files plus a stand-in editor bundle. The editor bundle is the one
- * input a checkout without a built `animator/editor/dist` cannot supply; the
- * portable MCP server never reads it, so the stand-in keeps the packaged
- * runtime honest while the suite reports the missing build output as a gap.
+ * A checkout the packer accepts, built from the real launcher, MCP, Review
+ * Player and WebAssembly files plus a stand-in editor bundle. The editor bundle
+ * is the one input a checkout without a built `animator/editor/dist` cannot
+ * supply; the portable MCP server never reads it, so the stand-in keeps the
+ * packaged runtime honest while the suite reports the missing build output as
+ * a gap. A real built WebGL2 package is copied read-only from the editor dist
+ * whenever it exists so the Review Player export is exercised with production
+ * runtime bytes; otherwise the suite records the missing package as a gap too.
  */
 async function makeCheckout(root) {
   for (const relativeDir of ["animator/launcher", "animator/mcp", "animator/crates/wasm/pkg", "animator/editor/dist/assets"]) {
@@ -257,6 +297,11 @@ async function makeCheckout(root) {
   }
   for (const name of WASM_FILES) {
     await cp(join(REPO_ROOT, "animator/crates/wasm/pkg", name), join(root, "animator/crates/wasm/pkg", name));
+  }
+  for (const name of REVIEW_FILES) {
+    const target = join(root, "animator/review", name);
+    await mkdir(dirname(target), { recursive: true });
+    await cp(join(REPO_ROOT, "animator/review", name), target);
   }
   await cp(join(REPO_ROOT, "THIRD_PARTY_NOTICES.md"), join(root, "THIRD_PARTY_NOTICES.md"));
   for (const pack of LICENSED_PACKS) {
@@ -274,7 +319,11 @@ async function makeCheckout(root) {
     join(root, "animator/editor/dist/assets/avengine_animator_wasm_bg-fixture.wasm"),
   );
   await writeGpuPackage(root, "webgpu", "animator/crates/wasm-render/pkg");
-  await writeGpuPackage(root, "webgl2", "animator/crates/wasm-render/pkg-webgl");
+  const realWebgl2 = await installRealWebgl2(root);
+  if (!realWebgl2) {
+    await writeGpuPackage(root, "webgl2", "animator/crates/wasm-render/pkg-webgl");
+  }
+  return { realWebgl2 };
 }
 
 /** Extract one archive entry by entry; the zip has no directory entries. */
@@ -383,6 +432,7 @@ const baseEnv = (extra = {}) => {
   delete env.AVENGINE_ANIMATOR_MCP_BRIDGE;
   delete env.AVENGINE_ANIMATOR_NATIVE_PREVIEW;
   delete env.AVENGINE_ANIMATOR_NATIVE_PREVIEW_ROOT;
+  delete env.AVENGINE_ANIMATOR_REVIEW_WEBGL2_PACKAGE;
   return { ...env, ...extra };
 };
 
@@ -399,6 +449,7 @@ describe("extracted portable package end to end", () => {
   let checkout;
   let archive;
   let warnings;
+  let exportReady = false;
 
   before(async () => {
     workspace = await mkdtemp(join(TMP_ROOT, "animator-portable-e2e-"));
@@ -406,9 +457,11 @@ describe("extracted portable package end to end", () => {
     if (RELEASE_MODE) {
       await assertReleaseArtifacts(sidecar);
       checkout = null;
+      exportReady = true;
     } else {
       checkout = await mkdtemp(join(TMP_ROOT, "animator-portable-checkout-"));
-      await makeCheckout(checkout);
+      const fixture = await makeCheckout(checkout);
+      exportReady = fixture.realWebgl2;
     }
     archive = await buildPortableArchive({ root: RELEASE_MODE ? REPO_ROOT : checkout });
     warnings = archive.warnings;
@@ -418,6 +471,9 @@ describe("extracted portable package end to end", () => {
     serverPath = join(portableRoot, "animator/mcp/server.mjs");
     projectDir = join(workspace, "handed off project");
     await cp(join(REPO_ROOT, "examples/orbit"), projectDir, { recursive: true });
+    await cp(join(REPO_ROOT, "examples/fabric"), join(projectDir, "fabric"), { recursive: true });
+    await cp(join(REPO_ROOT, "examples/ribbon"), join(projectDir, "ribbon"), { recursive: true });
+    await mkdir(join(projectDir, "exports"), { recursive: true });
     await mkdir(join(projectDir, "media"), { recursive: true });
     probeBytes = solidPng(6, 6, [40, 150, 210, 255]);
     await writeFile(join(projectDir, "media/probe.png"), probeBytes);
@@ -878,5 +934,272 @@ describe("extracted portable package end to end", () => {
       await readFile(join(REPO_ROOT, "animator/crates/wasm/pkg/avengine_animator_wasm_bg.wasm")),
     );
     t.diagnostic(`release archive ships ${manifest.files.length} real build files`);
+  });
+
+  test("the extracted package exports single and multiple character live reports without overrides", { timeout: 240000 }, async (t) => {
+    if (!exportReady) {
+      requireReal(
+        t,
+        "portable Review Player export needs a built WebGL2 package in animator/editor/dist/webgl2 and animator/crates/wasm-render/pkg-webgl; export and playback checks skipped",
+      );
+      return;
+    }
+    const env = baseEnv({
+      AVENGINE_ANIMATOR_MCP_PROJECT_ROOT: projectDir,
+      PATH: "",
+    });
+    assert.equal(env.AVENGINE_ANIMATOR_REVIEW_WEBGL2_PACKAGE, undefined);
+    const forbidden = [REPO_ROOT, workspace, portableRoot, projectDir];
+    const assertNoLeak = (value, label) => {
+      const text = typeof value === "string" ? value : JSON.stringify(value);
+      for (const token of forbidden) {
+        assert.ok(!text.includes(token), `${label} must not contain host path ${token}`);
+      }
+      assert.ok(!text.includes("runs/"), `${label} must not contain a runs path`);
+    };
+    const assertCompactText = (text, label) => {
+      assert.ok(!/<!doctype\s+html/i.test(text), `${label} must not embed the HTML document`);
+      assert.ok(!/data-payload=/.test(text), `${label} must not embed player payloads`);
+      assert.ok(!/[A-Za-z0-9+/]{200,}={0,2}/.test(text), `${label} must not embed base64 data`);
+    };
+    const session = await startPackage(serverPath, env);
+    try {
+      const capabilities = await session.call("animator_export_html", { operation: "capabilities" });
+      assert.equal(capabilities.isError, false, capabilities.text);
+      const cap = capabilities.body;
+      assert.equal(cap.runtime.available, true, JSON.stringify(cap.runtime));
+      assert.equal(cap.runtime.webgl2Required, true);
+      assert.deepEqual(cap.runtime.packages.map((entry) => entry.id), ["adapter", "render-webgl2"]);
+      assertNoLeak(capabilities.text, "capabilities");
+      assert.ok(!capabilities.text.includes("offline-wasm-proof"));
+      const packagedRenderer = await readFile(
+        join(portableRoot, "animator/editor/dist/webgl2/avengine_animator_wasm_render_bg.wasm"),
+      );
+      const packagedAdapter = await readFile(
+        join(portableRoot, "animator/crates/wasm/pkg/avengine_animator_wasm_bg.wasm"),
+      );
+      assert.equal(cap.runtime.packages[0].bytes, packagedAdapter.byteLength);
+      assert.equal(cap.runtime.packages[0].sha256, sha256Bytes(packagedAdapter));
+      assert.equal(cap.runtime.packages[1].bytes, packagedRenderer.byteLength);
+      assert.equal(cap.runtime.packages[1].sha256, sha256Bytes(packagedRenderer));
+      assert.deepEqual(
+        packagedRenderer,
+        await readFile(join(REPO_ROOT, "animator/editor/dist/webgl2/avengine_animator_wasm_render_bg.wasm")),
+        "the portable archive carries the real built WebGL2 module",
+      );
+
+      const cases = [
+        {
+          label: "single character",
+          output: "exports/orbit-single.html",
+          title: "Orbit single",
+          projects: [
+            {
+              path: "animator.ron",
+              id: "orbit",
+              name: "Orbit",
+              clips: [{ id: "wave", label: "Orbit Wave", holdMs: 150, looping: true }],
+            },
+          ],
+          expectedProjects: [["orbit", "Orbit", 1]],
+          expectedClips: [["orbit", "wave", "Orbit Wave", 150, true]],
+          playText: ["Orbit", "Orbit Wave"],
+        },
+        {
+          label: "multiple characters",
+          output: "exports/two-characters.html",
+          title: "Fabric and Ribbon",
+          projects: [
+            {
+              path: "fabric/animator.ron",
+              id: "fabric",
+              name: "Fabric",
+              clips: [{ id: "breeze", label: "Fabric Breeze", holdMs: 120, looping: false }],
+            },
+            {
+              path: "ribbon/animator.ron",
+              id: "ribbon",
+              name: "Ribbon",
+              clips: [{ id: "travel", label: "Ribbon Travel", holdMs: 200, looping: true }],
+            },
+          ],
+          expectedProjects: [
+            ["fabric", "Fabric", 1],
+            ["ribbon", "Ribbon", 1],
+          ],
+          expectedClips: [
+            ["fabric", "breeze", "Fabric Breeze", 120, false],
+            ["ribbon", "travel", "Ribbon Travel", 200, true],
+          ],
+          playText: ["Fabric", "Ribbon", "Fabric Breeze"],
+          switchTo: { projectId: "ribbon", text: "Ribbon Travel" },
+        },
+      ];
+      const htmlPaths = [];
+      for (const fixture of cases) {
+        const exported = await session.call("animator_export_html", {
+          operation: "export",
+          source: "projects",
+          mode: "interactive",
+          projects: fixture.projects,
+          title: fixture.title,
+          language: "en",
+          background: "#f1eee6",
+          capture: {
+            width: 320,
+            height: 240,
+            fps: 5,
+            camera: { scope: "clip", fit: "artwork" },
+          },
+          output: fixture.output,
+          overwrite: true,
+          wait_ms: 120000,
+        });
+        const body = okOf(exported);
+        assert.equal(body.state, "done");
+        assert.equal(body.mode, "interactive");
+        assert.equal(body.format, "avengine.animator.review");
+        assert.equal(body.version, 1);
+        assert.equal(body.output.path, fixture.output);
+        assert.equal(body.counts.projects, fixture.expectedProjects.length);
+        assert.equal(body.counts.clips, fixture.expectedClips.length);
+        assert.equal(body.counts.frames, 0);
+        assert.deepEqual(
+          body.projects.map((project) => [project.id, project.name, project.clipCount]),
+          fixture.expectedProjects,
+        );
+        assert.deepEqual(
+          body.durations.map((entry) => [entry.projectId, entry.clipId, entry.label, entry.holdMs, entry.looping]),
+          fixture.expectedClips,
+        );
+        assert.deepEqual(body.runtime, {
+          profile: "webgpu-then-webgl2",
+          jsonAdapter: "committed-pkg",
+          packages: ["adapter", "render-webgl2"],
+          glue: "rt-glue-js",
+        });
+        assert.ok(body.warnings.some((warning) => warning.code === "interactive_extractable"));
+        assertCompactText(exported.text, `${fixture.label} result`);
+        assertNoLeak(exported.text, `${fixture.label} result`);
+
+        const htmlPath = join(projectDir, fixture.output);
+        const htmlBytes = await readFile(htmlPath);
+        assert.equal(body.output.bytes, htmlBytes.byteLength);
+        assert.equal(body.output.sha256, sha256Bytes(htmlBytes));
+        const html = htmlBytes.toString("utf8");
+        assert.ok(html.includes('id="review-deck"'));
+        assert.ok(!html.includes("<!--REVIEW_"));
+        assertNoLeak(html, `${fixture.label} HTML`);
+        const { deck, payloads } = parseEmbeddedDeck(html);
+        assert.equal(deck.mode, "interactive");
+        assert.equal(deck.title, fixture.title);
+        assert.deepEqual(
+          deck.projects.map((project) => [project.id, project.name, project.clips.length]),
+          fixture.expectedProjects,
+        );
+        assert.deepEqual(
+          deck.projects.flatMap((project) =>
+            project.clips.map((clip) => [project.id, clip.id, clip.label, clip.holdMs, clip.looping]),
+          ),
+          fixture.expectedClips,
+        );
+        for (const project of deck.projects) {
+          assert.equal(project.source.kind, "mcp-project");
+          assert.equal(typeof project.source.path, "string");
+          assert.ok(!project.source.path.startsWith("/"));
+          assert.ok(!project.source.path.includes(".."));
+          assert.ok(!project.source.path.includes("runs"));
+          assert.ok(payloads.has(project.document.payload));
+        }
+        assert.ok(!deck.payloads.some((entry) => entry.kind === "gif"));
+        for (const entry of deck.payloads) {
+          const bytes = payloads.get(entry.id);
+          assert.ok(bytes instanceof Uint8Array, `missing embedded payload ${entry.id}`);
+          assert.equal(bytes.byteLength, entry.byteLength);
+          assert.equal(sha256Bytes(bytes), entry.sha256);
+        }
+        assert.equal(payloads.size, deck.payloads.length);
+        assert.deepEqual(
+          payloads.get("rt-render-webgl2-wasm"),
+          new Uint8Array(packagedRenderer),
+          "the embedded WebGL2 module matches the extractable package",
+        );
+        assert.deepEqual(payloads.get("rt-adapter-wasm"), new Uint8Array(packagedAdapter));
+        assert.ok(payloads.get("rt-glue-js")?.byteLength > 0);
+        htmlPaths.push({ path: htmlPath, fixture });
+      }
+
+      let chromium;
+      try {
+        ({ chromium } = createRequire(import.meta.url)("playwright"));
+      } catch (error) {
+        t.diagnostic(
+          `offline Chromium playback skipped: Playwright is unavailable (${String(error.message).split("\n")[0]})`,
+        );
+        return;
+      }
+      let browser;
+      try {
+        browser = await chromium.launch({
+          executablePath: process.env.CHROMIUM_PATH,
+          args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"],
+        });
+      } catch (error) {
+        t.diagnostic(
+          `offline Chromium playback skipped: Chromium could not start (${String(error.message).split("\n")[0]})`,
+        );
+        return;
+      }
+      try {
+        for (const { path: htmlPath, fixture } of htmlPaths) {
+          const page = await browser.newPage({ viewport: { width: 960, height: 720 } });
+          page.setDefaultTimeout(60000);
+          const errors = [];
+          const external = [];
+          page.on("pageerror", (error) => errors.push(error.message));
+          page.on("request", (request) => {
+            if (!request.url().startsWith("file:")) external.push(request.url());
+          });
+          await page.goto(pathToFileURL(htmlPath).href);
+          const canvas = page.locator("#review-root canvas").first();
+          await canvas.waitFor();
+          const box = await canvas.boundingBox();
+          assert.ok(box && box.width > 100 && box.height > 100, `${fixture.label} canvas has a visible frame`);
+          await page.waitForFunction(
+            () => document.getElementById("review-root")?.dataset.reviewState === "ready",
+            undefined,
+            { timeout: 60000 },
+          );
+          const text = await page.locator("#review-root").innerText();
+          for (const expected of fixture.playText) {
+            assert.ok(text.includes(expected), `${fixture.label} player shows "${expected}"`);
+          }
+          if (fixture.switchTo) {
+            await page.locator(`[data-project-id="${fixture.switchTo.projectId}"]`).click();
+            await page.waitForFunction(
+              (projectId) => {
+                const root = document.getElementById("review-root");
+                return root?.dataset.reviewProject === projectId && root.dataset.reviewState === "ready";
+              },
+              fixture.switchTo.projectId,
+              { timeout: 60000 },
+            );
+            const switched = await page.locator("#review-root").innerText();
+            assert.ok(
+              switched.includes(fixture.switchTo.text),
+              `${fixture.label} player shows "${fixture.switchTo.text}" after switching character`
+            );
+          }
+          assert.deepEqual(external, [], `${fixture.label} player makes no network requests`);
+          assert.deepEqual(errors, [], `${fixture.label} player has no page errors`);
+          await page.close();
+          t.diagnostic(`offline Chromium rendered ${fixture.label}: ${basename(htmlPath)}`);
+        }
+      } finally {
+        await browser.close();
+      }
+    } finally {
+      await session.close();
+    }
   });
 });
