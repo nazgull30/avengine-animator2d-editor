@@ -116,7 +116,7 @@
 
     function isStatic(clip) {
       if (!clip) return true;
-      return Boolean(clip.still) || !(finiteNumber(clip.durationMs, 0) > 0);
+      return typeof clip.still === 'boolean' ? clip.still : !(finiteNumber(clip.durationMs, 0) > 0);
     }
 
     function durationOf(clip) {

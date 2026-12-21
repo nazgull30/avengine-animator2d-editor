@@ -364,6 +364,60 @@ test("selection aborts pending loads, disposes stale or old views, and surfaces 
   }
 });
 
+test("serialized selection waits for pending loader disposal and latest choice wins", { skip, timeout: 30000 }, async () => {
+  const { context, page, errors } = await openPage(mainFixture);
+  try {
+    await waitReady(page);
+    await page.evaluate(() => {
+      window.__reviewStub.hold("slow");
+      window.__reviewStub.hold("late");
+    });
+    await clickClip(page, "slow");
+    await page.waitForFunction(() => window.__reviewStub.opens.some((entry) => entry.key === "p0:slow"));
+    await clickClip(page, "late");
+    await page.waitForFunction(() => window.__reviewStub.opens.some((entry) => entry.key === "p0:late"));
+    await clickClip(page, "idle");
+    await clickClip(page, "broken");
+    await clickClip(page, "attack");
+    await clickClip(page, "idle");
+    await page.waitForTimeout(60);
+    const mid = await page.evaluate(() => ({
+      opens: window.__reviewStub.opens.map((entry) => entry.key),
+      active: window.ReviewPlayer.getState().clipId,
+      loading: window.ReviewPlayer.getState().loading
+    }));
+    assert.equal(mid.active, "idle");
+    assert.equal(mid.loading, true);
+    assert.deepEqual(mid.opens.slice(0, 3), ["p0:attack", "p0:slow", "p0:late"]);
+    assert.equal(mid.opens.length, 3, "stale choices must not open while the pending loader is held");
+    assert.ok(!mid.opens.includes("p0:broken"));
+    await page.evaluate(() => { window.__reviewStub.release("late"); });
+    await waitReady(page);
+    const result = await page.evaluate(() => ({
+      opens: window.__reviewStub.opens.map((entry) => entry.key),
+      draws: window.__reviewStub.draws.map((entry) => entry.key),
+      events: window.__reviewStub.events.slice(),
+      active: window.ReviewPlayer.getState().clipId,
+      loading: window.ReviewPlayer.getState().loading,
+      still: window.ReviewPlayer.getState().still
+    }));
+    assert.equal(result.active, "idle");
+    assert.equal(result.loading, false);
+    assert.equal(result.still, false);
+    assert.equal(result.opens.at(-1), "p0:idle");
+    assert.equal(result.opens.filter((key) => key === "p0:broken").length, 0);
+    assert.ok(!result.draws.includes("p0:late"), "stale resolved view must not draw");
+    assert.ok(!result.draws.includes("p0:slow"), "aborted pending view must not draw");
+    const lateDispose = result.events.findIndex((entry) => entry.type === "dispose" && entry.key === "p0:late");
+    const idleOpen = result.events.findIndex((entry) => entry.type === "open" && entry.key === "p0:idle");
+    assert.ok(lateDispose !== -1, "stale late view must be disposed");
+    assert.ok(idleOpen !== -1 && lateDispose < idleOpen, "stale view disposal must finish before the next open starts");
+    assert.deepEqual(errors, []);
+  } finally {
+    await context.close();
+  }
+});
+
 test("keyboard navigation respects form controls and buttons", { skip, timeout: 30000 }, async () => {
   const { context, page, errors } = await openPage(mainFixture);
   try {

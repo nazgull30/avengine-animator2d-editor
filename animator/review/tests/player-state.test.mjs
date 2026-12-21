@@ -249,6 +249,35 @@ test("restart returns to zero and plays; still clips never play, step, or seek",
   assert.equal(state.snapshot().playing, false);
 });
 
+test("explicit still flag is authoritative over duration for zero-duration animated clips", () => {
+  const deck = syntheticDeck();
+  deck.projects[0].clips.push(
+    { id: "zero-animated", label: "Zero Animated", durationMs: 0, holdMs: 0, looping: true, still: false, camera: { scale: 1, originPx: [320, 240] } },
+    { id: "positive-static", label: "Positive Static", durationMs: 500, holdMs: 100, looping: true, still: true, camera: { scale: 1, originPx: [320, 240] } },
+  );
+  const { state, log } = createState({ deck });
+  state.attachView(makeView(log), state.snapshot().generation);
+  assert.equal(state.selectClip("zero-animated"), true);
+  let snap = state.snapshot();
+  assert.equal(snap.still, false);
+  assert.equal(snap.playing, true);
+  state.attachView(makeView(log), snap.generation);
+  snap = state.snapshot();
+  assert.equal(snap.still, false);
+  assert.equal(snap.playing, true);
+  assert.equal(snap.frameCount, 1);
+  state.play();
+  assert.equal(state.snapshot().playing, true, "animated zero-duration clip remains playable");
+  assert.equal(state.selectClip("positive-static"), true);
+  snap = state.snapshot();
+  assert.equal(snap.still, true);
+  assert.equal(snap.playing, false);
+  state.attachView(makeView(log), snap.generation);
+  assert.equal(state.snapshot().still, true);
+  assert.equal(state.snapshot().playing, false);
+  assert.equal(state.snapshot().frameCount, 1);
+});
+
 test("clip and project selection dispose old views, reset time, and reject stale generations", () => {
   const { state, log, events } = createState();
   const view1 = makeView(log);

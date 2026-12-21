@@ -306,6 +306,7 @@
     var disposed = false;
     var loadSequence = 0;
     var abortController = null;
+    var pendingLoad = Promise.resolve();
     var activeView = null;
     var viewSupportsZoom = false;
     var overlayFlags = { bones: false, meshes: false, ik: true };
@@ -1048,6 +1049,12 @@
       root.dataset.reviewClip = snap.clipId || '';
     }
 
+    function disposeUnattachedView(view) {
+      if (view && typeof view.dispose === 'function') {
+        try { view.dispose(); } catch (ignored) { /* ignore */ }
+      }
+    }
+
     function loadCurrent() {
       var snap = state.snapshot();
       var generation = snap.generation;
@@ -1059,52 +1066,55 @@
       var signal = abortController ? abortController.signal : undefined;
       resetLiveControls();
       root.dataset.reviewState = 'loading';
-      var openPromise;
-      try {
-        if (typeof RP.openMode !== 'function') {
-          var unsupportedError = new Error('unsupported_mode');
-          unsupportedError.code = 'unsupported_mode';
-          throw unsupportedError;
-        }
-        openPromise = Promise.resolve(RP.openMode({
-          deck: deck,
-          canvas: canvas,
-          project: snap.project,
-          clip: snap.clip,
-          signal: signal,
-          payload: payload
-        }));
-      } catch (err) {
-        openPromise = Promise.reject(err);
-      }
-      openPromise.then(function (view) {
-        if (disposed || seq !== loadSequence || state.snapshot().generation !== generation || (signal && signal.aborted)) {
-          if (view && typeof view.dispose === 'function') {
-            try { view.dispose(); } catch (ignored) { /* ignore */ }
+
+      var previous = pendingLoad;
+      var task = previous.then(function () {
+        if (disposed || seq !== loadSequence || state.snapshot().generation !== generation) return undefined;
+        var openPromise;
+        try {
+          if (typeof RP.openMode !== 'function') {
+            var unsupportedError = new Error('unsupported_mode');
+            unsupportedError.code = 'unsupported_mode';
+            throw unsupportedError;
           }
-          return;
+          openPromise = Promise.resolve(RP.openMode({
+            deck: deck,
+            canvas: canvas,
+            project: snap.project,
+            clip: snap.clip,
+            signal: signal,
+            payload: payload
+          }));
+        } catch (err) {
+          openPromise = Promise.reject(err);
         }
-        if (!view || typeof view.draw !== 'function') {
-          if (view && typeof view.dispose === 'function') {
-            try { view.dispose(); } catch (ignored) { /* ignore */ }
+        return openPromise.then(function (view) {
+          if (disposed || seq !== loadSequence || state.snapshot().generation !== generation || (signal && signal.aborted)) {
+            disposeUnattachedView(view);
+            return;
           }
-          state.setViewError({ code: 'invalid_view' });
-          return;
-        }
-        if (typeof view.resize === 'function') {
-          var viewWidth = Number(view.width);
-          var viewHeight = Number(view.height);
-          if (viewWidth !== captureWidth || viewHeight !== captureHeight) {
-            try { view.resize(captureWidth, captureHeight); } catch (ignored) { /* ignore */ }
+          if (!view || typeof view.draw !== 'function') {
+            disposeUnattachedView(view);
+            state.setViewError({ code: 'invalid_view' });
+            return;
           }
-        }
-        configureLiveControls(view);
-        state.attachView(view, generation);
-      }, function (err) {
-        if (disposed || seq !== loadSequence || state.snapshot().generation !== generation) return;
-        if (err && err.name === 'AbortError') return;
-        state.setViewError(err);
+          if (typeof view.resize === 'function') {
+            var viewWidth = Number(view.width);
+            var viewHeight = Number(view.height);
+            if (viewWidth !== captureWidth || viewHeight !== captureHeight) {
+              try { view.resize(captureWidth, captureHeight); } catch (ignored) { /* ignore */ }
+            }
+          }
+          configureLiveControls(view);
+          state.attachView(view, generation);
+        }, function (err) {
+          if (disposed || seq !== loadSequence || state.snapshot().generation !== generation) return;
+          if (err && err.name === 'AbortError') return;
+          if (signal && signal.aborted) return;
+          state.setViewError(err);
+        });
       });
+      pendingLoad = task.then(undefined, function () { /* keep the serial queue alive */ });
     }
 
     var unsubscribe = state.subscribe(function (snap, reason) {

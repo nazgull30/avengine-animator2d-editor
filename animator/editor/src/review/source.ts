@@ -67,6 +67,29 @@ export type CollectReviewOptions = {
   readonly signal?: AbortSignal;
 };
 
+const ANIMATION_TRACK_ARRAYS = [
+  "transform_tracks",
+  "attachment_tracks",
+  "draw_order_tracks",
+  "influence_tracks",
+  "mesh_deform_tracks",
+  "color_tracks",
+  "path_tracks",
+  "events",
+] as const;
+
+function clipHasTracks(clip: unknown): boolean {
+  if (!clip || typeof clip !== "object") return false;
+  const record = clip as Record<string, unknown>;
+  return (
+    ANIMATION_TRACK_ARRAYS.some((key) => {
+      const value = record[key];
+      return Array.isArray(value) && value.length > 0;
+    }) ||
+    (record.time_map !== undefined && record.time_map !== null)
+  );
+}
+
 function throwIfAborted(signal?: AbortSignal) {
   if (signal?.aborted) {
     throw new DOMException("Review export aborted", "AbortError");
@@ -160,7 +183,7 @@ export async function collectEditorReviewFacts(
     durationMs: Math.max(0, Math.round(clip.duration_s * 1_000_000) / 1000),
     holdMs: 0,
     looping: Boolean(clip.looping),
-    still: !(clip.duration_s > 0),
+    still: !clipHasTracks(clip),
   }));
 
   const name = document.name?.trim() || options.name?.trim() || "Current character";

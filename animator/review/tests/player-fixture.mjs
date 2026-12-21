@@ -124,8 +124,28 @@ export function stubModeSource() {
     pointerMoves: [],
     pointerUps: [],
     setViews: [],
-    resetViews: []
+    resetViews: [],
+    events: [],
+    gates: {}
   });
+  stub.hold = function hold(key) {
+    if (!stub.gates[key]) stub.gates[key] = [];
+    var gate = { resolve: null };
+    gate.promise = new Promise(function (resolve) { gate.resolve = resolve; });
+    stub.gates[key].push(gate);
+    return true;
+  };
+  stub.release = function release(key) {
+    var list = stub.gates[key];
+    if (!list || !list.length) return false;
+    var gate = list.shift();
+    if (gate.resolve) {
+      var resolve = gate.resolve;
+      gate.resolve = null;
+      resolve();
+    }
+    return true;
+  };
   function codeError(code, message) {
     var error = new Error(message || code);
     error.code = code;
@@ -146,6 +166,7 @@ export function stubModeSource() {
     var key = project.id + ":" + clip.id;
     var record = { key: key, projectId: project.id, clipId: clip.id, disposed: false };
     stub.opens.push(record);
+    stub.events.push({ type: "open", key: key });
     var docBytes = payload(project.document.payload);
     record.docLength = docBytes.length;
     record.docFirst = docBytes[0];
@@ -156,7 +177,40 @@ export function stubModeSource() {
     record.textureLengths = textureLengths;
 
     var ignoreAbort = clip.id === "late";
-    var delay = clip.id === "slow" || clip.id === "late" ? 300 : 0;
+    var gateList = stub.gates[clip.id];
+    var gate = gateList && gateList.length ? gateList[0] : null;
+    if (gate) {
+      await new Promise(function (resolve, reject) {
+        var settled = false;
+        function detach() {
+          var list = stub.gates[clip.id];
+          if (!list) return;
+          var index = list.indexOf(gate);
+          if (index !== -1) list.splice(index, 1);
+        }
+        function cleanup() { if (signal) signal.removeEventListener("abort", onAbort); }
+        function finish() {
+          if (settled) return;
+          settled = true;
+          detach();
+          cleanup();
+          resolve();
+        }
+        function onAbort() {
+          if (settled || ignoreAbort) return;
+          settled = true;
+          detach();
+          cleanup();
+          reject(abortError());
+        }
+        gate.promise.then(finish);
+        if (signal && !ignoreAbort) {
+          if (signal.aborted) { onAbort(); return; }
+          signal.addEventListener("abort", onAbort, { once: true });
+        }
+      });
+    }
+    var delay = !gate && (clip.id === "slow" || clip.id === "late") ? 300 : 0;
     if (delay) {
       await new Promise(function (resolve, reject) {
         var timer = setTimeout(function () {
@@ -204,6 +258,7 @@ export function stubModeSource() {
       draw: function draw(timeMs) {
         if (disposed) throw codeError("disposed", "live player disposed");
         stub.draws.push({ key: key, timeMs: timeMs });
+        stub.events.push({ type: "draw", key: key });
         paint(timeMs);
         return { time_ms: timeMs, backend: "webgl2" };
       },
@@ -212,6 +267,7 @@ export function stubModeSource() {
         disposed = true;
         record.disposed = true;
         stub.disposes.push(key);
+        stub.events.push({ type: "dispose", key: key });
       },
       getView: function getView() {
         return { zoom: viewState.zoom, panX: viewState.panX, panY: viewState.panY };
