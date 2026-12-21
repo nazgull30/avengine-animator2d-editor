@@ -1,13 +1,13 @@
 // Focused regression for the Review Player's skeletal overlay drawing.
 //
-// The live player must draw the same bones, arrowheads, joints and crosshairs
-// as the editor overlay (animator/editor/src/renderer/overlays/skeletal.ts):
-// screen-constant CSS sizes projected through the player's existing device
-// mapping, light #def4ff joints with an ink stroke and four-arm crosshair, and
-// #def4ff bone shafts with a filled arrowhead and no dark outline. The test
-// drives the real wasm-mode.js in a VM with a deterministic adapter/renderer
-// and captures the overlay Canvas2D calls; no build, browser or WASM binary is
-// required.
+// The live player draws visible tapered bone shapes (outlined, translucent
+// fill, small round joints) instead of the old crosshair markers. Authored
+// bone lengths keep their endpoint formula; length-less nodes infer one
+// parent-to-child segment from the evaluated hierarchy, skipping helpers,
+// IK targets, shadow helpers, explicit zero lengths and duplicate segments.
+// The test drives the real wasm-mode.js in a VM with a deterministic
+// adapter/renderer and captures the overlay Canvas2D calls; no build, browser
+// or WASM binary is required.
 
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
@@ -115,45 +115,15 @@ function createRecordingContext() {
   return ctx;
 }
 
-test("live bone overlay matches editor shaft, arrowhead, joint and crosshair drawing", async () => {
+function world(tx, ty, m11 = 1, m21 = 0) {
+  return { m11, m12: 0, m21, m22: 1, tx, ty };
+}
+
+async function openFixture(document, sampleNodes) {
   const playerSource = await readFile(
     join(ROOT, "animator/review/assets/player/wasm-mode.js"),
     "utf8",
   );
-
-  // World transforms are deliberately folded into world.m11/m21 (the second
-  // bone has a non-unit axis length 2) so the test proves the direction is
-  // normalized before multiplying the authored bone length.
-  const world = (tx, ty, m11 = 1, m21 = 0) => ({
-    m11,
-    m12: 0,
-    m21,
-    m22: 1,
-    tx,
-    ty,
-  });
-  const document = {
-    units: { pixels_per_unit: 1 },
-    default_skin: "default",
-    skeleton: {
-      nodes: [
-        { id: "root", parent: null, length: null },
-        { id: "arm", parent: "root", length: 10 },
-        { id: "rot", parent: "root", length: 5 },
-        { id: "degenerate", parent: "root", length: 8 },
-        { id: "zero", parent: "root", length: 0 },
-      ],
-    },
-    constraints: [],
-    skins: [{ id: "default", slots: [] }],
-  };
-  const sampleNodes = [
-    { id: "root", parent: null, world: world(0, 0) },
-    { id: "arm", parent: "root", world: world(10, 20) },
-    { id: "rot", parent: "root", world: world(30, 40, 0, 2) },
-    { id: "degenerate", parent: "root", world: world(-10, 0, 0, 0) },
-    { id: "zero", parent: "root", world: world(0, -10) },
-  ];
 
   class FakeAnimator {
     load_ron() {
@@ -305,144 +275,243 @@ test("live bone overlay matches editor shaft, arrowhead, joint and crosshair dra
     payload,
     overlayCanvas,
   });
+  mode.setOverlayFlags({ bones: true, meshes: false, ik: false });
+  overlayContext.ops = [];
+  mode.draw(0);
+  return { mode, ops: overlayContext.ops };
+}
+
+const baseDocument = (nodes, extra = {}) => ({
+  units: { pixels_per_unit: 1 },
+  default_skin: "default",
+  skeleton: { nodes },
+  slots: [],
+  constraints: [],
+  skins: [{ id: "default", slots: [] }],
+  ...extra,
+});
+
+const polygonFills = (ops) =>
+  ops.filter(
+    (entry) =>
+      entry.op === "fill" &&
+      entry.style === "#b0cfe6" &&
+      entry.alpha === 0.32 &&
+      entry.path.length === 5,
+  );
+const jointFills = (ops) =>
+  ops.filter(
+    (entry) =>
+      entry.op === "fill" &&
+      entry.style === "#b0cfe6" &&
+      entry.alpha === 1 &&
+      entry.path.length === 1 &&
+      entry.path[0][0] === "arc",
+  );
+const jointStrokes = (ops) =>
+  ops.filter(
+    (entry) =>
+      entry.op === "stroke" &&
+      entry.style === "#18202d" &&
+      entry.width === 1 &&
+      entry.path.length === 1 &&
+      entry.path[0][0] === "arc",
+  );
+
+test("live bone overlay draws tapered outlined bone shapes and small round joints", async () => {
+  const document = baseDocument([
+    { id: "root", parent: null, length: null },
+    { id: "arm", parent: "root", length: 10 },
+    { id: "rot", parent: "root", length: 5 },
+    { id: "degenerate", parent: "root", length: 8 },
+    { id: "zero", parent: "root", length: 0 },
+  ]);
+  const sampleNodes = [
+    { id: "root", parent: null, world: world(0, 0) },
+    { id: "arm", parent: "root", world: world(10, 20) },
+    { id: "rot", parent: "root", world: world(30, 40, 0, 2) },
+    { id: "degenerate", parent: "root", world: world(-10, 0, 0, 0) },
+    { id: "zero", parent: "root", world: world(0, -10) },
+  ];
+
+  const { mode, ops } = await openFixture(document, sampleNodes);
   try {
-    mode.setOverlayFlags({ bones: true, meshes: false, ik: false });
-    overlayContext.ops = [];
-    mode.draw(0);
-    const ops = overlayContext.ops;
-
-    // Projection: 640x480 canvas, origin at (320,240), height 480, y flipped.
-    // root (0,0) -> (320,240); arm (10,20) -> (330,220), tip (20,20) -> (340,220);
-    // rot (30,40) -> (350,200), tip (30,45) -> (350,195);
-    // degenerate (-10,0) -> (310,240); zero (0,-10) -> (320,250).
-    const strokes = ops.filter((entry) => entry.op === "stroke");
-    const fills = ops.filter((entry) => entry.op === "fill");
-
     assert.equal(
-      strokes.some((entry) => entry.style === "rgba(10, 16, 24, 0.75)"),
+      ops.some(
+        (entry) =>
+          entry.op === "stroke" && entry.style === "rgba(10, 16, 24, 0.75)",
+      ),
       false,
       "the old dark bone outline is gone",
     );
     assert.equal(
-      fills.some((entry) => entry.style === "#10141b"),
+      ops.some((entry) => entry.op === "fill" && entry.style === "#10141b"),
       false,
       "the old dark joint fill is gone",
     );
-
-    // Two positive-length, non-degenerate bones: one horizontal and one that
-    // normalizes a (0,2) column to screen-up before applying length 5.
-    const shafts = strokes.filter(
-      (entry) =>
-        entry.style === "#def4ff" &&
-        entry.width === 2 &&
-        entry.path.length === 2 &&
-        entry.path[0][0] === "moveTo" &&
-        entry.path[1][0] === "lineTo",
+    assert.equal(
+      ops.some(
+        (entry) =>
+          entry.op === "stroke" &&
+          entry.style === "#def4ff" &&
+          entry.width === 1.5,
+      ),
+      false,
+      "the old crosshair arms are gone",
     );
-    assert.equal(shafts.length, 2);
-    assert.deepEqual(shafts[0].path, [
+
+    // Projection: origin (320,240), y flipped. arm (10,20) -> (330,220) with
+    // tip (20,20) -> (340,220); rot (30,40) -> (350,200) with the (0,2) column
+    // normalized to screen-up and length 5 -> (350,195). Degenerate and
+    // explicit zero lengths produce no authored shaft.
+    const fills = polygonFills(ops);
+    assert.equal(fills.length, 2);
+    assert.deepEqual(fills[0].path, [
       ["moveTo", 330, 220],
+      ["lineTo", 332.5, 221.25],
       ["lineTo", 340, 220],
+      ["lineTo", 332.5, 218.75],
+      ["closePath"],
     ]);
-    assert.equal(shafts[0].cap, "round");
-    assert.equal(shafts[0].join, "round");
-    assert.deepEqual(shafts[1].path, [
+    assert.deepEqual(fills[1].path, [
       ["moveTo", 350, 200],
+      ["lineTo", 351.25, 197.5],
       ["lineTo", 350, 195],
-    ]);
-
-    // Filled arrowheads: back 9 CSS px, half 4.5 CSS px, alpha 0.9.
-    const arrowheads = fills.filter(
-      (entry) => entry.style === "#def4ff" && entry.path.length === 4,
-    );
-    assert.equal(arrowheads.length, 2);
-    assert.equal(arrowheads[0].alpha, 0.9);
-    assert.deepEqual(arrowheads[0].path, [
-      ["moveTo", 340, 220],
-      ["lineTo", 331, 215.5],
-      ["lineTo", 331, 224.5],
-      ["closePath"],
-    ]);
-    assert.deepEqual(arrowheads[1].path, [
-      ["moveTo", 350, 195],
-      ["lineTo", 345.5, 204],
-      ["lineTo", 354.5, 204],
+      ["lineTo", 348.75, 197.5],
       ["closePath"],
     ]);
 
-    // Every node contributes a joint: 5 arcs, filled #def4ff and stroked ink.
-    const jointFills = fills.filter(
+    const boneStrokes = ops.filter(
       (entry) =>
-        entry.style === "#def4ff" &&
-        entry.path.length === 1 &&
-        entry.path[0][0] === "arc",
+        entry.op === "stroke" &&
+        entry.path.length === 5 &&
+        (entry.style === "#18202d" || entry.style === "#b0cfe6"),
     );
-    const jointStrokes = strokes.filter(
-      (entry) =>
-        entry.style === "#18202d" &&
-        entry.width === 1 &&
-        entry.path.length === 1 &&
-        entry.path[0][0] === "arc",
-    );
-    assert.equal(jointFills.length, 5);
-    assert.equal(jointStrokes.length, 5);
+    assert.equal(boneStrokes.length, 4);
     assert.deepEqual(
-      jointFills.map((entry) => [entry.path[0][1], entry.path[0][2], entry.path[0][3]]),
+      boneStrokes.map((entry) => [entry.style, entry.width, entry.alpha]),
       [
-        [320, 240, 3.5],
-        [330, 220, 3.5],
-        [350, 200, 3.5],
-        [310, 240, 3.5],
-        [320, 250, 3.5],
-      ],
-    );
-    assert.equal(jointFills[0].alpha, 1);
-
-    // Four screen-space crosshair arms per joint: gap 11, arm 5, width 1.5,
-    // butt caps, #def4ff.
-    const arms = strokes.filter(
-      (entry) => entry.style === "#def4ff" && entry.width === 1.5,
-    );
-    assert.equal(arms.length, 20);
-    for (const arm of arms) {
-      assert.equal(arm.cap, "butt");
-      assert.equal(arm.dash.length, 0);
-    }
-    assert.deepEqual(
-      arms.slice(0, 4).map((entry) => entry.path),
-      [
-        [
-          ["moveTo", 304, 240],
-          ["lineTo", 309, 240],
-        ],
-        [
-          ["moveTo", 331, 240],
-          ["lineTo", 336, 240],
-        ],
-        [
-          ["moveTo", 320, 224],
-          ["lineTo", 320, 229],
-        ],
-        [
-          ["moveTo", 320, 251],
-          ["lineTo", 320, 256],
-        ],
+        ["#18202d", 1.5, 1],
+        ["#b0cfe6", 0.75, 1],
+        ["#18202d", 1.5, 1],
+        ["#b0cfe6", 0.75, 1],
       ],
     );
 
-    // Draw order mirrors the editor: each bone shaft immediately followed by
-    // its arrowhead, then every joint circle/crosshair.
+    // Every finite node keeps a small round joint at its origin.
+    const joints = jointFills(ops);
+    assert.equal(joints.length, 5);
+    assert.deepEqual(
+      joints.map((entry) => [entry.path[0][1], entry.path[0][2], entry.path[0][3]]),
+      [
+        [320, 240, 2.5],
+        [330, 220, 2.5],
+        [350, 200, 2.5],
+        [310, 240, 2.5],
+        [320, 250, 2.5],
+      ],
+    );
+    assert.equal(jointStrokes(ops).length, 5);
+
     const firstJointIndex = ops.findIndex(
       (entry) =>
         entry.op === "fill" &&
         entry.path.length === 1 &&
         entry.path[0][0] === "arc",
     );
-    const boneOps = ops.slice(0, firstJointIndex).filter((entry) => entry.op !== "save" && entry.op !== "restore");
+    assert.notEqual(firstJointIndex, -1);
+    const boneOps = ops
+      .slice(0, firstJointIndex)
+      .filter((entry) => entry.op !== "save" && entry.op !== "restore");
     assert.deepEqual(
       boneOps.map((entry) => entry.op),
-      ["stroke", "fill", "stroke", "fill"],
+      ["fill", "stroke", "stroke", "fill", "stroke", "stroke"],
     );
+  } finally {
+    mode.dispose();
+  }
+});
+
+test("missing bone lengths infer parent-child shafts and skip helpers, targets, shadows and duplicates", async () => {
+  const document = baseDocument(
+    [
+      { id: "root", name: "Root", parent: null, length: null },
+      { id: "body", name: "Body", parent: "root", length: null },
+      { id: "head", name: "Head", parent: "body", length: null },
+      { id: "arm", name: "Arm", parent: "body", length: null },
+      { id: "head_copy", name: "Head copy", parent: "body", length: null },
+      { id: "zero", name: "Zero", parent: "body", length: 0 },
+      { id: "helper", name: "Helper", parent: "root", length: null },
+      { id: "target", name: "Target", parent: "root", length: null },
+      { id: "shadow", name: "Shadow", parent: "root", length: null },
+    ],
+    {
+      slots: [
+        { id: "slot.body", bone: "body" },
+        { id: "slot.head", bone: "head" },
+        { id: "slot.arm", bone: "arm" },
+        { id: "slot.head_copy", bone: "head_copy" },
+        { id: "slot.target", bone: "target" },
+        { id: "slot.shadow", bone: "shadow" },
+      ],
+      constraints: [
+        {
+          id: "ik",
+          enabled: true,
+          kind: {
+            kind: "two_bone_ik",
+            root: "arm",
+            mid: "arm",
+            tip: "arm",
+            target: "target",
+          },
+        },
+      ],
+    },
+  );
+  const sampleNodes = [
+    { id: "root", parent: null, world: world(0, 0) },
+    { id: "body", parent: "root", world: world(0, 10) },
+    { id: "head", parent: "body", world: world(0, 50) },
+    { id: "arm", parent: "body", world: world(20, 10) },
+    { id: "head_copy", parent: "body", world: world(0, 50) },
+    { id: "zero", parent: "body", world: world(0, 10) },
+    { id: "helper", parent: "root", world: world(50, 50) },
+    { id: "target", parent: "root", world: world(30, 30) },
+    { id: "shadow", parent: "root", world: world(-10, 0) },
+  ];
+
+  const { mode, ops } = await openFixture(document, sampleNodes);
+  try {
+    // Only root->body, body->head and body->arm survive: helper, target,
+    // shadow and explicit zero are skipped, and head_copy duplicates the
+    // body->head segment at the same evaluated position.
+    const fills = polygonFills(ops);
+    assert.equal(fills.length, 3);
+    assert.deepEqual(
+      fills.map((entry) => [
+        [entry.path[0][1], entry.path[0][2]],
+        [entry.path[2][1], entry.path[2][2]],
+      ]),
+      [
+        [[320, 240], [320, 230]],
+        [[320, 230], [320, 190]],
+        [[320, 230], [340, 230]],
+      ],
+    );
+
+    const joints = jointFills(ops);
+    assert.equal(joints.length, 4);
+    assert.deepEqual(
+      joints.map((entry) => [entry.path[0][1], entry.path[0][2]]),
+      [
+        [320, 240],
+        [320, 230],
+        [320, 190],
+        [340, 230],
+      ],
+    );
+    assert.equal(jointStrokes(ops).length, 4);
   } finally {
     mode.dispose();
   }
