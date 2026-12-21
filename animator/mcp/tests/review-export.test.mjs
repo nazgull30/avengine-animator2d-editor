@@ -13,7 +13,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { composeReviewExport } from "../review-export.mjs";
+import { composeReviewExport, publishBytesAtomically } from "../review-export.mjs";
 
 const REPO = fileURLToPath(new URL("../../../", import.meta.url));
 const FABRIC = join(REPO, "examples/fabric");
@@ -893,5 +893,29 @@ test("export errors never include the configured host root path", async () => {
       assert.ok(!JSON.stringify(caps.body).includes(root));
       await composed.close();
     }
+  });
+});
+
+test("overwrite false publication refuses a concurrently created target without clobbering it", async () => {
+  await withRoot(async (root) => {
+    const targetPath = join(root, "review.html");
+    const target = { path: targetPath, relative: "review.html", info: null };
+    let rivalCreated = false;
+    await assert.rejects(
+      publishBytesAtomically({
+        target,
+        bytes: new TextEncoder().encode("<!doctype html><html>NEW</html>"),
+        signal: new AbortController().signal,
+        overwrite: false,
+        beforeCommit: async () => {
+          await writeFile(targetPath, "RIVAL");
+          rivalCreated = true;
+        },
+      }),
+      (error) => error.code === "target_exists",
+    );
+    assert.equal(rivalCreated, true);
+    assert.equal(await readFile(targetPath, "utf8"), "RIVAL");
+    assert.ok(!(await readdir(root)).some((name) => name.endsWith(".tmp")));
   });
 });

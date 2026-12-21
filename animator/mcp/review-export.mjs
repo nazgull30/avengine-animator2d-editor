@@ -21,7 +21,7 @@
 // `/tmp/arp14-mcp-api.md`.
 
 import { createHash, randomBytes } from "node:crypto";
-import { open as openFile, readFile, rename, unlink } from "node:fs/promises";
+import { link, open as openFile, readFile, rename, unlink } from "node:fs/promises";
 import { basename, dirname, join, posix } from "node:path";
 
 import {
@@ -1202,7 +1202,13 @@ function resolveAssembler(options) {
 // Atomic publish and compact results
 // ---------------------------------------------------------------------------
 
-async function publishBytesAtomically({ target, bytes, signal }) {
+export async function publishBytesAtomically({
+  target,
+  bytes,
+  signal,
+  overwrite = true,
+  beforeCommit,
+}) {
   throwIfAborted(signal);
   const directory = dirname(target.path);
   const name = basename(target.path);
@@ -1212,15 +1218,40 @@ async function publishBytesAtomically({ target, bytes, signal }) {
   );
   const mode = target.info === null ? 0o644 : target.info.mode & 0o777;
   let handle = null;
+  let temporaryExists = false;
   try {
     handle = await openFile(temporary, "wx", mode);
+    temporaryExists = true;
     await handle.writeFile(bytes);
     await handle.sync();
     if (target.info !== null) await handle.chmod(mode);
     await handle.close();
     handle = null;
     throwIfAborted(signal);
-    await rename(temporary, target.path);
+    if (typeof beforeCommit === "function") await beforeCommit({ target, temporary });
+    if (overwrite) {
+      await rename(temporary, target.path);
+      temporaryExists = false;
+    } else {
+      try {
+        await link(temporary, target.path);
+      } catch (error) {
+        if (error && error.code === "EEXIST") {
+          throw makeError(
+            "target_exists",
+            `${target.relative} already exists; pass overwrite: true to replace it`,
+            { path: target.relative },
+          );
+        }
+        throw error;
+      }
+      try {
+        await unlink(temporary);
+      } catch {
+        // The committed link is already in place; cleanup is best effort here.
+      }
+      temporaryExists = false;
+    }
   } catch (error) {
     if (handle !== null) {
       try {
@@ -1229,10 +1260,12 @@ async function publishBytesAtomically({ target, bytes, signal }) {
         // The write already failed.
       }
     }
-    try {
-      await unlink(temporary);
-    } catch {
-      // The temporary file was never created or already removed.
+    if (temporaryExists) {
+      try {
+        await unlink(temporary);
+      } catch {
+        // The temporary file was already removed.
+      }
     }
     if (error && (error.name === "AbortError" || error.code === "cancelled")) {
       throw cancelledError();
@@ -1566,6 +1599,7 @@ export function composeReviewExport(owner, options = {}) {
           target: publishTarget,
           bytes: assembled.bytes,
           signal,
+          overwrite: parsed.overwrite,
         });
         const result = compactResult({
           outputPath: parsed.output,
