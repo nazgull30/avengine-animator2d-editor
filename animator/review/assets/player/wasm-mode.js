@@ -1180,6 +1180,7 @@
           }
         }
         if (overlayFlags.bones && Array.isArray(overlayData.nodes)) {
+          ctx.globalAlpha = 1;
           for (var boneIndex = 0; boneIndex < overlayData.nodes.length; boneIndex += 1) {
             var node = overlayData.nodes[boneIndex];
             if (!node || !node.world || !validNumber(node.world.tx) || !validNumber(node.world.ty)) continue;
@@ -1192,8 +1193,25 @@
                   x: node.world.tx + (node.world.m11 / axis) * length,
                   y: node.world.ty + (node.world.m21 / axis) * length,
                 });
-                strokeSegment(from, to, "rgba(10, 16, 24, 0.75)", 3.8 * ds);
-                strokeSegment(from, to, "#def4ff", 1.8 * ds);
+                strokeSegment(from, to, "#def4ff", 2 * ds);
+                var boneDx = to.x - from.x;
+                var boneDy = to.y - from.y;
+                var screenLength = Math.hypot(boneDx, boneDy);
+                if (screenLength >= 1e-6) {
+                  var boneUx = boneDx / screenLength;
+                  var boneUy = boneDy / screenLength;
+                  var arrowBack = 9 * ds;
+                  var arrowHalf = 4.5 * ds;
+                  ctx.beginPath();
+                  ctx.moveTo(to.x, to.y);
+                  ctx.lineTo(to.x - boneUx * arrowBack + boneUy * arrowHalf, to.y - boneUy * arrowBack - boneUx * arrowHalf);
+                  ctx.lineTo(to.x - boneUx * arrowBack - boneUy * arrowHalf, to.y - boneUy * arrowBack + boneUx * arrowHalf);
+                  ctx.closePath();
+                  ctx.fillStyle = "#def4ff";
+                  ctx.globalAlpha = 0.9;
+                  ctx.fill();
+                  ctx.globalAlpha = 1;
+                }
               }
             }
           }
@@ -1202,12 +1220,20 @@
             if (!joint || !joint.world || !validNumber(joint.world.tx) || !validNumber(joint.world.ty)) continue;
             var jointPoint = point({ x: joint.world.tx, y: joint.world.ty });
             ctx.beginPath();
-            ctx.arc(jointPoint.x, jointPoint.y, 3.2 * ds, 0, Math.PI * 2);
-            ctx.fillStyle = "#10141b";
+            ctx.arc(jointPoint.x, jointPoint.y, 3.5 * ds, 0, Math.PI * 2);
+            ctx.fillStyle = "#def4ff";
             ctx.fill();
-            ctx.strokeStyle = "#def4ff";
-            ctx.lineWidth = 1.4 * ds;
+            ctx.strokeStyle = "#18202d";
+            ctx.lineWidth = ds;
             ctx.stroke();
+            ctx.lineCap = "butt";
+            var armGap = 11 * ds;
+            var armLength = 5 * ds;
+            strokeSegment({ x: jointPoint.x - armGap - armLength, y: jointPoint.y }, { x: jointPoint.x - armGap, y: jointPoint.y }, "#def4ff", 1.5 * ds);
+            strokeSegment({ x: jointPoint.x + armGap, y: jointPoint.y }, { x: jointPoint.x + armGap + armLength, y: jointPoint.y }, "#def4ff", 1.5 * ds);
+            strokeSegment({ x: jointPoint.x, y: jointPoint.y - armGap - armLength }, { x: jointPoint.x, y: jointPoint.y - armGap }, "#def4ff", 1.5 * ds);
+            strokeSegment({ x: jointPoint.x, y: jointPoint.y + armGap }, { x: jointPoint.x, y: jointPoint.y + armGap + armLength }, "#def4ff", 1.5 * ds);
+            ctx.lineCap = "round";
           }
         }
         if (overlayFlags.ik && Array.isArray(overlayData.targets)) {
