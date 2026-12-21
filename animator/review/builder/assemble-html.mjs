@@ -70,6 +70,10 @@ export function assembleReviewHtml({ deck, payloads, assets, limits = DEFAULT_RE
     payloadById.set(record.id, record);
   }
   const orderedPayloads = [];
+  const documentProjects = new Map();
+  for (const project of validated.projects) {
+    documentProjects.set(project.document.payload, project);
+  }
   for (const meta of validated.payloads) {
     const record = payloadById.get(meta.id);
     if (!record) bad(`Payload "${meta.id}" is missing from payloads`, { id: meta.id });
@@ -85,6 +89,13 @@ export function assembleReviewHtml({ deck, payloads, assets, limits = DEFAULT_RE
     const digest = sha256Hex(record.bytes);
     if (digest !== meta.sha256) {
       bad(`Payload "${meta.id}" SHA-256 mismatch`, { id: meta.id, expected: meta.sha256, actual: digest });
+    }
+    const documentProject = documentProjects.get(meta.id);
+    if (documentProject && documentProject.source.documentSha256 !== digest) {
+      bad(`Document payload "${meta.id}" does not match source SHA-256 for project "${documentProject.id}"`, {
+        id: meta.id,
+        projectId: documentProject.id,
+      });
     }
     orderedPayloads.push({ meta, bytes: record.bytes });
   }

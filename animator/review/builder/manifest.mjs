@@ -53,6 +53,39 @@ function payloadEntry(id, kind, mime, bytes) {
   };
 }
 
+function projectSourcePathMatchesInput(inputPath, sourcePath) {
+  if (typeof inputPath !== "string" || typeof sourcePath !== "string") return false;
+  if (sourcePath === inputPath) return true;
+  return sourcePath === `${inputPath}/animator.ron` || sourcePath === `${inputPath}/animator.json`;
+}
+
+function assertProjectSourceMatchesInput(project, input, base) {
+  const source = project.source;
+  if (input.source === "current") {
+    if (source.kind !== "editor-current") {
+      bad(`${base}.source.kind must be "editor-current" for the current document`, { path: `${base}.source.kind` });
+    }
+  } else if (input.source === "project") {
+    if (source.kind !== "mcp-project") {
+      bad(`${base}.source.kind must be "mcp-project" for a project input`, { path: `${base}.source.kind` });
+    }
+    if (!projectSourcePathMatchesInput(input.path, source.path)) {
+      bad(`${base}.source.path does not match the requested project path`, {
+        path: `${base}.source.path`,
+        expected: input.path,
+        actual: source.path,
+      });
+    }
+  }
+  if (input.baseRevision !== undefined && source.revision !== input.baseRevision) {
+    throw reviewError("stale_revision", `${base}.source.revision ${source.revision} does not match expected revision ${input.baseRevision}`, {
+      path: `${base}.source.revision`,
+      expected: input.baseRevision,
+      actual: source.revision,
+    });
+  }
+}
+
 export function buildReviewDeck({ plan, projects, runtime, warnings = [], limits = plan?.limits ?? DEFAULT_REVIEW_LIMITS } = {}) {
   if (!isPlainObject(plan)) bad("buildReviewDeck requires a normalized plan");
   if (plan.mode !== INTERACTIVE_MODE) {
@@ -89,12 +122,26 @@ export function buildReviewDeck({ plan, projects, runtime, warnings = [], limits
       bad(`${base}.id "${project.id}" does not match plan input id "${input.id}"`, { path: `${base}.id` });
     }
     requireObject(project.source, `${base}.source`);
+    assertProjectSourceMatchesInput(project, input, base);
     requireObject(project.document, `${base}.document`);
     if (project.document.format !== "json" && project.document.format !== "ron") {
       bad(`${base}.document.format must be "json" or "ron"`, { path: `${base}.document.format` });
     }
+    if (project.source.documentFormat !== project.document.format) {
+      bad(`${base}.document.format "${project.document.format}" does not match source documentFormat "${project.source.documentFormat}"`, {
+        path: `${base}.document.format`,
+      });
+    }
     const documentBytes = new TextEncoder().encode(String(project.document.text ?? ""));
     if (documentBytes.length === 0) bad(`${base}.document.text must not be empty`, { path: `${base}.document.text` });
+    const documentSha256 = sha256Hex(documentBytes);
+    if (project.source.documentSha256 !== documentSha256) {
+      bad(`${base}.source.documentSha256 does not match document bytes`, {
+        path: `${base}.source.documentSha256`,
+        expected: project.source.documentSha256 ?? null,
+        actual: documentSha256,
+      });
+    }
     const documentPayloadId = `p${projectIndex}-doc`;
     addPayload(
       documentPayloadId,

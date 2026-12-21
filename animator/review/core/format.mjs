@@ -357,6 +357,11 @@ export function validateDeck(input, options = {}) {
     if (rawDocument.format !== "json" && rawDocument.format !== "ron") {
       fail(`${base}.document.format must be "json" or "ron"`, { path: `${base}.document.format` });
     }
+    if (rawDocument.format !== rawSource.documentFormat) {
+      fail(`${base}.document.format "${rawDocument.format}" does not match source.documentFormat "${rawSource.documentFormat}"`, {
+        path: `${base}.document.format`,
+      });
+    }
     if (rawDocument.encoding !== "utf-8") {
       fail(`${base}.document.encoding must be "utf-8"`, { path: `${base}.document.encoding` });
     }
@@ -501,6 +506,19 @@ export function validateDeck(input, options = {}) {
   for (const entry of payloads) {
     if (!referenced.has(entry.id)) {
       fail(`Payload "${entry.id}" is not referenced by the deck`, { id: entry.id });
+    }
+  }
+
+  for (const project of projects) {
+    const documentPayload = payloadMap.get(project.document.payload);
+    if (!documentPayload) continue;
+    if (project.source.documentSha256 !== documentPayload.sha256) {
+      fail(`Document payload for project "${project.id}" does not match source.documentSha256`, {
+        projectId: project.id,
+        payload: project.document.payload,
+        expected: project.source.documentSha256,
+        actual: documentPayload.sha256,
+      });
     }
   }
 

@@ -1,6 +1,7 @@
 import { reviewError } from "../core/errors.mjs";
 import { DEFAULT_REVIEW_LIMITS } from "../core/limits.mjs";
 import { DEFAULT_SPEEDS, INTERACTIVE_MODE, normalizeReviewMode, safeRelativePath } from "../core/format.mjs";
+import { sha256Hex } from "../core/sha256.mjs";
 
 const CONTROL_CHARS = /[\u0000-\u001f\u007f]/;
 const SHA256_HEX = /^[0-9a-f]{64}$/;
@@ -325,6 +326,38 @@ function validateFactSource(source, projectPath) {
   };
 }
 
+function projectSourcePathMatchesInput(inputPath, sourcePath) {
+  if (typeof inputPath !== "string" || typeof sourcePath !== "string") return false;
+  if (sourcePath === inputPath) return true;
+  return sourcePath === `${inputPath}/animator.ron` || sourcePath === `${inputPath}/animator.json`;
+}
+
+function assertSourceIdentity(input, source, path) {
+  if (input.source === "current") {
+    if (source.kind !== "editor-current") {
+      bad(`${path}.source.kind must be "editor-current" for the current document`, { path: `${path}.source.kind` });
+    }
+  } else if (input.source === "project") {
+    if (source.kind !== "mcp-project") {
+      bad(`${path}.source.kind must be "mcp-project" for a project input`, { path: `${path}.source.kind` });
+    }
+    if (!projectSourcePathMatchesInput(input.path, source.path)) {
+      bad(`${path}.source.path does not match the requested project path`, {
+        path: `${path}.source.path`,
+        expected: input.path,
+        actual: source.path,
+      });
+    }
+  }
+  if (input.baseRevision !== undefined && source.revision !== input.baseRevision) {
+    throw reviewError("stale_revision", `${path}.source.revision ${source.revision} does not match expected revision ${input.baseRevision}`, {
+      path: `${path}.source.revision`,
+      expected: input.baseRevision,
+      actual: source.revision,
+    });
+  }
+}
+
 export function resolveReviewProjects(plan, facts, options = {}) {
   const limits = options.limits ?? plan.limits ?? DEFAULT_REVIEW_LIMITS;
   const factsProjects = Array.isArray(facts) ? facts : facts && facts.projects;
@@ -353,6 +386,7 @@ export function resolveReviewProjects(plan, facts, options = {}) {
     const name = input.name ?? fact.name ?? input.id;
     requireString(name, `${path}.name`, { max: limits.maxNameLength });
     const source = validateFactSource(fact.source, path);
+    assertSourceIdentity(input, source, path);
 
     requireObject(fact.document, `${path}.document`);
     const documentFormat = fact.document.format;
@@ -365,6 +399,14 @@ export function resolveReviewProjects(plan, facts, options = {}) {
       });
     }
     const documentText = requireString(fact.document.text, `${path}.document.text`, { min: 1, max: 256 * 1024 * 1024, noControl: false });
+    const documentSha256 = sha256Hex(new TextEncoder().encode(documentText));
+    if (documentSha256 !== source.documentSha256) {
+      bad(`${path}.document.text does not match source.sha256`, {
+        path: `${path}.source.sha256`,
+        expected: source.documentSha256,
+        actual: documentSha256,
+      });
+    }
     const document = { format: documentFormat, text: documentText };
 
     if (!Array.isArray(fact.textures)) bad(`${path}.textures must be an array`, { path: `${path}.textures` });
