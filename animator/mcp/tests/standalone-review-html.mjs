@@ -3,8 +3,9 @@
 // Every case drives the shipped `server.mjs` process through the standard
 // newline-delimited JSON-RPC text client in `stdio-client.mjs`, with real
 // repository projects and textures below the configured project root and the
-// working prebuilt WebGL2 package injected through the trusted host override.
-// Nothing here mocks the assembly boundary or builds Rust/WebAssembly.
+// built WebGL2 package discovered through production outputs (or an explicit
+// trusted host override). Nothing here mocks the assembly boundary or builds
+// Rust/WebAssembly.
 //
 // Covered:
 //   1. capabilities/discovery reports the live-WASM-only surface, exact
@@ -25,26 +26,39 @@
 //      scoped editing refuses the export with `unscoped_write`;
 //   6. inputs and the open dirty session are unchanged after all exports.
 //
-// Example outputs and compact receipts are saved under `runs/review-mcp/`.
+// Example outputs and compact receipts are saved under `runs/review-mcp/`
+// unless AVENGINE_ANIMATOR_REVIEW_OUT_DIR selects an isolated directory.
 // Run with: node --test animator/mcp/tests/standalone-review-html.mjs
 
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { cp, mkdir, readFile, readdir, realpath, rm, stat, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { join, relative, resolve, sep } from "node:path";
 import { after, before, describe, test } from "node:test";
 
 import { parseEmbeddedDeck } from "../../review/core/safe-json.mjs";
+import {
+  WEBGL2_PACKAGE_ENV,
+  requireTestWebgl2Dir,
+} from "../../review/tests/webgl2-package.mjs";
 import { openMcpServer, repoRoot } from "./stdio-client.mjs";
 
 const ROOT = await realpath(repoRoot);
-const REVIEW_DIR = join(ROOT, "runs/review-mcp");
-const WEBGL2_PACKAGE = join(ROOT, "runs/offline-wasm-proof/pkg-webgl");
-const TEMP_REL = `runs/review-mcp/.tmp-acceptance-${process.pid}`;
+const WEBGL2_PACKAGE = requireTestWebgl2Dir({ env: process.env, root: ROOT });
+const REVIEW_DIR = resolve(
+  ROOT,
+  process.env.AVENGINE_ANIMATOR_REVIEW_OUT_DIR || "runs/review-mcp",
+);
+const REVIEW_REL = relative(ROOT, REVIEW_DIR).split(sep).join("/");
+assert.ok(
+  REVIEW_REL && !REVIEW_REL.startsWith("../") && REVIEW_REL !== ".." && !REVIEW_REL.startsWith("/"),
+  "AVENGINE_ANIMATOR_REVIEW_OUT_DIR must resolve below the repository root",
+);
+const TEMP_REL = `${REVIEW_REL}/.tmp-acceptance-${process.pid}`;
 const TEMP_ABS = join(ROOT, TEMP_REL);
 const ENV = {
   AVENGINE_ANIMATOR_MCP_PROJECT_ROOT: ROOT,
-  AVENGINE_ANIMATOR_REVIEW_WEBGL2_PACKAGE: WEBGL2_PACKAGE,
+  [WEBGL2_PACKAGE_ENV]: WEBGL2_PACKAGE,
 };
 const FABRIC = "examples/fabric/animator.ron";
 const RIBBON = "examples/ribbon/animator.ron";
@@ -222,7 +236,7 @@ describe("standalone animator_export_html acceptance", () => {
     assert.equal(await readFile(join(ROOT, staleRel), "utf8"), "KEEP-STALE");
     assertNoHostPath(stale.body, "stale refusal");
 
-    const outputRel = "runs/review-mcp/current-dirty.html";
+    const outputRel = `${REVIEW_REL}/current-dirty.html`;
     const exported = await invoke(server, "animator_export_html", {
       operation: "export",
       source: "current",
@@ -393,7 +407,7 @@ describe("standalone animator_export_html acceptance", () => {
   });
 
   test("two ordered real projects export selected clips, auto-fit cameras, status and paged results", { timeout: 120000 }, async () => {
-    const outputRel = "runs/review-mcp/two-projects.html";
+    const outputRel = `${REVIEW_REL}/two-projects.html`;
     const started = await invoke(server, "animator_export_html", {
       operation: "export",
       source: "projects",

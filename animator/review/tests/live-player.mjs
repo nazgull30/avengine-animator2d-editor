@@ -296,6 +296,15 @@ const deck = {
           still: false,
           camera: { scale: 1.2, originPx: [320, 240] },
         },
+        {
+          id: "gust",
+          label: "Gust",
+          durationMs: 1000,
+          holdMs: 0,
+          looping: true,
+          still: false,
+          camera: { scale: 1.2, originPx: [320, 240] },
+        },
       ],
       document: { payload: "p0-doc", format: "ron", encoding: "utf-8" },
       textures: [
@@ -330,8 +339,51 @@ const deck = {
           still: false,
           camera: { scale: 1.2, originPx: [320, 240] },
         },
+        {
+          id: "gust",
+          label: "Gust",
+          durationMs: 1000,
+          holdMs: 0,
+          looping: true,
+          still: false,
+          camera: { scale: 1.2, originPx: [320, 240] },
+        },
       ],
       document: { payload: "p1-doc", format: "json", encoding: "utf-8" },
+      textures: [
+        {
+          asset: "fabric",
+          mime: "image/png",
+          payload: "p0-tex0",
+          width: 0,
+          height: 0,
+          sha256: sha256(fabricPng),
+        },
+      ],
+    },
+    {
+      id: "p2",
+      name: "Fabric Detail",
+      source: {
+        kind: "mcp-project",
+        path: "examples/fabric/animator.ron",
+        revision: 0,
+        documentFormat: "ron",
+        documentVersion: 2,
+        documentSha256: sha256(Buffer.from(documentPayload)),
+      },
+      clips: [
+        {
+          id: "gust",
+          label: "Gust detail",
+          durationMs: 1000,
+          holdMs: 0,
+          looping: true,
+          still: false,
+          camera: { scale: 1.75, originPx: [300, 250] },
+        },
+      ],
+      document: { payload: "p0-doc", format: "ron", encoding: "utf-8" },
       textures: [
         {
           asset: "fabric",
@@ -807,7 +859,7 @@ try {
   assertCheck(uiInfo.rootState === "ready" && uiInfo.ready === "true", `assembled ready state ${uiInfo.rootState}/${uiInfo.ready}`);
   assertCheck(/WebGL2/.test(uiInfo.backendText), `backend badge ${uiInfo.backendText}`);
   assertCheck(uiInfo.hasDownloadButton === false, "assembled UI exposes a download button");
-  assertCheck(uiInfo.projectButtons.join(",") === "p0,p1", `project buttons ${uiInfo.projectButtons}`);
+  assertCheck(uiInfo.projectButtons.join(",") === "p0,p1,p2", `project buttons ${uiInfo.projectButtons}`);
   assertCheck(uiInfo.clipButtons.includes("breeze"), `clip buttons ${uiInfo.clipButtons}`);
   const uiCanvasBuffer = await uiPage.locator("[data-review-canvas]").screenshot({ type: "png" });
   await writeFile(join(OUT_DIR, "assembled-canvas.png"), uiCanvasBuffer);
@@ -833,6 +885,190 @@ try {
   await writeFile(join(OUT_DIR, "assembled-canvas-p1.png"), uiP1Buffer);
   const uiP1Stats = imageStats(decodePng(uiP1Buffer));
   assertCheck(uiP1Stats.painted > 200 && uiP1Stats.colours > 12, `assembled p1 canvas stats ${JSON.stringify(uiP1Stats)}`);
+
+  // Rapid real UI project/clip switches: every click supersedes earlier loads,
+  // so the latest selection must win without deadlock or stale draws.
+  async function uiStateNow() {
+    return uiPage.evaluate(() => {
+      const state = window.ReviewPlayer.getState();
+      return {
+        projectId: state.projectId,
+        clipId: state.clipId,
+        generation: state.generation,
+        loading: state.loading,
+        playing: state.playing,
+        timeMs: state.timeMs,
+        backend: state.backend,
+        error: state.error ? state.error.code : null,
+      };
+    });
+  }
+  async function waitUiSelection(projectId, clipId, minGeneration) {
+    try {
+      await uiPage.waitForFunction(
+        ([project, clip, generation]) => {
+          const state = window.ReviewPlayer.getState();
+          return (
+            state &&
+            state.projectId === project &&
+            state.clipId === clip &&
+            state.generation > generation &&
+            !state.loading &&
+            (state.backend || state.error)
+          );
+        },
+        [projectId, clipId, minGeneration],
+        { timeout: 60000 },
+      );
+    } catch (error) {
+      const state = await uiStateNow();
+      throw new Error(
+        `timed out waiting for ${projectId}/${clipId} after generation ${minGeneration}: ${JSON.stringify(state)} (${error?.message || error})`,
+      );
+    }
+    const settled = await uiStateNow();
+    assertCheck(
+      settled.backend === "webgl2" && settled.error === null,
+      `rapid switch settled in ${JSON.stringify(settled)}`,
+    );
+    return settled;
+  }
+  async function seekAndShot(timeMs, name) {
+    await uiPage.evaluate((ms) => {
+      const scrub = document.querySelector("[data-review-scrub]");
+      scrub.value = String(ms);
+      scrub.dispatchEvent(new Event("input", { bubbles: true }));
+    }, timeMs);
+    await uiPage.evaluate(
+      () => new Promise((resolveFrame) => requestAnimationFrame(() => requestAnimationFrame(resolveFrame))),
+    );
+    const buffer = await uiPage.locator("[data-review-canvas]").screenshot({ type: "png" });
+    if (name) await writeFile(join(OUT_DIR, name), buffer);
+    return decodePng(buffer);
+  }
+  async function rapidSwitch(actions, finalProject, finalClip, label) {
+    const start = await uiStateNow();
+    const burst = await uiPage.evaluate(async (actions) => {
+      const snapshot = () => {
+        const state = window.ReviewPlayer.getState();
+        return {
+          projectId: state.projectId,
+          clipId: state.clipId,
+          generation: state.generation,
+          loading: state.loading,
+          playing: state.playing,
+          timeMs: state.timeMs,
+          backend: state.backend,
+          error: state.error ? state.error.code : null,
+        };
+      };
+      const observed = [];
+      for (const action of actions) {
+        const selector = action.project
+          ? `[data-review-projects] [data-project-id="${action.project}"]`
+          : `[data-review-clips] [data-clip-id="${action.clip}"]`;
+        const button = document.querySelector(selector);
+        if (!button) return { observed, missing: selector };
+        button.click();
+        observed.push(snapshot());
+        await new Promise((resolveWait) => setTimeout(resolveWait, 5));
+      }
+      return { observed, missing: null };
+    }, actions);
+    assertCheck(!burst.missing, `${label}: rapid switch button missing (${burst.missing})`);
+    const observed = burst.observed;
+    assertCheck(
+      observed[0] && observed[0].loading === true,
+      `${label}: first rapid click did not enter loading (${JSON.stringify(observed[0])})`,
+    );
+    for (let index = 0; index < observed.length; index += 1) {
+      assertCheck(
+        observed[index].generation === start.generation + index + 1,
+        `${label}: generation after click ${index} was ${observed[index].generation}, expected ${start.generation + index + 1}`,
+      );
+    }
+    const settled = await waitUiSelection(finalProject, finalClip, start.generation + actions.length - 1);
+    assertCheck(
+      settled.generation === start.generation + actions.length,
+      `${label}: settled generation ${settled.generation} differs from click count`,
+    );
+    const finalShot = await seekAndShot(500, `rapid-${label}.png`);
+    await uiPage.waitForTimeout(350);
+    const laterBuffer = await uiPage.locator("[data-review-canvas]").screenshot({ type: "png" });
+    await writeFile(join(OUT_DIR, `rapid-${label}-stable.png`), laterBuffer);
+    return { start, observed, settled, finalShot, laterShot: decodePng(laterBuffer) };
+  }
+
+  const p0BaseGeneration = (await uiStateNow()).generation;
+  await uiPage.locator('[data-review-projects] [data-project-id="p0"]').click();
+  await waitUiSelection("p0", "breeze", p0BaseGeneration);
+  const baselineP0 = await seekAndShot(500, "rapid-baseline-p0-breeze.png");
+  const p2BaseGeneration = (await uiStateNow()).generation;
+  await uiPage.locator('[data-review-projects] [data-project-id="p2"]').click();
+  await waitUiSelection("p2", "gust", p2BaseGeneration);
+  const baselineP2 = await seekAndShot(500, "rapid-baseline-p2-gust.png");
+  const baselineProjectDifference = imageDiff(baselineP0, baselineP2);
+  assertCheck(
+    baselineProjectDifference.differingPixels > 100,
+    `rapid switch baselines are not visually distinct (${baselineProjectDifference.differingPixels} differing pixels)`,
+  );
+
+  const burstToP0 = await rapidSwitch(
+    [
+      { project: "p1" },
+      { clip: "breeze" },
+      { project: "p2" },
+      { project: "p0" },
+      { clip: "breeze" },
+    ],
+    "p0",
+    "breeze",
+    "to-p0-breeze",
+  );
+  const p0Diff = imageDiff(baselineP0, burstToP0.finalShot);
+  const p0StableDiff = imageDiff(burstToP0.finalShot, burstToP0.laterShot);
+  assertCheck(p0Diff.differingPixels === 0, `rapid switch to p0/breeze left ${p0Diff.differingPixels} stale pixels`);
+  assertCheck(p0StableDiff.differingPixels === 0, `rapid switch to p0/breeze changed after settling (${p0StableDiff.differingPixels} pixels)`);
+
+  const burstToP2 = await rapidSwitch(
+    [
+      { project: "p1" },
+      { clip: "gust" },
+      { project: "p0" },
+      { clip: "breeze" },
+      { project: "p1" },
+      { clip: "gust" },
+      { project: "p2" },
+    ],
+    "p2",
+    "gust",
+    "to-p2-gust",
+  );
+  const p2Diff = imageDiff(baselineP2, burstToP2.finalShot);
+  const p2StableDiff = imageDiff(burstToP2.finalShot, burstToP2.laterShot);
+  assertCheck(p2Diff.differingPixels === 0, `rapid switch to p2/gust left ${p2Diff.differingPixels} stale pixels`);
+  assertCheck(p2StableDiff.differingPixels === 0, `rapid switch to p2/gust changed after settling (${p2StableDiff.differingPixels} pixels)`);
+  evidence.checks.rapidSwitch = {
+    baselineProjectDifference,
+    baselineP0: imageStats(baselineP0),
+    baselineP2: imageStats(baselineP2),
+    burstToP0: {
+      start: burstToP0.start,
+      observed: burstToP0.observed,
+      settled: burstToP0.settled,
+      finalDiff: p0Diff,
+      stableDiff: p0StableDiff,
+      stats: imageStats(burstToP0.finalShot),
+    },
+    burstToP2: {
+      start: burstToP2.start,
+      observed: burstToP2.observed,
+      settled: burstToP2.settled,
+      finalDiff: p2Diff,
+      stableDiff: p2StableDiff,
+      stats: imageStats(burstToP2.finalShot),
+    },
+  };
   const uiNetwork = await uiPage.evaluate(() => window.__networkCalls.slice());
   const uiExternalRequests = uiRequests.filter((request) => !request.url.startsWith("file://"));
   const uiCompanionRequests = uiRequests.filter((request) => request.url.startsWith("file://") && request.url !== assembledUrl);
@@ -880,5 +1116,6 @@ if (receipt.evidence.screenshots["pose-500"]) console.log(`pose-500: painted=${r
 if (receipt.evidence.checks.poseDiff) console.log(`pose diff: t0_vs_t1500=${receipt.evidence.checks.poseDiff.t0_vs_t1500.differingPixels}px t500_vs_t1500=${receipt.evidence.checks.poseDiff.t500_vs_t1500.differingPixels}px`);
 if (receipt.evidence.checks.view) console.log(`view reset diff: ${receipt.evidence.checks.view.resetDiff.differingPixels}px`);
 if (receipt.evidence.checks.assembled) console.log(`assembled UI: backend=${receipt.evidence.checks.assembled.page.backend} canvas=${receipt.evidence.checks.assembled.canvas.painted}px/${receipt.evidence.checks.assembled.canvas.colours} colours; p1 switch canvas=${receipt.evidence.checks.assembled.canvasP1.painted}px/${receipt.evidence.checks.assembled.canvasP1.colours} colours`);
+if (receipt.evidence.checks.rapidSwitch) console.log(`rapid switch: p0 diff=${receipt.evidence.checks.rapidSwitch.burstToP0.finalDiff.differingPixels}px p2 diff=${receipt.evidence.checks.rapidSwitch.burstToP2.finalDiff.differingPixels}px`);
 for (const failure of failures) console.log(`failed: ${failure}`);
 process.exitCode = failures.length === 0 ? 0 : 1;
