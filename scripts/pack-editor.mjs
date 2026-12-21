@@ -34,8 +34,8 @@ export const USAGE = `Usage: node scripts/pack-editor.mjs <absolute-output.zip> 
 
 Pack the built studio into one portable, offline folder tree inside a ZIP. The
 archive contains ${PORTABLE_FOLDER}/ with the built editor, the launcher, the
-CLI client, the MCP server, the prebuilt WebAssembly package and short English
-instructions. Extract it and run \`node start.mjs --no-open\` from any directory
+live-WASM review export runtime, the MCP server, the prebuilt WebAssembly
+package and short English instructions. Extract it and run \`node start.mjs --no-open\` from any directory
 with Node ${MIN_NODE.slice(2)}+.
 
 Options:

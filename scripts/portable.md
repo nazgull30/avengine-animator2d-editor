@@ -61,7 +61,8 @@ a directory copy:
 | `examples/<pack>/license.txt` | the exact upstream terms of every licensed example pack, byte for byte |
 | `PORTABLE-MANIFEST.json` | generated path, size and SHA-256 of every shipped file |
 | `animator/launcher/*.mjs` | `start`, `server`, `build` |
-| `animator/mcp/*` | stdio server, protocol, tools list, standalone store and file-backed tools |
+| `animator/mcp/*` | stdio server, protocol, tools list, standalone store, file-backed tools and the standalone `animator_export_html` export |
+| `animator/review/*` | shared live-WASM Review Player core modules, builder and browser player assets used by the standalone HTML export |
 | `animator/mcp/node_modules/<dep>` | only dependencies `animator/mcp/package.json` declares |
 | `animator/editor/dist/**` | the production editor bundle, including the required lazy `webgpu/` and `webgl2/` renderer packages |
 | `animator/crates/wasm/pkg/**` | tracked prebuilt WebAssembly module, its ESM glue and the `package.json` that marks it as ESM |
@@ -75,6 +76,16 @@ are required and limited to their manifest, glue, wasm module and ESM marker;
 both are validated by the same check the static web packer runs, so a portable
 folder cannot carry a stage that can never start or a renderer older than the
 source it was packed with.
+
+`animator/review/` carries only the runtime modules and browser assets for the
+shared live-WASM Review Player: core format/limits/timeline/errors helpers, the
+deck builder, the fixed camera provider and the HTML player shell, style and
+scripts. The standalone `animator_export_html` export reads these files, the
+committed JSON adapter in `animator/crates/wasm/pkg/`, and the production WebGL2
+package at `animator/editor/dist/webgl2/`; test files and fixtures under
+`animator/review/tests/` never ship, and the product loader never uses `runs/`.
+The export is interactive live Rust WASM only; the editor's existing GIF export
+stays inside the built editor bundle.
 
 Everything else stays out: the source tree, the Cargo workspace and lockfiles,
 tests and fixtures, the documentation tree, the `examples/` directory itself,
@@ -110,7 +121,9 @@ node animator/mcp/server.mjs
 
 Set `AVENGINE_ANIMATOR_MCP_PROJECT_ROOT` to an absolute project folder to open
 and save project files there, and the native preview variables to render PNGs.
-There is no CLI, IPC socket or live editor session in the folder.
+`animator_export_html` creates interactive live-WASM Review Player HTML from that
+root without a browser; its WebGL2 package and JSON adapter are already in the
+folder. There is no CLI, IPC socket or live editor session in the folder.
 
 [server.md](../animator/launcher/server.md) documents the launcher contract.
 
@@ -128,12 +141,12 @@ link, a denied directory or extension, a `.map`, a native `.node` add-on, a
 `node_modules` entry nothing declares, a private absolute path or private key
 material inside a shipped text file — the checkout and the home directory are
 also matched as the filesystem resolves them, so a symlinked spelling of either
-is refused too — and a module at the top of
 `animator/launcher` or `animator/mcp` that the allowlist does not name — that
-last check is how the allowlist stays in step with the code — and a shipped
-module Node cannot parse (`process.execPath --check`, no shell). Every licensed
-`examples/<pack>/license.txt` is discovered from the checkout and refused when
-empty; no other example file enters the archive.
+last check is how the allowlist stays in step with the code — a review core or
+builder module or `animator/review/assets` file outside `REVIEW_FILES`, and a
+shipped module Node cannot parse (`process.execPath --check`, no shell). Every
+licensed `examples/<pack>/license.txt` is discovered from the checkout and
+refused when empty; no other example file enters the archive.
 
 The two halves of the folder must be one build. Collection refuses:
 
@@ -177,10 +190,12 @@ node --test scripts/portable.test.mjs
 PORTABLE_LAUNCHER_SMOKE=1 node --test --test-name-pattern "loopback origin" scripts/portable.test.mjs
 ```
 
-The suite assembles a fixture checkout from the real launcher, MCP and
-WebAssembly files plus a stand-in editor bundle carrying both renderer packages,
-so it runs before `animator/editor/dist` exists and never touches shared build
-output. It covers a complete folder, a missing fallback package, an unbuilt
+The suite assembles a fixture checkout from the real launcher, MCP, shared
+review runtime and WebAssembly files plus a stand-in editor bundle carrying both
+renderer packages, so it runs before `animator/editor/dist` exists and never
+touches shared build output. It covers a complete folder, the shipped review
+runtime and absent tests, unlisted review modules and assets, an extracted MCP
+`animator_export_html` capabilities probe, a missing fallback package, an unbuilt
 prebuilt package, a module changed after its manifest, a foreign glue and an
 extra file beside a package. The optional smoke test starts and stops a loopback
 launcher.

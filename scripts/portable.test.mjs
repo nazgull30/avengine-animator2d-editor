@@ -24,6 +24,7 @@ import { writeZip, readZip, crc32 } from "./portable-zip.mjs";
 import {
   LAUNCHER_FILES,
   MCP_FILES,
+  REVIEW_FILES,
   WASM_FILES,
   PORTABLE_FOLDER,
   PORTABLE_START,
@@ -42,7 +43,7 @@ const TMP_ROOT = process.env.TMPDIR || os.tmpdir();
 const LICENSED_PACKS = ["mix-and-match", "owl", "raptor", "spineboy", "stretchyman", "tank", "vine"];
 
 /** Glue, module and package marker every lazy GPU package carries. */
-const GPU_JS = "export default async () => {};\n";
+const GPU_JS = "export function initSync() { return {}; }\nexport function __wbg_init() { return initSync(); }\n";
 const GPU_WASM = Buffer.from([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]);
 const GPU_MARKER = '{ "type": "module" }\n';
 
@@ -127,7 +128,7 @@ async function tempDir(prefix) {
  */
 async function makeFixture(prefix = "portable-fixture-") {
   const root = await tempDir(prefix);
-  for (const relativeDir of ["animator/launcher", "animator/mcp", "animator/crates/wasm/pkg", "animator/editor/dist/assets"]) {
+  for (const relativeDir of ["animator/launcher", "animator/mcp", "animator/review", "animator/crates/wasm/pkg", "animator/editor/dist/assets"]) {
     await mkdir(path.join(root, relativeDir), { recursive: true });
   }
   for (const name of LAUNCHER_FILES) {
@@ -135,6 +136,11 @@ async function makeFixture(prefix = "portable-fixture-") {
   }
   for (const name of MCP_FILES) {
     await cp(path.join(REPO_ROOT, "animator/mcp", name), path.join(root, "animator/mcp", name));
+  }
+  for (const name of REVIEW_FILES) {
+    const target = path.join(root, "animator/review", name);
+    await mkdir(path.dirname(target), { recursive: true });
+    await cp(path.join(REPO_ROOT, "animator/review", name), target);
   }
   for (const name of WASM_FILES) {
     await cp(path.join(REPO_ROOT, "animator/crates/wasm/pkg", name), path.join(root, "animator/crates/wasm/pkg", name));
@@ -246,6 +252,9 @@ test("collects only the allowlisted runtime set", async () => {
       "animator/mcp/project.mjs",
       "animator/mcp/assets.mjs",
       "animator/mcp/image-alpha.mjs",
+      "animator/mcp/review-export.mjs",
+      "animator/mcp/review-jobs.mjs",
+      ...REVIEW_FILES.map((name) => `animator/review/${name}`),
       "animator/crates/wasm/pkg/avengine_animator_wasm.js",
       "animator/crates/wasm/pkg/avengine_animator_wasm_bg.wasm",
       "animator/crates/wasm/pkg/package.json",
@@ -305,6 +314,37 @@ test("ships every MCP module the shipped entry points import", async () => {
   assert.ok(seen.has("assets.mjs"), "the standalone asset owner must stay reachable from server.mjs");
   assert.ok(seen.has("image-alpha.mjs"), "the asset owner needs its PNG alpha reader");
   assert.ok(seen.has("atlas.mjs"), "the atlas reader must stay reachable from server.mjs");
+});
+
+test("ships the shared live-WASM review runtime and excludes its tests", async () => {
+  const root = await makeFixture();
+  try {
+    await mkdir(path.join(root, "animator/review/tests"), { recursive: true });
+    await writeFile(path.join(root, "animator/review/tests/fixture.test.mjs"), "export const dev = true;\n");
+    const { files } = await collectPortable({ root });
+    const paths = shippedPaths(files);
+    for (const name of REVIEW_FILES) {
+      const relativePath = `animator/review/${name}`;
+      assert.ok(paths.includes(relativePath), `missing ${relativePath}`);
+      const shipped = files.find((file) => file.path === relativePath);
+      assert.deepEqual(shipped.data, await readFile(path.join(REPO_ROOT, relativePath)), `${relativePath} bytes changed`);
+    }
+    for (const forbidden of paths) {
+      assert.ok(!forbidden.startsWith("animator/review/tests/"), `review test shipped: ${forbidden}`);
+      assert.ok(!forbidden.endsWith(".test.mjs"), `test module shipped: ${forbidden}`);
+    }
+    for (const name of ["review-export.mjs", "review-jobs.mjs"]) {
+      assert.ok(MCP_FILES.includes(name), `${name} must be in the portable MCP allowlist`);
+    }
+    // Unlisted review modules and assets are refused, keeping the allowlist in step with code.
+    await writeFile(path.join(root, "animator/review/core/extra.mjs"), "export const extra = true;\n");
+    await assert.rejects(() => collectPortable({ root }), /unlisted module animator\/review\/core\/extra\.mjs/);
+    await rm(path.join(root, "animator/review/core/extra.mjs"));
+    await writeFile(path.join(root, "animator/review/assets/extra.js"), "export const extra = true;\n");
+    await assert.rejects(() => collectPortable({ root }), /unlisted review asset animator\/review\/assets\/extra\.js/);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
 });
 
 test("generated package.json carries launch entry points only", () => {
@@ -551,6 +591,12 @@ test("archive extracts under a path with spaces and the standalone MCP answers",
           params: { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "portable-test", version: "1" } },
         },
         { jsonrpc: "2.0", id: 2, method: "tools/list", params: {} },
+        {
+          jsonrpc: "2.0",
+          id: 3,
+          method: "tools/call",
+          params: { name: "animator_export_html", arguments: { operation: "capabilities" } },
+        },
       ]);
       assert.equal(answer[0].result.serverInfo.name, "avengine-animator-mcp");
       // Standalone mode advertises the document, target, checkpoint, reach and
@@ -569,6 +615,7 @@ test("archive extracts under a path with spaces and the standalone MCP answers",
         "animator_assets",
         "animator_storyboard",
         "animator_compare",
+        "animator_export_html",
       ]) {
         assert.ok(discovered.includes(expected), `${expected} is missing from a standalone session`);
       }
@@ -576,6 +623,17 @@ test("archive extracts under a path with spaces and the standalone MCP answers",
         assert.ok(!discovered.includes(bridgeOnly));
       }
       assert.equal(new Set(discovered).size, discovered.length, "tool names must be unique");
+      const capabilities = answer[2].result;
+      assert.equal(capabilities.isError, false);
+      const parsedCapabilities = JSON.parse(capabilities.content[0].text);
+      assert.equal(parsedCapabilities.ok, true);
+      assert.deepEqual(parsedCapabilities.modes, { interactive: true, gif: false, wasmAlias: "interactive" });
+      assert.equal(parsedCapabilities.runtime.available, true, JSON.stringify(parsedCapabilities.runtime));
+      assert.deepEqual(
+        parsedCapabilities.runtime.packages.map((entry) => entry.id),
+        ["adapter", "render-webgl2"],
+      );
+      assert.ok(!JSON.stringify(parsedCapabilities).includes(plainParent), "capabilities must not leak the host path");
     } finally {
       await rm(plainParent, { recursive: true, force: true });
     }
