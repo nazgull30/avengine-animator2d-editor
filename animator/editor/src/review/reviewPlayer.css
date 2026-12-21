@@ -1,0 +1,164 @@
+.reviewDialog .reviewIntro {
+  margin: 0;
+  color: #c8cfda;
+}
+
+.reviewDialog .videoBody {
+  align-items: start;
+}
+
+.reviewPairThree {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.reviewPairThree label {
+  display: grid;
+  align-content: start;
+  gap: 5px;
+  min-width: 0;
+}
+
+.reviewClips {
+  display: grid;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid #3a404d;
+  border-radius: 8px;
+  background: #1e222b;
+}
+
+.reviewClipsHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.reviewClipsHead > div {
+  display: flex;
+  gap: 6px;
+}
+
+.reviewClipsHead button,
+.reviewOrder button {
+  padding: 4px 8px;
+  border-radius: 5px;
+  font-size: 12px;
+}
+
+.reviewClipList {
+  display: grid;
+  gap: 7px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.reviewClipList li {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) 92px auto;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 8px;
+  border: 1px solid #343a46;
+  border-radius: 6px;
+  background: #242832;
+}
+
+.reviewClipList li.isOff {
+  opacity: 0.55;
+}
+
+.reviewClipName {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.reviewClipName input {
+  min-width: 0;
+}
+
+.reviewClipName small {
+  color: #a9b2bf;
+  font-size: 11px;
+}
+
+.reviewHold {
+  display: grid;
+  gap: 2px;
+  font-size: 11px;
+  color: #b7c0cc;
+}
+
+.reviewOrder {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.reviewOrder button {
+  display: grid;
+  place-items: center;
+  padding: 3px 5px;
+}
+
+.reviewOrder button:disabled {
+  opacity: 0.35;
+}
+
+.reviewWarnings {
+  display: grid;
+  gap: 8px;
+  text-align: left;
+}
+
+.reviewWarning {
+  margin: 0;
+  padding: 9px 11px;
+  border: 1px solid #7a5a2e;
+  border-radius: 7px;
+  background: #33291a;
+  color: #ffd9a8;
+}
+
+.reviewHint {
+  margin: 0;
+  color: #a9b2bf;
+}
+
+.reviewStatus {
+  min-height: 40px;
+  color: #dfe5ee;
+}
+
+.reviewStatus progress {
+  width: 100%;
+}
+
+.reviewOutput small {
+  color: #a9b2bf;
+}
+
+@media (max-width: 650px) {
+  .reviewPairThree {
+    grid-template-columns: 1fr;
+  }
+
+  .reviewClipList li {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+  }
+
+  .reviewHold {
+    grid-column: 2;
+  }
+
+  .reviewOrder {
+    grid-column: 3;
+    grid-row: 1;
+    flex-direction: row;
+  }
+}
