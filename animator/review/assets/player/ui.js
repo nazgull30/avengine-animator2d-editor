@@ -654,13 +654,16 @@
     function configureLiveControls(view) {
       activeView = view || null;
       var hasOverlay = Boolean(view && typeof view.setOverlayFlags === 'function');
-      bonesToggle.label.hidden = !hasOverlay;
-      meshesToggle.label.hidden = !hasOverlay;
+      var capabilities = view && view.overlayCapabilities && typeof view.overlayCapabilities === 'object' ? view.overlayCapabilities : null;
+      var bonesAvailable = hasOverlay && !(capabilities && capabilities.bones === false);
+      var meshesAvailable = hasOverlay && !(capabilities && capabilities.meshes === false);
+      bonesToggle.label.hidden = !bonesAvailable;
+      meshesToggle.label.hidden = !meshesAvailable;
       ikToggle.label.hidden = true;
       resetIkButton.hidden = true;
       if (hasOverlay) {
-        bonesToggle.input.checked = Boolean(overlayFlags.bones);
-        meshesToggle.input.checked = Boolean(overlayFlags.meshes);
+        bonesToggle.input.checked = Boolean(overlayFlags.bones) && bonesAvailable;
+        meshesToggle.input.checked = Boolean(overlayFlags.meshes) && meshesAvailable;
         ikToggle.input.checked = overlayFlags.ik !== false;
         refreshIkControls(view);
         if (!ikToggle.label.hidden) ikToggle.input.checked = overlayFlags.ik !== false;

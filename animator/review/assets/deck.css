@@ -406,6 +406,16 @@ svg {
   touch-action: none;
 }
 
+.review-overlay-canvas {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  touch-action: none;
+}
+
 .review-stage-overlay {
   position: absolute;
   inset: 0;

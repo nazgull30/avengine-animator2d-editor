@@ -116,6 +116,109 @@
     }
   }
 
+  function finiteNumber(value) {
+    return typeof value === "number" && Number.isFinite(value);
+  }
+
+  function cloneTransform(transform) {
+    var source = transform && typeof transform === "object" ? transform : {};
+    var translation = source.translation && typeof source.translation === "object" ? source.translation : { x: 0, y: 0 };
+    var scale = source.scale && typeof source.scale === "object" ? source.scale : { x: 1, y: 1 };
+    var shear = source.shear && typeof source.shear === "object" ? source.shear : { x: 0, y: 0 };
+    return {
+      translation: { x: finiteNumber(translation.x) ? translation.x : 0, y: finiteNumber(translation.y) ? translation.y : 0 },
+      rotation_rad: finiteNumber(source.rotation_rad) ? source.rotation_rad : 0,
+      scale: { x: finiteNumber(scale.x) ? scale.x : 1, y: finiteNumber(scale.y) ? scale.y : 1 },
+      shear: { x: finiteNumber(shear.x) ? shear.x : 0, y: finiteNumber(shear.y) ? shear.y : 0 },
+    };
+  }
+
+  function collectIkConstraints(document) {
+    var constraints = document && Array.isArray(document.constraints) ? document.constraints : [];
+    var result = [];
+    for (var index = 0; index < constraints.length; index += 1) {
+      var constraint = constraints[index];
+      if (!constraint || typeof constraint !== "object" || constraint.enabled === false) continue;
+      var kind = constraint.kind;
+      if (!kind || typeof kind !== "object") continue;
+      if (kind.kind !== "ik" && kind.kind !== "two_bone_ik") continue;
+      if (typeof kind.target !== "string" || !kind.target) continue;
+      var chain = [];
+      if (kind.kind === "ik" && Array.isArray(kind.chain)) {
+        for (var chainIndex = 0; chainIndex < kind.chain.length; chainIndex += 1) {
+          if (typeof kind.chain[chainIndex] === "string" && kind.chain[chainIndex]) chain.push(kind.chain[chainIndex]);
+        }
+      } else if (kind.kind === "two_bone_ik") {
+        var names = [kind.root, kind.mid, kind.tip];
+        for (var nameIndex = 0; nameIndex < names.length; nameIndex += 1) {
+          if (typeof names[nameIndex] === "string" && names[nameIndex]) chain.push(names[nameIndex]);
+        }
+      }
+      result.push({
+        constraintId: typeof constraint.id === "string" ? constraint.id : "",
+        label: typeof constraint.name === "string" && constraint.name ? constraint.name : (typeof constraint.id === "string" && constraint.id ? constraint.id : kind.target),
+        target: kind.target,
+        chain: chain,
+        kind: kind.kind,
+      });
+    }
+    return result;
+  }
+
+  function documentHasMeshAttachments(document) {
+    var skins = document && Array.isArray(document.skins) ? document.skins : [];
+    for (var skinIndex = 0; skinIndex < skins.length; skinIndex += 1) {
+      var slots = skins[skinIndex] && Array.isArray(skins[skinIndex].slots) ? skins[skinIndex].slots : [];
+      for (var slotIndex = 0; slotIndex < slots.length; slotIndex += 1) {
+        var attachments = slots[slotIndex] && Array.isArray(slots[slotIndex].attachments) ? slots[slotIndex].attachments : [];
+        for (var attachmentIndex = 0; attachmentIndex < attachments.length; attachmentIndex += 1) {
+          var kind = attachments[attachmentIndex] && attachments[attachmentIndex].kind;
+          if (kind && typeof kind === "object" && (kind.kind === "mesh" || kind.kind === "linked_mesh")) return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  function localTranslationForWorld(node, parentWorld, world) {
+    var a = 1;
+    var b = 0;
+    var c = 0;
+    var d = 1;
+    var tx = 0;
+    var ty = 0;
+    if (parentWorld && typeof parentWorld === "object") {
+      tx = finiteNumber(parentWorld.tx) ? parentWorld.tx : 0;
+      ty = finiteNumber(parentWorld.ty) ? parentWorld.ty : 0;
+      a = finiteNumber(parentWorld.m11) ? parentWorld.m11 : 1;
+      b = finiteNumber(parentWorld.m12) ? parentWorld.m12 : 0;
+      c = finiteNumber(parentWorld.m21) ? parentWorld.m21 : 0;
+      d = finiteNumber(parentWorld.m22) ? parentWorld.m22 : 1;
+    }
+    var inheritRotation = !(node && node.inherit_rotation === false);
+    var inheritScale = !(node && node.inherit_scale === false);
+    if (!inheritRotation || !inheritScale) {
+      var sx = Math.hypot(a, c);
+      var sy = sx ? (a * d - b * c) / sx : Math.hypot(b, d);
+      var rotate = inheritRotation && sx > 0;
+      var cos = rotate ? a / sx : 1;
+      var sin = rotate ? c / sx : 0;
+      var x = inheritScale ? sx : 1;
+      var y = inheritScale ? sy : 1;
+      a = cos * x;
+      b = -sin * y;
+      c = sin * x;
+      d = cos * y;
+    }
+    var det = a * d - b * c;
+    if (!Number.isFinite(det) || Math.abs(det) <= Number.EPSILON * Math.max(1, a * a + b * b + c * c + d * d)) {
+      return null;
+    }
+    var px = world.x - tx;
+    var py = world.y - ty;
+    return { x: (d * px - b * py) / det, y: (a * py - c * px) / det };
+  }
+
   function payloadBytes(payload, id, label) {
     if (typeof payload !== "function") {
       throw modeError("invalid_arguments", "openMode requires a payload(id) callback");
@@ -420,6 +523,42 @@
     var disposed = false;
     var lost = false;
     var abortListener = null;
+    var AnimatorCtor = null;
+    var scratch = null;
+    var documentSnapshot = null;
+    var baselineDocumentJson = null;
+    var ppu = 1;
+    var skeletonLengths = new Map();
+    var ikConstraints = [];
+    var hasMeshAttachments = false;
+    var overlayFlags = { bones: false, meshes: false, ik: true };
+    var overlayCanvas = null;
+    var overlayContext = null;
+    var overlayCanvasCreated = false;
+    var overlayData = null;
+    var activePointer = null;
+    var overrideActive = false;
+
+    function teardownOverlay() {
+      if (overlayContext) {
+        try {
+          overlayContext.setTransform(1, 0, 0, 1, 0, 0);
+          overlayContext.clearRect(0, 0, overlayCanvas ? overlayCanvas.width : 0, overlayCanvas ? overlayCanvas.height : 0);
+        } catch (_error) {
+          // A detached canvas may reject clearing.
+        }
+        overlayContext = null;
+      }
+      if (overlayCanvas && overlayCanvasCreated) {
+        try {
+          if (overlayCanvas.parentNode) overlayCanvas.parentNode.removeChild(overlayCanvas);
+        } catch (_error) {
+          // Removal is best effort.
+        }
+      }
+      overlayCanvas = null;
+      overlayCanvasCreated = false;
+    }
 
     function cleanup() {
       if (renderer) {
@@ -431,10 +570,15 @@
         freeHandle(renderer);
         renderer = null;
       }
+      if (scratch) {
+        freeHandle(scratch);
+        scratch = null;
+      }
       if (animator) {
         freeHandle(animator);
         animator = null;
       }
+      teardownOverlay();
       if (abortListener && signal) {
         signal.removeEventListener("abort", abortListener);
         abortListener = null;
@@ -463,6 +607,7 @@
       if (typeof rendererModule.webgl2_available === "function" && !rendererModule.webgl2_available()) {
         throw modeError("unsupported", "this browser offers no WebGL2 context for live playback");
       }
+      AnimatorCtor = adapterModule.Animator;
 
       animator = new adapterModule.Animator();
       var documentFormat = project.document && project.document.format;
@@ -481,6 +626,20 @@
       if (!document || typeof document !== "object") {
         throw modeError("wasm_load_failed", "the embedded document snapshot has no document");
       }
+      documentSnapshot = document;
+      baselineDocumentJson = JSON.stringify(document);
+      if (document.units && validNumber(document.units.pixels_per_unit) && document.units.pixels_per_unit > 0) {
+        ppu = document.units.pixels_per_unit;
+      }
+      var skeletonNodes = document.skeleton && Array.isArray(document.skeleton.nodes) ? document.skeleton.nodes : [];
+      for (var nodeIndex = 0; nodeIndex < skeletonNodes.length; nodeIndex += 1) {
+        var skeletonNode = skeletonNodes[nodeIndex];
+        if (skeletonNode && typeof skeletonNode.id === "string" && skeletonNode.id) {
+          skeletonLengths.set(skeletonNode.id, validNumber(skeletonNode.length) && skeletonNode.length > 0 ? skeletonNode.length : 0);
+        }
+      }
+      ikConstraints = collectIkConstraints(document);
+      hasMeshAttachments = documentHasMeshAttachments(document);
       var skin = typeof document.default_skin === "string" && document.default_skin ? document.default_skin : null;
       if (!skin && Array.isArray(document.skins) && document.skins[0] && typeof document.skins[0].id === "string") {
         skin = document.skins[0].id;
@@ -741,6 +900,18 @@
         lastTimeMs = sampleMs;
         lastReceipt = snapshot;
         hasDrawn = true;
+        try {
+          ensureOverlayCanvas();
+          refreshOverlayAt(sampleMs);
+          paintOverlay();
+        } catch (_overlayError) {
+          overlayData = null;
+          try {
+            clearOverlayCanvas();
+          } catch (_clearError) {
+            /* Overlay failures never break the live frame. */
+          }
+        }
         return snapshot;
       }
 
@@ -750,6 +921,616 @@
       adapterModule = null;
       rendererModule = null;
       recomputeBase();
+
+      ensureOverlayCanvas();
+
+      function ensureOverlayCanvas() {
+        if (disposed) return;
+        if (!overlayCanvas) {
+          var provided = options && options.overlayCanvas;
+          if (provided && typeof provided === "object" && typeof provided.getContext === "function") {
+            overlayCanvas = provided;
+            overlayCanvasCreated = false;
+          } else {
+            var doc = typeof globalThis !== "undefined" && globalThis.document ? globalThis.document : null;
+            if (!doc || typeof doc.createElement !== "function") return;
+            var created = doc.createElement("canvas");
+            created.className = "review-overlay-canvas";
+            created.setAttribute("aria-hidden", "true");
+            if (created.dataset) created.dataset.reviewOverlayCanvas = "true";
+            created.style.position = "absolute";
+            created.style.left = "0";
+            created.style.top = "0";
+            created.style.width = "100%";
+            created.style.height = "100%";
+            created.style.pointerEvents = "none";
+            created.style.touchAction = "none";
+            var parent = canvas.parentNode;
+            if (parent) {
+              if (canvas.nextSibling) parent.insertBefore(created, canvas.nextSibling);
+              else parent.appendChild(created);
+            }
+            overlayCanvas = created;
+            overlayCanvasCreated = true;
+          }
+        }
+        if (!overlayCanvas) return;
+        if (overlayCanvas.width !== width) overlayCanvas.width = width;
+        if (overlayCanvas.height !== height) overlayCanvas.height = height;
+        if (!overlayContext) {
+          try {
+            overlayContext = overlayCanvas.getContext("2d", { alpha: true });
+          } catch (_contextError) {
+            try {
+              overlayContext = overlayCanvas.getContext("2d");
+            } catch (_fallbackError) {
+              overlayContext = null;
+            }
+          }
+        }
+      }
+
+      function clearOverlayCanvas() {
+        if (!overlayContext || !overlayCanvas) return;
+        overlayContext.setTransform(1, 0, 0, 1, 0, 0);
+        overlayContext.clearRect(0, 0, overlayCanvas.width, overlayCanvas.height);
+      }
+
+      function syncOverlayCanvasSize() {
+        if (!overlayCanvas) return;
+        if (overlayCanvas.width !== width) overlayCanvas.width = width;
+        if (overlayCanvas.height !== height) overlayCanvas.height = height;
+      }
+
+      function cssToDevicePoint(xCss, yCss) {
+        var rect = typeof canvas.getBoundingClientRect === "function" ? canvas.getBoundingClientRect() : null;
+        var cssWidth = rect && rect.width > 0 ? rect.width : (canvas.clientWidth > 0 ? canvas.clientWidth : width);
+        var cssHeight = rect && rect.height > 0 ? rect.height : (canvas.clientHeight > 0 ? canvas.clientHeight : height);
+        return {
+          x: xCss * (width / Math.max(1, cssWidth)),
+          y: yCss * (height / Math.max(1, cssHeight)),
+        };
+      }
+
+      function deviceScaleFactor() {
+        var rect = typeof canvas.getBoundingClientRect === "function" ? canvas.getBoundingClientRect() : null;
+        if (rect && rect.width > 0) return width / rect.width;
+        if (canvas.clientWidth > 0) return width / canvas.clientWidth;
+        return 1;
+      }
+
+      function deviceToWorld(deviceX, deviceY) {
+        var presentation = currentPresentation();
+        var factor = ppu * presentation.scale;
+        if (!validNumber(factor) || factor <= 0) return null;
+        return {
+          x: (deviceX - presentation.offsetX) / factor,
+          y: ((height - deviceY) - presentation.offsetY) / factor,
+        };
+      }
+
+      function worldToDeviceWith(point, presentation) {
+        var factor = ppu * presentation.scale;
+        return {
+          x: point.x * factor + presentation.offsetX,
+          y: height - (point.y * factor + presentation.offsetY),
+        };
+      }
+
+      function sampleFromAdapter(adapterInstance, timeMs, includeMeshes) {
+        if (!adapterInstance) return null;
+        var timeS = Math.max(0, validNumber(timeMs) ? timeMs : 0) / 1000;
+        var request = JSON.stringify({ clip: clip.id, pose: null, skin: skin, time_s: timeS });
+        var sampleEnvelope = parseEnvelope(adapterInstance.sample_json(request), "overlay sample");
+        if (!sampleEnvelope.sample || !Array.isArray(sampleEnvelope.sample.nodes)) return null;
+        var meshes = [];
+        if (includeMeshes && hasMeshAttachments) {
+          try {
+            var meshEnvelope = parseEnvelope(adapterInstance.mesh_json(request), "overlay mesh sample");
+            if (Array.isArray(meshEnvelope.meshes)) meshes = meshEnvelope.meshes;
+          } catch (_meshError) {
+            meshes = [];
+          }
+        }
+        return { sample: sampleEnvelope.sample, meshes: meshes };
+      }
+
+      function targetsForSamples(sampleData, baselineData) {
+        var nodes = new Map();
+        var baseNodes = new Map();
+        var sampleNodes = sampleData && sampleData.sample && Array.isArray(sampleData.sample.nodes) ? sampleData.sample.nodes : [];
+        var baseSampleNodes = baselineData && baselineData.sample && Array.isArray(baselineData.sample.nodes) ? baselineData.sample.nodes : sampleNodes;
+        for (var nodeIndex = 0; nodeIndex < sampleNodes.length; nodeIndex += 1) {
+          if (sampleNodes[nodeIndex] && typeof sampleNodes[nodeIndex].id === "string") nodes.set(sampleNodes[nodeIndex].id, sampleNodes[nodeIndex]);
+        }
+        for (var baseIndex = 0; baseIndex < baseSampleNodes.length; baseIndex += 1) {
+          if (baseSampleNodes[baseIndex] && typeof baseSampleNodes[baseIndex].id === "string") baseNodes.set(baseSampleNodes[baseIndex].id, baseSampleNodes[baseIndex]);
+        }
+        var targets = [];
+        var seen = new Set();
+        for (var constraintIndex = 0; constraintIndex < ikConstraints.length; constraintIndex += 1) {
+          var constraint = ikConstraints[constraintIndex];
+          if (seen.has(constraint.target)) continue;
+          var node = nodes.get(constraint.target);
+          if (!node || !node.world || !validNumber(node.world.tx) || !validNumber(node.world.ty)) continue;
+          var original = baseNodes.get(constraint.target) || node;
+          seen.add(constraint.target);
+          var chainWorlds = [];
+          for (var chainIndex = 0; chainIndex < constraint.chain.length; chainIndex += 1) {
+            var chainNode = nodes.get(constraint.chain[chainIndex]);
+            if (chainNode && chainNode.world && validNumber(chainNode.world.tx) && validNumber(chainNode.world.ty)) {
+              chainWorlds.push({ x: chainNode.world.tx, y: chainNode.world.ty });
+            }
+          }
+          targets.push({
+            nodeId: constraint.target,
+            label: constraint.label,
+            constraintId: constraint.constraintId,
+            kind: constraint.kind,
+            chain: constraint.chain.slice(),
+            world: { x: node.world.tx, y: node.world.ty },
+            originalWorld: { x: original.world.tx, y: original.world.ty },
+            chainWorlds: chainWorlds,
+          });
+        }
+        return targets;
+      }
+
+      function refreshOverlayAt(timeMs) {
+        if (ikConstraints.length === 0 && !overlayFlags.bones && !overlayFlags.meshes && !overlayFlags.ik) {
+          overlayData = null;
+          return;
+        }
+        var active = overrideActive && scratch ? scratch : animator;
+        var timeSMs = Math.max(0, validNumber(timeMs) ? timeMs : 0);
+        var current = sampleFromAdapter(active, timeSMs, Boolean(overlayFlags.meshes));
+        if (!current) {
+          overlayData = null;
+          return;
+        }
+        var baseline = current;
+        if (overrideActive && ikConstraints.length > 0) {
+          try {
+            var mainSample = sampleFromAdapter(animator, timeSMs, false);
+            if (mainSample) baseline = mainSample;
+          } catch (_baselineError) {
+            baseline = current;
+          }
+        }
+        overlayData = {
+          timeMs: timeSMs,
+          nodes: current.sample.nodes,
+          meshes: current.meshes,
+          targets: targetsForSamples(current, baseline),
+        };
+      }
+
+      function paintOverlay() {
+        if (!overlayContext || !overlayCanvas) return;
+        syncOverlayCanvasSize();
+        var ctx = overlayContext;
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        ctx.clearRect(0, 0, overlayCanvas.width, overlayCanvas.height);
+        if (!overlayData || disposed) return;
+        var presentation = currentPresentation();
+        var ds = deviceScaleFactor();
+        if (!validNumber(ds) || ds <= 0) ds = 1;
+        function point(world) {
+          return worldToDeviceWith(world, presentation);
+        }
+        function strokeSegment(from, to, color, lineWidth, dash) {
+          if (!Number.isFinite(from.x) || !Number.isFinite(from.y) || !Number.isFinite(to.x) || !Number.isFinite(to.y)) return;
+          ctx.beginPath();
+          if (dash) ctx.setLineDash(dash);
+          else ctx.setLineDash([]);
+          ctx.strokeStyle = color;
+          ctx.lineWidth = lineWidth;
+          ctx.moveTo(from.x, from.y);
+          ctx.lineTo(to.x, to.y);
+          ctx.stroke();
+          ctx.setLineDash([]);
+        }
+        ctx.save();
+        ctx.lineCap = "round";
+        ctx.lineJoin = "round";
+        if (overlayFlags.meshes && Array.isArray(overlayData.meshes)) {
+          for (var meshIndex = 0; meshIndex < overlayData.meshes.length; meshIndex += 1) {
+            var mesh = overlayData.meshes[meshIndex];
+            if (!mesh || !Array.isArray(mesh.positions) || !Array.isArray(mesh.indices)) continue;
+            var projected = [];
+            for (var vertexIndex = 0; vertexIndex < mesh.positions.length; vertexIndex += 1) {
+              var vertex = mesh.positions[vertexIndex];
+              if (!vertex || !validNumber(vertex.x) || !validNumber(vertex.y)) {
+                projected.push(null);
+              } else {
+                projected.push(point(vertex));
+              }
+            }
+            for (var index = 0; index + 2 < mesh.indices.length; index += 3) {
+              var a = projected[Number(mesh.indices[index])];
+              var b = projected[Number(mesh.indices[index + 1])];
+              var c = projected[Number(mesh.indices[index + 2])];
+              if (!a || !b || !c) continue;
+              ctx.beginPath();
+              ctx.moveTo(a.x, a.y);
+              ctx.lineTo(b.x, b.y);
+              ctx.lineTo(c.x, c.y);
+              ctx.closePath();
+              ctx.fillStyle = "rgba(101, 255, 207, 0.14)";
+              ctx.fill();
+              ctx.strokeStyle = "rgba(101, 255, 207, 0.9)";
+              ctx.lineWidth = 1.2 * ds;
+              ctx.stroke();
+            }
+          }
+        }
+        if (overlayFlags.bones && Array.isArray(overlayData.nodes)) {
+          for (var boneIndex = 0; boneIndex < overlayData.nodes.length; boneIndex += 1) {
+            var node = overlayData.nodes[boneIndex];
+            if (!node || !node.world || !validNumber(node.world.tx) || !validNumber(node.world.ty)) continue;
+            var length = skeletonLengths.get(node.id) || 0;
+            if (length > 0) {
+              var axis = Math.hypot(node.world.m11, node.world.m21);
+              if (axis > 0 && Number.isFinite(axis)) {
+                var from = point({ x: node.world.tx, y: node.world.ty });
+                var to = point({
+                  x: node.world.tx + (node.world.m11 / axis) * length,
+                  y: node.world.ty + (node.world.m21 / axis) * length,
+                });
+                strokeSegment(from, to, "rgba(10, 16, 24, 0.75)", 3.8 * ds);
+                strokeSegment(from, to, "#def4ff", 1.8 * ds);
+              }
+            }
+          }
+          for (var jointIndex = 0; jointIndex < overlayData.nodes.length; jointIndex += 1) {
+            var joint = overlayData.nodes[jointIndex];
+            if (!joint || !joint.world || !validNumber(joint.world.tx) || !validNumber(joint.world.ty)) continue;
+            var jointPoint = point({ x: joint.world.tx, y: joint.world.ty });
+            ctx.beginPath();
+            ctx.arc(jointPoint.x, jointPoint.y, 3.2 * ds, 0, Math.PI * 2);
+            ctx.fillStyle = "#10141b";
+            ctx.fill();
+            ctx.strokeStyle = "#def4ff";
+            ctx.lineWidth = 1.4 * ds;
+            ctx.stroke();
+          }
+        }
+        if (overlayFlags.ik && Array.isArray(overlayData.targets)) {
+          for (var targetIndex = 0; targetIndex < overlayData.targets.length; targetIndex += 1) {
+            var target = overlayData.targets[targetIndex];
+            if (!target || !target.world) continue;
+            if (Array.isArray(target.chainWorlds) && target.chainWorlds.length > 0) {
+              for (var chainIndex = 1; chainIndex < target.chainWorlds.length; chainIndex += 1) {
+                strokeSegment(point(target.chainWorlds[chainIndex - 1]), point(target.chainWorlds[chainIndex]), "rgba(255, 159, 67, 0.85)", 1.8 * ds);
+              }
+              var tipPoint = point(target.chainWorlds[target.chainWorlds.length - 1]);
+              var targetPoint = point(target.world);
+              strokeSegment(tipPoint, targetPoint, "rgba(255, 159, 67, 0.75)", 1.4 * ds, [5 * ds, 4 * ds]);
+            }
+            if (target.originalWorld && Math.abs(target.originalWorld.x - target.world.x) + Math.abs(target.originalWorld.y - target.world.y) > 0.000001) {
+              var originalPoint = point(target.originalWorld);
+              ctx.beginPath();
+              ctx.rect(originalPoint.x - 4 * ds, originalPoint.y - 4 * ds, 8 * ds, 8 * ds);
+              ctx.strokeStyle = "rgba(255, 255, 255, 0.7)";
+              ctx.lineWidth = 1.2 * ds;
+              ctx.stroke();
+            }
+            var handle = point(target.world);
+            var active = Boolean(activePointer && activePointer.nodeId === target.nodeId);
+            ctx.beginPath();
+            ctx.arc(handle.x, handle.y, 9 * ds, 0, Math.PI * 2);
+            ctx.fillStyle = active ? "rgba(255, 159, 67, 0.35)" : "rgba(255, 159, 67, 0.12)";
+            ctx.fill();
+            ctx.strokeStyle = "rgba(10, 16, 24, 0.78)";
+            ctx.lineWidth = 4 * ds;
+            ctx.stroke();
+            ctx.strokeStyle = active ? "#ffe0b2" : "#ff9f43";
+            ctx.lineWidth = 2 * ds;
+            ctx.stroke();
+            ctx.beginPath();
+            ctx.moveTo(handle.x - 13 * ds, handle.y);
+            ctx.lineTo(handle.x - 5 * ds, handle.y);
+            ctx.moveTo(handle.x + 5 * ds, handle.y);
+            ctx.lineTo(handle.x + 13 * ds, handle.y);
+            ctx.moveTo(handle.x, handle.y - 13 * ds);
+            ctx.lineTo(handle.x, handle.y - 5 * ds);
+            ctx.moveTo(handle.x, handle.y + 5 * ds);
+            ctx.lineTo(handle.x, handle.y + 13 * ds);
+            ctx.strokeStyle = active ? "#ffe0b2" : "#ff9f43";
+            ctx.lineWidth = 2 * ds;
+            ctx.stroke();
+          }
+        }
+        ctx.restore();
+      }
+
+      function applyTargetOverride(nodeId, world) {
+        if (!documentSnapshot || !AnimatorCtor) return false;
+        var skeleton = documentSnapshot.skeleton && Array.isArray(documentSnapshot.skeleton.nodes) ? documentSnapshot.skeleton.nodes : [];
+        var nodeDef = null;
+        var parentId = null;
+        for (var index = 0; index < skeleton.length; index += 1) {
+          if (skeleton[index] && skeleton[index].id === nodeId) {
+            nodeDef = skeleton[index];
+            parentId = skeleton[index].parent || null;
+            break;
+          }
+        }
+        if (!nodeDef) return false;
+        var parentWorld = null;
+        try {
+          var mainData = sampleFromAdapter(animator, lastTimeMs, false);
+          if (mainData && Array.isArray(mainData.sample.nodes) && parentId) {
+            for (var parentIndex = 0; parentIndex < mainData.sample.nodes.length; parentIndex += 1) {
+              if (mainData.sample.nodes[parentIndex] && mainData.sample.nodes[parentIndex].id === parentId) {
+                parentWorld = mainData.sample.nodes[parentIndex].world;
+                break;
+              }
+            }
+          }
+        } catch (_sampleError) {
+          return false;
+        }
+        var local = localTranslationForWorld(nodeDef, parentWorld, world);
+        if (!local) return false;
+        var nextLocal = cloneTransform(nodeDef.local);
+        nextLocal.translation = { x: local.x, y: local.y };
+        var commands = [];
+        try {
+          var clips = Array.isArray(documentSnapshot.clips) ? documentSnapshot.clips : [];
+          var clipDef = null;
+          for (var clipIndex = 0; clipIndex < clips.length; clipIndex += 1) {
+            if (clips[clipIndex] && clips[clipIndex].id === clip.id) { clipDef = clips[clipIndex]; break; }
+          }
+          if (clipDef && Array.isArray(clipDef.transform_tracks)) {
+            for (var trackIndex = 0; trackIndex < clipDef.transform_tracks.length; trackIndex += 1) {
+              var track = clipDef.transform_tracks[trackIndex];
+              if (!track || track.node !== nodeId || !Array.isArray(track.translation)) continue;
+              for (var keyIndex = 0; keyIndex < track.translation.length; keyIndex += 1) {
+                var key = track.translation[keyIndex];
+                if (key && validNumber(key.time_s)) {
+                  commands.push({ type: "remove_keyframe", clip: clip.id, node: nodeId, channel: "translation", time_s: key.time_s });
+                }
+              }
+            }
+          }
+        } catch (_keyError) {
+          return false;
+        }
+        commands.push({ type: "set_node_pose", node: nodeId, local: nextLocal });
+        var command = commands.length > 1 ? { type: "batch", commands: commands } : commands[0];
+        try {
+          if (!scratch) scratch = new AnimatorCtor();
+          if (!scratch) return false;
+          var loaded = parseEnvelope(scratch.load_json(baselineDocumentJson), "scratch document load");
+          var baseRevision = validNumber(loaded.revision) ? loaded.revision : (typeof scratch.revision === "function" ? scratch.revision() : 0);
+          parseEnvelope(scratch.apply_command_json(JSON.stringify({ base_revision: baseRevision, command: command })), "scratch target edit");
+          var exported = parseEnvelope(scratch.export_ron(), "scratch RON export");
+          if (typeof exported.document !== "string") return false;
+          renderer.preview_ron(exported.document);
+          overrideActive = true;
+          return true;
+        } catch (_applyError) {
+          return false;
+        }
+      }
+
+      function clearTargetOverride() {
+        activePointer = null;
+        if (overrideActive) {
+          overrideActive = false;
+          try {
+            renderer.clear_preview();
+          } catch (_clearError) {
+            /* A lost renderer cannot preview anyway. */
+          }
+        }
+        if (hasDrawn) {
+          renderFrame(lastTimeMs);
+        } else {
+          try {
+            ensureOverlayCanvas();
+            refreshOverlayAt(lastTimeMs);
+            paintOverlay();
+          } catch (_overlayError) {
+            overlayData = null;
+          }
+        }
+      }
+
+      function setOverlayFlags(flags) {
+        if (disposed) throw modeError("disposed", "the live player has been disposed");
+        if (!flags || typeof flags !== "object") {
+          throw modeError("invalid_arguments", "setOverlayFlags requires an object");
+        }
+        var changed = false;
+        if (typeof flags.bones === "boolean" && flags.bones !== overlayFlags.bones) { overlayFlags.bones = flags.bones; changed = true; }
+        if (typeof flags.meshes === "boolean" && flags.meshes !== overlayFlags.meshes) { overlayFlags.meshes = flags.meshes; changed = true; }
+        if (typeof flags.ik === "boolean" && flags.ik !== overlayFlags.ik) { overlayFlags.ik = flags.ik; changed = true; }
+        ensureOverlayCanvas();
+        if (changed || !overlayData) {
+          try {
+            refreshOverlayAt(lastTimeMs);
+          } catch (_refreshError) {
+            overlayData = null;
+          }
+        }
+        paintOverlay();
+        return { bones: overlayFlags.bones, meshes: overlayFlags.meshes, ik: overlayFlags.ik };
+      }
+
+      function listIkTargets() {
+        if (disposed) return [];
+        ensureOverlayCanvas();
+        if (!overlayData) {
+          try {
+            refreshOverlayAt(lastTimeMs);
+          } catch (_refreshError) {
+            overlayData = null;
+          }
+        }
+        if (!overlayData || !Array.isArray(overlayData.targets)) return [];
+        var result = [];
+        for (var index = 0; index < overlayData.targets.length; index += 1) {
+          var target = overlayData.targets[index];
+          result.push({
+            nodeId: target.nodeId,
+            label: target.label,
+            world: [target.world.x, target.world.y],
+            originalWorld: [target.originalWorld.x, target.originalWorld.y],
+          });
+        }
+        return result;
+      }
+
+      function resetInteractiveTargets() {
+        if (disposed) return;
+        clearTargetOverride();
+      }
+
+      function sampleAt(timeMs) {
+        if (disposed) throw modeError("disposed", "the live player has been disposed");
+        if (!validNumber(timeMs)) throw modeError("invalid_arguments", "sampleAt(timeMs) requires a finite number");
+        var sampleMs = Math.max(0, timeMs);
+        var active = overrideActive && scratch ? scratch : animator;
+        var current = sampleFromAdapter(active, sampleMs, true);
+        if (!current) throw modeError("wasm_load_failed", "the live pose could not be sampled");
+        var baseline = current;
+        if (overrideActive && ikConstraints.length > 0) {
+          try {
+            var mainSample = sampleFromAdapter(animator, sampleMs, false);
+            if (mainSample) baseline = mainSample;
+          } catch (_baselineError) {
+            baseline = current;
+          }
+        }
+        var targets = targetsForSamples(current, baseline);
+        var ikTargets = [];
+        for (var index = 0; index < targets.length; index += 1) {
+          var target = targets[index];
+          var chainWorlds = [];
+          for (var chainIndex = 0; chainIndex < target.chainWorlds.length; chainIndex += 1) {
+            chainWorlds.push([target.chainWorlds[chainIndex].x, target.chainWorlds[chainIndex].y]);
+          }
+          ikTargets.push({
+            nodeId: target.nodeId,
+            label: target.label,
+            world: [target.world.x, target.world.y],
+            originalWorld: [target.originalWorld.x, target.originalWorld.y],
+            chainWorlds: chainWorlds,
+          });
+        }
+        var nodes = [];
+        for (var nodeIndex = 0; nodeIndex < current.sample.nodes.length; nodeIndex += 1) {
+          var node = current.sample.nodes[nodeIndex];
+          nodes.push({ id: node.id, parent: node.parent, local: node.local, world: node.world });
+        }
+        return { timeMs: sampleMs, nodes: nodes, meshes: current.meshes, ikTargets: ikTargets };
+      }
+
+      function setInteractiveTarget(nodeId, world) {
+        if (disposed) return false;
+        if (typeof nodeId !== "string" || !nodeId) return false;
+        if (!world || typeof world !== "object" || !validNumber(world.x) || !validNumber(world.y)) return false;
+        var exposed = false;
+        for (var index = 0; index < ikConstraints.length; index += 1) {
+          if (ikConstraints[index].target === nodeId) { exposed = true; break; }
+        }
+        if (!exposed) return false;
+        if (!applyTargetOverride(nodeId, { x: world.x, y: world.y })) return false;
+        if (hasDrawn) {
+          renderFrame(lastTimeMs);
+        } else {
+          ensureOverlayCanvas();
+          refreshOverlayAt(lastTimeMs);
+          paintOverlay();
+        }
+        return true;
+      }
+
+      function pointerDown(xCss, yCss, pointerId) {
+        if (disposed) return false;
+        if (!validNumber(xCss) || !validNumber(yCss)) return false;
+        if (!overlayFlags.ik) return false;
+        ensureOverlayCanvas();
+        if (!overlayData) {
+          try {
+            refreshOverlayAt(lastTimeMs);
+          } catch (_refreshError) {
+            return false;
+          }
+        }
+        if (!overlayData || !Array.isArray(overlayData.targets) || overlayData.targets.length === 0) return false;
+        var presentation = currentPresentation();
+        var ds = deviceScaleFactor();
+        if (!validNumber(ds) || ds <= 0) ds = 1;
+        var pointDevice = cssToDevicePoint(xCss, yCss);
+        var best = null;
+        var bestDistance = 18 * ds;
+        for (var index = 0; index < overlayData.targets.length; index += 1) {
+          var target = overlayData.targets[index];
+          var targetDevice = worldToDeviceWith(target.world, presentation);
+          var distance = Math.hypot(targetDevice.x - pointDevice.x, targetDevice.y - pointDevice.y);
+          if (distance <= bestDistance) {
+            bestDistance = distance;
+            best = target;
+          }
+        }
+        if (!best) return false;
+        var pointerWorld = deviceToWorld(pointDevice.x, pointDevice.y);
+        if (!pointerWorld) return false;
+        activePointer = {
+          pointerId: pointerId,
+          nodeId: best.nodeId,
+          offsetX: best.world.x - pointerWorld.x,
+          offsetY: best.world.y - pointerWorld.y,
+        };
+        paintOverlay();
+        return true;
+      }
+
+      function updatePointerTarget(xCss, yCss) {
+        if (!activePointer) return false;
+        if (!validNumber(xCss) || !validNumber(yCss)) return false;
+        var pointDevice = cssToDevicePoint(xCss, yCss);
+        var pointerWorld = deviceToWorld(pointDevice.x, pointDevice.y);
+        if (!pointerWorld) return false;
+        var wanted = { x: pointerWorld.x + activePointer.offsetX, y: pointerWorld.y + activePointer.offsetY };
+        if (!applyTargetOverride(activePointer.nodeId, wanted)) return false;
+        if (hasDrawn) {
+          renderFrame(lastTimeMs);
+        } else {
+          ensureOverlayCanvas();
+          refreshOverlayAt(lastTimeMs);
+          paintOverlay();
+        }
+        return true;
+      }
+
+      function pointerMove(xCss, yCss, pointerId) {
+        if (disposed || !activePointer || pointerId !== activePointer.pointerId) return false;
+        try {
+          return updatePointerTarget(xCss, yCss);
+        } catch (_moveError) {
+          return false;
+        }
+      }
+
+      function pointerUp(xCss, yCss, pointerId) {
+        if (disposed || !activePointer || pointerId !== activePointer.pointerId) return false;
+        try {
+          if (validNumber(xCss) && validNumber(yCss)) updatePointerTarget(xCss, yCss);
+        } catch (_upError) {
+          /* Keep the last accepted live target. */
+        }
+        activePointer = null;
+        try {
+          paintOverlay();
+        } catch (_paintError) {
+          /* Overlay cleanup is best effort. */
+        }
+        return true;
+      }
 
       function draw(timeMs) {
         return renderFrame(timeMs);
@@ -860,6 +1641,11 @@
       var mode = {
         backend: "webgl2",
         adapter: adapterLabel,
+        overlayCapabilities: {
+          bones: skeletonLengths.size > 0,
+          meshes: hasMeshAttachments,
+          ik: ikConstraints.length > 0,
+        },
         get width() {
           return width;
         },
@@ -878,6 +1664,14 @@
         setView: setView,
         resetView: resetView,
         resize: resize,
+        setOverlayFlags: setOverlayFlags,
+        listIkTargets: listIkTargets,
+        resetInteractiveTargets: resetInteractiveTargets,
+        setInteractiveTarget: setInteractiveTarget,
+        sampleAt: sampleAt,
+        pointerDown: pointerDown,
+        pointerMove: pointerMove,
+        pointerUp: pointerUp,
       };
       return mode;
     } catch (error) {
