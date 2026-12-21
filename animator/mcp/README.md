@@ -85,8 +85,10 @@ host sets these; no tool argument chooses the executable or the root.
 | `atlas-segmentation.mjs` | Shared deterministic alpha segmentation of one atlas page: connected components, sparse and clipped proposals, a confidence per proposal, the area, region and pixel caps, and the merge, split, rectangle, accept and reject corrections the editor and an evaluation reuse |
 | `atlas-region-eval.mjs` | Evaluation-only comparison of blind segmentation with authored rectangles: per-part ink ownership, padding and two quarter-turn anchorings, matched, split, merge, miss and undeclared classification with ambiguity codes, pixel coverage kept apart from exact rectangle matches, page-qualified identity across a page list with repeated coordinates, explicit bound corrections, a confidence aggregate and a minimum-area recovery ladder; it imports nothing outside the two atlas modules, so it never runs in the editor, the server or a build |
 | `psd.mjs` | Standalone `animator_psd`: a bounded Node decoder for 8-bit RGB PSD with explicit PSB, 16-bit and CMYK refusals, the slot, attachment and texture document shape preview or one revisioned replacement applies, and atomic layer PNG writes under the shared project guards; `tests/standalone-psd.mjs` checks it over real stdio. |
+| `review-export.mjs` | Standalone-only `animator_export_html`: interactive live-WASM Review Player HTML export over the current snapshot or ordered relative project files, guarded path and overwrite checks, atomic temporary-sibling publish and compact results; assembly is injectable and defaults to the shared `animator/review` core and builder |
+| `review-jobs.mjs` | Bounded review export jobs: concurrency and runtime limits, terminal TTL with expired-id tracking, cooperative cancellation, progress merging and session-close cleanup |
 | `frame-selection.mjs` | Representative frame selection for `animator_storyboard`: category mapping over summary peaks, motion-report findings and contact windows, an even-context reservation and a bounded cell budget |
-| `tools.json` | The single copy of the twenty-five `tools/list` definitions, the canonical inventory in [Tools](#tools) |
+| `tools.json` | The single copy of the twenty-six `tools/list` definitions, the canonical inventory in [Tools](#tools) |
 | `tests/` | Node test suites, including the optional external-oracle parity check |
 
 The owner factory resolves to `{ call(name, args), close() }`, where
@@ -101,13 +103,14 @@ lockfile, must be pure JavaScript with no native addon, and is shipped from
 
 ## Tools
 
-`tools/list` advertises all twenty-five definitions, every one
+`tools/list` advertises all twenty-six definitions, every one
 of them served by the standalone store: the nine original document tools,
 `animator_select` and `animator_patch`, `animator_checkpoint`,
 `animator_reach`, `animator_variants`, `animator_native_preview`,
 `animator_motion_library`, `animator_motion`, `animator_storyboard`,
 `animator_compare`, `animator_project`, `animator_assets`,
-`animator_atlas`, `animator_psd`, `animator_rig` and `animator_mesh`.
+`animator_atlas`, `animator_psd`, `animator_rig`, `animator_mesh` and
+`animator_export_html`.
 The nine
 original tools keep their names, arguments, results and error codes; the
 additions need no protocol revision change and no mode switch. The one additive
@@ -4417,3 +4420,58 @@ the imported layers, and an optional `name` of at most 128 characters, refused
 as `invalid_argument` above that.
 `tests/standalone-psd.mjs` covers the round trip over real stdio against an
 independently built fixture, and the browser side stays in `animator/editor/tests`.
+
+## Review Player HTML export
+
+`animator_export_html` is a standalone-only tool that publishes one autonomous
+interactive live-WASM Review Player HTML file. The only mode is `interactive`
+(the alias `wasm` is accepted at the request boundary); `gif` and every other
+mode answer `unsupported_mode`. There is no GIF metadata, payload, codec or
+native sidecar in this path, and the existing `animator_export` JSON/RON tool
+is untouched. Interactive HTML embeds rig data and textures that recipients
+can extract; every result carries the `interactive_extractable` warning.
+
+Operations:
+
+- `capabilities` returns the supported modes, the exact resolved limits, write
+  availability, runtime package availability (ids, byte lengths and SHA-256
+  when the shared asset loader is present) and the extractability warning. It
+  has no side effects and never returns the absolute project root.
+- `export` takes `source: "current"` with a required `base_revision`, or
+  `source: "projects"` with an ordered array of relative project paths (each
+  optional `id`, `name` and `clips` selection with `label`, `holdMs` and
+  `looping`). It also takes `mode`, `title`, `language`, `background`,
+  `capture` (width, height, fps and camera scope/fit/padding/explicit), `player`,
+  relative `output`, explicit `overwrite` and optional `wait_ms`. A stale
+  current `base_revision` answers `stale_revision` with `expected` and `actual`;
+  a missing declared texture answers `missing_texture` naming the project and
+  asset; an existing target needs `overwrite: true` and answers `target_exists`
+  otherwise; an output resolving to any input document or texture answers
+  `output_conflict`. Under strict scoped editing `export` answers
+  `unscoped_write` before a job starts.
+- `status` reports `job_id`, `state` (`queued`, `running`, `done`, `failed` or
+  `cancelled`), `progress` and the terminal result or error; `wait_ms` may wait
+  for completion.
+- `cancel` aborts the job cooperatively, cleans any staging file and leaves a
+  previous target untouched; cancelling a terminal job is idempotent.
+- `result` returns the compact summary or a bounded page over `durations` with
+  `cursor` and `limit`; it never returns HTML or base64.
+
+Limits come from `animator/review/core/limits.mjs` and may be overridden
+through `AVENGINE_ANIMATOR_REVIEW_LIMITS` or `AVENGINE_ANIMATOR_REVIEW_*`
+environment variables; `capabilities` reports the resolved values. Jobs share
+those limits: `maxConcurrentJobs`, `maxJobRuntimeMs`, `jobTtlMs` after a
+terminal state and `cancelGraceMs`. Unknown job ids answer `job_not_found`;
+expired ids answer `job_expired`. Paths are guarded exactly like
+`animator_project`: relative paths only, canonical root containment below
+`AVENGINE_ANIMATOR_MCP_PROJECT_ROOT`, realpath prevention of symlink escapes
+and target symlinks, an existing parent directory, no host path in the
+manifest, result or error, and an atomic temporary-sibling write with `fsync`
+and `rename`. Failures and cancellation delete the temporary file and preserve
+the previous file.
+
+The HTML assembly is an injectable boundary in `composeReviewExport(owner, {
+assemble })`; the default adapter calls the shared `animator/review/core` and
+`animator/review/builder` modules and expects the shared asset-loader and
+camera-provider interfaces those modules expose. Focused coverage lives in
+`tests/review-export.test.mjs` alongside the protocol-surface checks.

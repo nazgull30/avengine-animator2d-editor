@@ -8208,5 +8208,295 @@
         }
       }
     }
+  },
+  {
+    "name": "animator_export_html",
+    "description": "Export one autonomous interactive live-WASM Review Player HTML file. Standalone only; interactive mode is the only supported mode and wasm is accepted as an alias, while gif and other modes answer unsupported_mode. operation capabilities returns supported modes, the exact resolved limits, write availability, runtime package availability and the interactive_extractable warning without side effects. operation export accepts source current with base_revision (rejecting a stale revision) or source projects with ordered relative project paths below AVENGINE_ANIMATOR_MCP_PROJECT_ROOT, optional per-project ids, display names and clip selections with labels, holds and looping, plus title, language, background, capture resolution/fps/camera, player defaults, relative output and explicit overwrite. Paths are guarded with realpath containment and symlink refusal; an output matching an input project document or texture answers output_conflict; an existing target needs overwrite true and answers target_exists otherwise; under strict scoped editing export answers unscoped_write. The complete HTML is staged and atomically published through a temporary sibling, fsync and rename, so failures and cancellation leave the previous file untouched. export may wait wait_ms for completion or return a bounded job id; operation status reports state and progress, operation cancel aborts cooperatively and cleans staging, and operation result returns the compact summary or pages over per-clip durations without ever returning HTML or base64. No host paths are emitted.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "operation": {
+          "type": "string",
+          "enum": [
+            "capabilities",
+            "export",
+            "status",
+            "cancel",
+            "result"
+          ]
+        },
+        "source": {
+          "type": "string",
+          "enum": [
+            "current",
+            "projects"
+          ]
+        },
+        "clips": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 512,
+          "items": {
+            "oneOf": [
+              {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128
+              },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128
+                  },
+                  "label": {
+                    "type": "string",
+                    "maxLength": 200
+                  },
+                  "holdMs": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 86400000
+                  },
+                  "looping": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "id"
+                ]
+              }
+            ]
+          }
+        },
+        "projects": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 32,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "path": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 1024
+              },
+              "id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128
+              },
+              "name": {
+                "type": "string",
+                "maxLength": 200
+              },
+              "clips": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 512,
+                "items": {
+                  "oneOf": [
+                    {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 128
+                    },
+                    {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "properties": {
+                        "id": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 128
+                        },
+                        "label": {
+                          "type": "string",
+                          "maxLength": 200
+                        },
+                        "holdMs": {
+                          "type": "number",
+                          "minimum": 0,
+                          "maximum": 86400000
+                        },
+                        "looping": {
+                          "type": "boolean"
+                        }
+                      },
+                      "required": [
+                        "id"
+                      ]
+                    }
+                  ]
+                }
+              }
+            },
+            "required": [
+              "path"
+            ]
+          }
+        },
+        "mode": {
+          "type": "string",
+          "enum": [
+            "interactive",
+            "wasm"
+          ]
+        },
+        "title": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "language": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "background": {
+          "type": "string",
+          "pattern": "^#[0-9a-fA-F]{6}$"
+        },
+        "capture": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "width": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2048
+            },
+            "height": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2048
+            },
+            "fps": {
+              "type": "number",
+              "minimum": 0.1,
+              "maximum": 1000
+            },
+            "camera": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "scope": {
+                  "enum": [
+                    "clip",
+                    "project"
+                  ],
+                  "type": "string"
+                },
+                "fit": {
+                  "enum": [
+                    "artwork",
+                    "document",
+                    "explicit"
+                  ],
+                  "type": "string"
+                },
+                "paddingPx": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 4096
+                },
+                "explicit": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "scale": {
+                      "type": "number",
+                      "minimum": 0.000001,
+                      "maximum": 1000000
+                    },
+                    "originPx": {
+                      "type": "array",
+                      "minItems": 2,
+                      "maxItems": 2,
+                      "items": {
+                        "type": "number",
+                        "minimum": -10000000,
+                        "maximum": 10000000
+                      }
+                    }
+                  },
+                  "required": [
+                    "scale",
+                    "originPx"
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "player": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "defaultProject": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "defaultClip": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "loopDefault": {
+              "type": "boolean"
+            },
+            "speeds": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 12,
+              "items": {
+                "type": "number",
+                "minimum": 0.01,
+                "maximum": 1000
+              }
+            }
+          }
+        },
+        "base_revision": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "output": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024
+        },
+        "overwrite": {
+          "type": "boolean"
+        },
+        "wait_ms": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 600000
+        },
+        "job_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "cursor": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 200
+        }
+      },
+      "required": [
+        "operation"
+      ]
+    }
   }
 ]

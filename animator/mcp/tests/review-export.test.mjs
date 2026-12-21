@@ -1,0 +1,731 @@
+// Focused tests for the standalone MCP `animator_export_html` composition.
+//
+// These exercise path guards, snapshot collection, job lifecycle, atomic
+// publishing and compact results with an injected assembly boundary (so the
+// shared builder can change independently), plus one default-assembler check
+// that wires the shared core/builder with injected assets and camera provider.
+
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { cp, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+
+import { composeReviewExport } from "../review-export.mjs";
+
+const REPO = fileURLToPath(new URL("../../../", import.meta.url));
+const FABRIC = join(REPO, "examples/fabric");
+
+function parse(result) {
+  assert.ok(result && Array.isArray(result.content), "result must carry content");
+  return { isError: result.isError === true, body: JSON.parse(result.content[0].text) };
+}
+
+function fakeDocument() {
+  return {
+    schema_version: 2,
+    name: "Review Rig",
+    clips: [
+      {
+        id: "idle",
+        name: "Idle",
+        duration_s: 1.5,
+        looping: true,
+        transform_tracks: [{ node: "root", rotation: [] }],
+        attachment_tracks: [],
+        draw_order_tracks: [],
+      },
+      {
+        id: "wave",
+        name: "Wave",
+        duration_s: 0.75,
+        looping: false,
+        transform_tracks: [],
+        attachment_tracks: [],
+        draw_order_tracks: [],
+      },
+      {
+        id: "jump",
+        name: "Jump",
+        duration_s: 2,
+        looping: false,
+        transform_tracks: [{ node: "root", translation: [] }],
+        attachment_tracks: [],
+        draw_order_tracks: [],
+      },
+    ],
+    textures: {},
+  };
+}
+
+function currentOwner({ revision = 3, document = fakeDocument(), exportedDocument } = {}) {
+  const calls = [];
+  const text = exportedDocument ?? JSON.stringify(document);
+  const owner = {
+    calls,
+    async call(name, args) {
+      calls.push({ name, args });
+      if (name === "animator_inspect") {
+        return {
+          content: [{ type: "text", text: JSON.stringify({ ok: true, revision, document }) }],
+          isError: false,
+        };
+      }
+      if (name === "animator_export") {
+        return {
+          content: [
+            { type: "text", text: JSON.stringify({ ok: true, revision, format: "json", document: text }) },
+          ],
+          isError: false,
+        };
+      }
+      if (name === "animator_project") {
+        return {
+          content: [{ type: "text", text: JSON.stringify({ ok: true, path: null }) }],
+          isError: false,
+        };
+      }
+      throw Object.assign(new Error(`unexpected owner call ${name}`), { code: "internal_error" });
+    },
+  };
+  return owner;
+}
+
+function summaryFromInput(input, durations = null) {
+  const projects = input.facts.projects.map((project) => ({
+    id: project.id,
+    name: project.name,
+    source: project.source,
+    clipCount: project.clips.length,
+    textureCount: project.textures.length,
+  }));
+  const resolvedDurations = durations ?? [];
+  if (durations === null) {
+    for (const project of input.facts.projects) {
+      const inputForProject = input.plan.inputs.find((entry) => entry.id === project.id);
+      const clips = inputForProject?.clips ?? null;
+      if (clips === null) {
+        for (const clip of project.clips) {
+          resolvedDurations.push({
+            projectId: project.id,
+            clipId: clip.id,
+            label: clip.label,
+            durationMs: clip.durationMs,
+            holdMs: clip.holdMs,
+            looping: clip.looping,
+            still: clip.still,
+            camera: { scale: 0.5, originPx: [320, 240] },
+          });
+        }
+      } else {
+        for (const selection of clips) {
+          const clip = project.clips.find((entry) => entry.id === selection.id);
+          if (!clip) continue;
+          resolvedDurations.push({
+            projectId: project.id,
+            clipId: clip.id,
+            label: selection.label ?? clip.label,
+            durationMs: clip.durationMs,
+            holdMs: selection.holdMs ?? clip.holdMs,
+            looping: selection.looping ?? clip.looping,
+            still: clip.still,
+            camera: { scale: 0.5, originPx: [320, 240] },
+          });
+        }
+      }
+    }
+  }
+  return {
+    format: "avengine.animator.review",
+    version: 1,
+    mode: "interactive",
+    projects,
+    durations: resolvedDurations,
+    warnings: [],
+    counts: {
+      projects: projects.length,
+      clips: resolvedDurations.length,
+      frames: 0,
+      textures: projects.reduce((total, project) => total + project.textureCount, 0),
+    },
+    capture: input.plan.capture,
+    runtime: {
+      profile: "webgpu-then-webgl2",
+      jsonAdapter: "committed-pkg",
+      packages: [{ id: "adapter" }],
+      glue: null,
+    },
+  };
+}
+
+function fakeAssembler({ bytes = "<!doctype html><html><body>review</body></html>", summary, onAssemble } = {}) {
+  const calls = [];
+  async function assemble(input, context) {
+    calls.push({ input, context });
+    if (typeof onAssemble === "function") return onAssemble(input, context);
+    return {
+      bytes: new TextEncoder().encode(bytes),
+      summary: summary ?? summaryFromInput(input),
+    };
+  }
+  return { assemble, calls };
+}
+
+async function withRoot(fn) {
+  const root = await mkdtemp(join(tmpdir(), "review-export-test-"));
+  try {
+    return await fn(root);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+}
+
+async function copyFabric(root, name = "fabric") {
+  await cp(FABRIC, join(root, name), { recursive: true });
+}
+
+function sha256(bytes) {
+  return createHash("sha256").update(bytes).digest("hex");
+}
+
+test("capabilities reports interactive only, exact limits, write state and no host paths", async () => {
+  await withRoot(async (root) => {
+    const owner = currentOwner();
+    const composed = composeReviewExport(owner, {
+      env: { AVENGINE_ANIMATOR_MCP_PROJECT_ROOT: root },
+      assemble: fakeAssembler().assemble,
+    });
+    const { isError, body } = parse(await composed.call("animator_export_html", { operation: "capabilities" }));
+    assert.equal(isError, false);
+    assert.equal(body.ok, true);
+    assert.equal(body.tool, "animator_export_html");
+    assert.deepEqual(body.modes, { interactive: true, gif: false, wasmAlias: "interactive" });
+    assert.equal(body.write.enabled, true);
+    assert.equal(body.write.configured, true);
+    assert.equal(body.write.strictScopedEditing, false);
+    assert.equal(body.limits.maxProjects, 32);
+    assert.equal(body.limits.maxConcurrentJobs, 2);
+    assert.ok(body.warnings.some((warning) => warning.code === "interactive_extractable"));
+    assert.ok(!JSON.stringify(body).includes(root), "capabilities must not leak the absolute root");
+    assert.equal(owner.calls.length, 0, "capabilities must have no side effects");
+    await composed.close();
+  });
+
+  const strictOwner = currentOwner();
+  const strict = composeReviewExport(strictOwner, {
+    env: {
+      AVENGINE_ANIMATOR_MCP_PROJECT_ROOT: "/tmp",
+      AVENGINE_ANIMATOR_MCP_SCOPED_EDITING: "1",
+    },
+    assemble: fakeAssembler().assemble,
+  });
+  const caps = parse(await strict.call("animator_export_html", { operation: "capabilities" }));
+  assert.equal(caps.body.write.enabled, false);
+  assert.equal(caps.body.write.code, "unscoped_write");
+  const refused = parse(
+    await strict.call("animator_export_html", {
+      operation: "export",
+      source: "current",
+      base_revision: 3,
+      output: "review.html",
+    }),
+  );
+  assert.equal(refused.isError, true);
+  assert.equal(refused.body.error.code, "unscoped_write");
+  await strict.close();
+});
+
+test("current snapshot export reuses the store revision, publishes atomically and leaves the owner untouched", async () => {
+  await withRoot(async (root) => {
+    const owner = currentOwner({ revision: 7 });
+    const assembler = fakeAssembler();
+    const composed = composeReviewExport(owner, {
+      env: { AVENGINE_ANIMATOR_MCP_PROJECT_ROOT: root },
+      assemble: assembler.assemble,
+    });
+    const result = parse(
+      await composed.call("animator_export_html", {
+        operation: "export",
+        source: "current",
+        mode: "wasm",
+        base_revision: 7,
+        clips: [{ id: "wave", label: "Wave!", holdMs: 250, looping: true }, "jump"],
+        title: "Snapshot",
+        language: "ru",
+        output: "review.html",
+        capture: { width: 640, height: 480, fps: 25, camera: { scope: "clip", fit: "explicit", explicit: { scale: 0.5, originPx: [320, 240] } } },
+        wait_ms: 5000,
+      }),
+    );
+    assert.equal(result.isError, false, JSON.stringify(result.body));
+    assert.equal(result.body.state, "done");
+    assert.equal(result.body.mode, "interactive", "wasm alias normalizes to interactive");
+    assert.deepEqual(result.body.output.path, "review.html");
+    const bytes = await readFile(join(root, "review.html"));
+    assert.equal(result.body.output.bytes, bytes.length);
+    assert.equal(result.body.output.sha256, sha256(bytes));
+    assert.equal(result.body.output.sha256, sha256(bytes));
+
+    const facts = assembler.calls[0].input.facts.projects[0];
+    assert.equal(facts.source.kind, "editor-current");
+    assert.equal(facts.source.path, null);
+    assert.equal(facts.source.revision, 7);
+    assert.equal(facts.document.format, "json");
+    assert.equal(facts.clips.length, 3);
+    assert.deepEqual(
+      facts.clips.map((clip) => [clip.id, clip.durationMs, clip.looping, clip.still]),
+      [
+        ["idle", 1500, true, false],
+        ["wave", 750, false, true],
+        ["jump", 2000, false, false],
+      ],
+    );
+    const planInput = assembler.calls[0].input.plan.inputs[0];
+    assert.equal(planInput.baseRevision, 7);
+    assert.deepEqual(planInput.clips.map((clip) => clip.id), ["wave", "jump"]);
+    assert.equal(planInput.clips[0].holdMs, 250);
+    assert.equal(planInput.clips[0].label, "Wave!");
+    assert.equal(assembler.calls[0].input.plan.title, "Snapshot");
+    assert.equal(assembler.calls[0].input.plan.language, "ru");
+    assert.ok(
+      owner.calls.every((call) => ["animator_inspect", "animator_export", "animator_project"].includes(call.name)),
+      "export must only read the owner snapshot",
+    );
+    const serialized = JSON.stringify(result.body);
+    assert.ok(!serialized.includes(root), "result must not leak the host root");
+    assert.ok(!serialized.includes("<!doctype html>"), "result must not embed the HTML");
+    await composed.close();
+  });
+});
+
+test("export rejects unsupported modes and stale current revisions without publishing", async () => {
+  await withRoot(async (root) => {
+    const owner = currentOwner({ revision: 5 });
+    const composed = composeReviewExport(owner, {
+      env: { AVENGINE_ANIMATOR_MCP_PROJECT_ROOT: root },
+      assemble: fakeAssembler().assemble,
+    });
+    const gif = parse(
+      await composed.call("animator_export_html", {
+        operation: "export",
+        source: "current",
+        mode: "gif",
+        base_revision: 5,
+        output: "review.html",
+      }),
+    );
+    assert.equal(gif.isError, true);
+    assert.equal(gif.body.error.code, "unsupported_mode");
+
+    const stale = parse(
+      await composed.call("animator_export_html", {
+        operation: "export",
+        source: "current",
+        base_revision: 4,
+        output: "review.html",
+        wait_ms: 5000,
+      }),
+    );
+    assert.equal(stale.isError, true);
+    assert.equal(stale.body.error.code, "stale_revision");
+    assert.equal(stale.body.error.expected, 4);
+    assert.equal(stale.body.error.actual, 5);
+    await assert.rejects(stat(join(root, "review.html")));
+    await composed.close();
+  });
+});
+
+test("projects mode collects ordered relative documents, textures and clip overrides without leaking host paths", async () => {
+  await withRoot(async (root) => {
+    await copyFabric(root, "a");
+    await copyFabric(root, "b");
+    const owner = { async call() { throw new Error("projects mode reads owner only for the current snapshot"); } };
+    const assembler = fakeAssembler();
+    const composed = composeReviewExport(owner, {
+      env: { AVENGINE_ANIMATOR_MCP_PROJECT_ROOT: root },
+      assemble: assembler.assemble,
+    });
+    const result = parse(
+      await composed.call("animator_export_html", {
+        operation: "export",
+        source: "projects",
+        projects: [
+          { path: "a/animator.ron", id: "first", name: "Same Name" },
+          {
+            path: "b/animator.ron",
+            id: "second",
+            name: "Same Name",
+            clips: [{ id: "gust", label: "Gust 2", holdMs: 120, looping: false }],
+          },
+        ],
+        output: "review.html",
+        wait_ms: 5000,
+      }),
+    );
+    assert.equal(result.isError, false, JSON.stringify(result.body));
+    assert.equal(result.body.state, "done");
+    const facts = assembler.calls[0].input.facts.projects;
+    assert.deepEqual(
+      facts.map((entry) => [entry.id, entry.name, entry.source.path, entry.source.format]),
+      [
+        ["first", "Same Name", "a/animator.ron", "ron"],
+        ["second", "Same Name", "b/animator.ron", "ron"],
+      ],
+    );
+    assert.deepEqual(facts[0].textures.map((texture) => [texture.asset, texture.mime, texture.width, texture.height]), [
+      ["fabric", "image/png", 128, 128],
+    ]);
+    assert.ok(facts[0].textures[0].bytes.length > 0);
+    assert.deepEqual(facts[0].clips.map((clip) => clip.id), ["breeze", "gust"]);
+    const secondInput = assembler.calls[0].input.plan.inputs[1];
+    assert.deepEqual(secondInput.clips, [{ id: "gust", label: "Gust 2", holdMs: 120, looping: false }]);
+    assert.deepEqual(result.body.projects.map((project) => [project.id, project.name, project.revision]), [
+      ["first", "Same Name", 0],
+      ["second", "Same Name", 0],
+    ]);
+    assert.equal(result.body.projects[0].textures, 1);
+    assert.ok(!JSON.stringify(result.body).includes(root));
+    await composed.close();
+  });
+});
+
+test("project collection errors name missing textures and never leak the host root", async () => {
+  await withRoot(async (root) => {
+    await copyFabric(root, "broken");
+    await rm(join(root, "broken/parts/fabric.png"));
+    const owner = { async call() { throw new Error("unexpected"); } };
+    const composed = composeReviewExport(owner, {
+      env: { AVENGINE_ANIMATOR_MCP_PROJECT_ROOT: root },
+      assemble: fakeAssembler().assemble,
+    });
+    const result = parse(
+      await composed.call("animator_export_html", {
+        operation: "export",
+        source: "projects",
+        projects: [{ path: "broken/animator.ron" }],
+        output: "review.html",
+        wait_ms: 5000,
+      }),
+    );
+    assert.equal(result.isError, true);
+    assert.equal(result.body.error.code, "missing_texture");
+    assert.equal(result.body.error.projectId, "p0");
+    assert.equal(result.body.error.asset, "fabric");
+    assert.ok(!JSON.stringify(result.body).includes(root));
+    await assert.rejects(stat(join(root, "review.html")));
+    await composed.close();
+  });
+});
+
+test("path guards refuse traversal, absolute paths, symlink targets, implicit overwrite and input conflicts", async () => {
+  await withRoot(async (root) => {
+    await copyFabric(root, "fabric");
+    const owner = currentOwner();
+    const composed = composeReviewExport(owner, {
+      env: { AVENGINE_ANIMATOR_MCP_PROJECT_ROOT: root },
+      assemble: fakeAssembler().assemble,
+    });
+
+    for (const bad of ["../escape.html", "/tmp/escape.html", "a\\b.html"]) {
+      const refused = parse(
+        await composed.call("animator_export_html", {
+          operation: "export",
+          source: "current",
+          base_revision: 3,
+          output: bad,
+        }),
+      );
+      assert.equal(refused.isError, true, bad);
+      assert.ok(["path_escape", "invalid_argument"].includes(refused.body.error.code), bad);
+    }
+
+    const target = join(root, "existing.html");
+    await writeFile(target, "OLD");
+    await symlink("fabric/animator.ron", join(root, "linked.html"));
+    const viaLink = parse(
+      await composed.call("animator_export_html", {
+        operation: "export",
+        source: "current",
+        base_revision: 3,
+        output: "linked.html",
+        overwrite: true,
+      }),
+    );
+    assert.equal(viaLink.isError, true);
+    assert.equal(viaLink.body.error.code, "path_escape");
+
+    const exists = parse(
+      await composed.call("animator_export_html", {
+        operation: "export",
+        source: "current",
+        base_revision: 3,
+        output: "existing.html",
+      }),
+    );
+    assert.equal(exists.isError, true);
+    assert.equal(exists.body.error.code, "target_exists");
+    assert.equal(await readFile(target, "utf8"), "OLD");
+
+    const replaced = parse(
+      await composed.call("animator_export_html", {
+        operation: "export",
+        source: "current",
+        base_revision: 3,
+        output: "existing.html",
+        overwrite: true,
+        wait_ms: 5000,
+      }),
+    );
+    assert.equal(replaced.isError, false, JSON.stringify(replaced.body));
+    assert.notEqual(await readFile(target, "utf8"), "OLD");
+
+    const docConflict = parse(
+      await composed.call("animator_export_html", {
+        operation: "export",
+        source: "projects",
+        projects: [{ path: "fabric/animator.ron" }],
+        output: "fabric/animator.ron",
+        overwrite: true,
+        wait_ms: 5000,
+      }),
+    );
+    assert.equal(docConflict.isError, true);
+    assert.equal(docConflict.body.error.code, "output_conflict");
+    const textureConflict = parse(
+      await composed.call("animator_export_html", {
+        operation: "export",
+        source: "projects",
+        projects: [{ path: "fabric/animator.ron" }],
+        output: "fabric/parts/fabric.png",
+        overwrite: true,
+        wait_ms: 5000,
+      }),
+    );
+    assert.equal(textureConflict.isError, true);
+    assert.equal(textureConflict.body.error.code, "output_conflict");
+    const entries = await readdir(root);
+    assert.ok(!entries.some((name) => name.endsWith(".tmp")), "no temporary staging file may remain");
+    await composed.close();
+  });
+});
+
+test("job lifecycle enforces concurrency, cancels cooperatively without a partial file and expires terminal ids", async () => {
+  await withRoot(async (root) => {
+    const limits = { maxConcurrentJobs: 1, jobTtlMs: 60, maxJobRuntimeMs: 60000 };
+    const started = [];
+    const assembler = fakeAssembler({
+      onAssemble: (input, context) => {
+        started.push(context.signal);
+        return new Promise((resolve, reject) => {
+          context.signal.addEventListener("abort", () => {
+            const error = new Error("cancelled by test");
+            error.name = "AbortError";
+            reject(error);
+          });
+        });
+      },
+    });
+    const composed = composeReviewExport(currentOwner(), {
+      env: {
+        AVENGINE_ANIMATOR_MCP_PROJECT_ROOT: root,
+        AVENGINE_ANIMATOR_REVIEW_LIMITS: JSON.stringify(limits),
+      },
+      assemble: assembler.assemble,
+    });
+    const first = parse(
+      await composed.call("animator_export_html", {
+        operation: "export",
+        source: "current",
+        base_revision: 3,
+        output: "cancel.html",
+        wait_ms: 0,
+      }),
+    );
+    assert.equal(first.isError, false);
+    const jobId = first.body.job_id;
+    assert.ok(["queued", "running"].includes(first.body.state));
+
+    const second = parse(
+      await composed.call("animator_export_html", {
+        operation: "export",
+        source: "current",
+        base_revision: 3,
+        output: "second.html",
+        wait_ms: 0,
+      }),
+    );
+    assert.equal(second.isError, true);
+    assert.equal(second.body.error.code, "concurrent_limit");
+
+    const cancelled = parse(
+      await composed.call("animator_export_html", { operation: "cancel", job_id: jobId }),
+    );
+    assert.equal(cancelled.isError, false);
+    assert.equal(cancelled.body.state, "cancelled");
+    assert.equal(cancelled.body.cancelled, true);
+    const again = parse(await composed.call("animator_export_html", { operation: "cancel", job_id: jobId }));
+    assert.equal(again.body.state, "cancelled");
+    await assert.rejects(stat(join(root, "cancel.html")));
+    assert.ok(!(await readdir(root)).some((name) => name.endsWith(".tmp")));
+
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    const expired = parse(
+      await composed.call("animator_export_html", { operation: "status", job_id: jobId }),
+    );
+    assert.equal(expired.isError, true);
+    assert.equal(expired.body.error.code, "job_expired");
+    const unknown = parse(
+      await composed.call("animator_export_html", { operation: "status", job_id: "rv-unknown" }),
+    );
+    assert.equal(unknown.body.error.code, "job_not_found");
+    await composed.close();
+  });
+});
+
+test("failed or cancelled assembly leaves an existing published file untouched", async () => {
+  await withRoot(async (root) => {
+    const target = join(root, "review.html");
+    await writeFile(target, "OLD");
+    const failing = fakeAssembler({
+      onAssemble() {
+        throw Object.assign(new Error("render failed"), { code: "render_failed" });
+      },
+    });
+    const composed = composeReviewExport(currentOwner(), {
+      env: { AVENGINE_ANIMATOR_MCP_PROJECT_ROOT: root },
+      assemble: failing.assemble,
+    });
+    const failed = parse(
+      await composed.call("animator_export_html", {
+        operation: "export",
+        source: "current",
+        base_revision: 3,
+        output: "review.html",
+        overwrite: true,
+        wait_ms: 5000,
+      }),
+    );
+    assert.equal(failed.isError, true);
+    assert.equal(failed.body.error.code, "render_failed");
+    assert.equal(await readFile(target, "utf8"), "OLD");
+    assert.ok(!(await readdir(root)).some((name) => name.endsWith(".tmp")));
+    await composed.close();
+  });
+});
+
+test("compact result paging never returns HTML or base64 and reports durations by cursor", async () => {
+  await withRoot(async (root) => {
+    const sentinel = "U0VOVElORUxfSFRNTA==";
+    const owner = currentOwner();
+    const assembler = fakeAssembler({ bytes: `<!doctype html><html>${sentinel}</html>` });
+    const composed = composeReviewExport(owner, {
+      env: { AVENGINE_ANIMATOR_MCP_PROJECT_ROOT: root },
+      assemble: assembler.assemble,
+    });
+    const exported = parse(
+      await composed.call("animator_export_html", {
+        operation: "export",
+        source: "current",
+        base_revision: 3,
+        output: "review.html",
+        wait_ms: 5000,
+      }),
+    );
+    assert.equal(exported.isError, false, JSON.stringify(exported.body));
+    const jobId = exported.body.job_id;
+    assert.equal(exported.body.durations.length, 3);
+    assert.ok(!JSON.stringify(exported.body).includes(sentinel));
+    assert.ok(!JSON.stringify(exported.body).includes(root));
+
+    const page = parse(
+      await composed.call("animator_export_html", {
+        operation: "result",
+        job_id: jobId,
+        cursor: 1,
+        limit: 1,
+      }),
+    );
+    assert.equal(page.isError, false);
+    assert.deepEqual(page.body.result.durations.map((entry) => entry.clipId), ["wave"]);
+    assert.deepEqual(page.body.result.durationPage, {
+      cursor: 1,
+      limit: 1,
+      total: 3,
+      nextCursor: 2,
+    });
+    const status = parse(await composed.call("animator_export_html", { operation: "status", job_id: jobId }));
+    assert.equal(status.body.state, "done");
+    assert.equal(status.body.result.output.path, "review.html");
+    await composed.close();
+  });
+});
+
+test("default assembler composes the shared builder with injected assets and camera provider", async () => {
+  await withRoot(async (root) => {
+    await copyFabric(root, "fabric");
+    const assets = async () => ({
+      shell: "<!doctype html><html><head><!--REVIEW_STYLE--></head><body><!--REVIEW_DATA--><!--REVIEW_SCRIPT--></body></html>",
+      style: "body{background:#f1eee6}",
+      scripts: {
+        state: "(function(){})();",
+        wasmMode: "(function(){})();",
+        ui: "(function(){})();",
+        bootstrap: "(function(){})();",
+      },
+      runtimeGlue: "(function(){})();",
+      runtime: {
+        profile: "webgpu-then-webgl2",
+        jsonAdapter: "committed-pkg",
+        packages: [
+          { id: "adapter", bytes: new Uint8Array([1, 2, 3]), mime: "application/wasm" },
+          { id: "render-webgl2", bytes: new Uint8Array([4, 5, 6]), mime: "application/wasm" },
+        ],
+        glue: { bytes: new TextEncoder().encode("glue"), mime: "text/javascript" },
+      },
+    });
+    const camera = async ({ projects }) => {
+      const map = {};
+      for (const project of projects) {
+        map[project.id] = {};
+        for (const clip of project.clips) {
+          map[project.id][clip.id] = { scale: 0.5, originPx: [320, 240] };
+        }
+      }
+      return map;
+    };
+    const owner = { async call() { throw new Error("unexpected owner call"); } };
+    const composed = composeReviewExport(owner, {
+      env: { AVENGINE_ANIMATOR_MCP_PROJECT_ROOT: root },
+      assets,
+      camera,
+    });
+    const result = parse(
+      await composed.call("animator_export_html", {
+        operation: "export",
+        source: "projects",
+        projects: [{ path: "fabric/animator.ron", clips: [{ id: "breeze", holdMs: 350 }] }],
+        output: "review.html",
+        capture: { width: 640, height: 480, fps: 50 },
+        wait_ms: 5000,
+      }),
+    );
+    assert.equal(result.isError, false, JSON.stringify(result.body));
+    assert.equal(result.body.state, "done");
+    assert.equal(result.body.counts.clips, 1);
+    assert.equal(result.body.durations[0].clipId, "breeze");
+    assert.equal(result.body.durations[0].holdMs, 350);
+    assert.deepEqual(result.body.durations[0].camera, { scale: 0.5, originPx: [320, 240] });
+    assert.ok(result.body.warnings.some((warning) => warning.code === "interactive_extractable"));
+    const html = await readFile(join(root, "review.html"), "utf8");
+    assert.ok(html.includes('id="review-deck"'));
+    assert.ok(html.includes('data-payload="p0-doc"'));
+    assert.ok(html.includes('data-payload="p0-tex0"'));
+    assert.ok(html.includes('data-payload="rt-adapter-wasm"'));
+    assert.ok(html.includes('data-payload="rt-render-webgl2-wasm"'));
+    assert.ok(!html.includes("<!--REVIEW_"));
+    assert.ok(!html.includes(root));
+    await composed.close();
+  });
+});

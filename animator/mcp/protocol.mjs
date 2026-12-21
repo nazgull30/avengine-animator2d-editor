@@ -167,6 +167,17 @@ export const RIG_TOOL_NAMES = Object.freeze(['animator_rig']);
  */
 export const MESH_TOOL_NAMES = Object.freeze(['animator_mesh']);
 
+/**
+ * Additive standalone Review Player HTML export tool.
+ *
+ * `animator_export_html` composes a versioned interactive live-WASM deck from
+ * the current document snapshot or ordered relative project files below the
+ * host-configured project root, then atomically publishes one autonomous HTML
+ * file. It is standalone-only, has no GIF mode, and leaves the existing
+ * `animator_export` JSON/RON behaviour untouched.
+ */
+export const REVIEW_TOOL_NAMES = Object.freeze(['animator_export_html']);
+
 /** The tool names inherited from the previous server, in advertised order. */
 export const LEGACY_TOOL_NAMES = Object.freeze([...STANDALONE_TOOL_NAMES]);
 
