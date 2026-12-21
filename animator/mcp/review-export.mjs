@@ -1442,6 +1442,13 @@ export function composeReviewExport(owner, options = {}) {
     try {
       root = await resolveProjectRoot(env);
     } catch (error) {
+      if (error instanceof Error && error.code === "project_unavailable") {
+        throw makeError(
+          "project_unavailable",
+          "The configured project root is unavailable; review export needs a readable directory",
+          {},
+        );
+      }
       throw cleanRootError(error, "");
     }
     let target;

@@ -862,3 +862,36 @@ test("output conflict detects hard links and case-variant aliases of inputs", as
     await composed.close();
   });
 });
+
+test("export errors never include the configured host root path", async () => {
+  await withRoot(async (root) => {
+    const secret = join(tmpdir(), `arp14-secret-root-should-not-leak-${process.pid}`);
+    await rm(secret, { recursive: true, force: true });
+    const notDirectory = join(root, "root-file");
+    await writeFile(notDirectory, "not a directory");
+    for (const configured of [secret, notDirectory]) {
+      const composed = composeReviewExport(currentOwner(), {
+        env: { AVENGINE_ANIMATOR_MCP_PROJECT_ROOT: configured },
+        assemble: fakeAssembler().assemble,
+      });
+      const result = parse(
+        await composed.call("animator_export_html", {
+          operation: "export",
+          source: "current",
+          base_revision: 3,
+          output: "review.html",
+          wait_ms: 5000,
+        }),
+      );
+      assert.equal(result.isError, true);
+      assert.equal(result.body.error.code, "project_unavailable");
+      assert.ok(!JSON.stringify(result.body).includes(configured));
+      assert.ok(!JSON.stringify(result.body).includes(root));
+      const caps = parse(await composed.call("animator_export_html", { operation: "capabilities" }));
+      assert.equal(caps.body.write.enabled, false);
+      assert.ok(!JSON.stringify(caps.body).includes(configured));
+      assert.ok(!JSON.stringify(caps.body).includes(root));
+      await composed.close();
+    }
+  });
+});
