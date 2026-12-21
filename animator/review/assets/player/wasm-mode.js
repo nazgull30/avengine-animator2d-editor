@@ -438,6 +438,16 @@
         throw new Error("the embedded WebP decoder returned no dimensions");
       }
       var rgba = webp.rgba instanceof Uint8Array ? webp.rgba : new Uint8Array(webp.rgba);
+      // Match the editor's browser decode (createImageBitmap with premultiplyAlpha: "none"),
+      // which stores transparent WebP texels as clear black. The Rust decoder keeps their
+      // straight RGB, and linear filtering would otherwise bleed that colour into edges.
+      for (var pixel = 0; pixel + 3 < rgba.length; pixel += 4) {
+        if (rgba[pixel + 3] === 0) {
+          rgba[pixel] = 0;
+          rgba[pixel + 1] = 0;
+          rgba[pixel + 2] = 0;
+        }
+      }
       return { width: Math.round(webp.width), height: Math.round(webp.height), data: rgba };
     }
     if (typeof createImageBitmap !== "function" || typeof Blob !== "function") {
