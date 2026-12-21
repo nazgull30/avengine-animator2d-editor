@@ -1310,6 +1310,7 @@ export async function publishBytesAtomically({
   bytes,
   signal,
   overwrite = true,
+  commit = (work) => work(),
   beforeCommit,
 }) {
   throwIfAborted(signal);
@@ -1331,11 +1332,12 @@ export async function publishBytesAtomically({
     await handle.close();
     handle = null;
     throwIfAborted(signal);
-    if (typeof beforeCommit === "function") await beforeCommit({ target, temporary });
-    if (overwrite) {
-      await rename(temporary, target.path);
-      temporaryExists = false;
-    } else {
+    await commit(async () => {
+      if (typeof beforeCommit === "function") await beforeCommit({ target, temporary });
+      if (overwrite) {
+        await rename(temporary, target.path);
+        return;
+      }
       try {
         await link(temporary, target.path);
       } catch (error) {
@@ -1353,8 +1355,8 @@ export async function publishBytesAtomically({
       } catch {
         // The committed link is already in place; cleanup is best effort here.
       }
-      temporaryExists = false;
-    }
+    });
+    temporaryExists = false;
   } catch (error) {
     if (handle !== null) {
       try {
@@ -1374,6 +1376,7 @@ export async function publishBytesAtomically({
       throw cancelledError();
     }
     if (error && error.name === "ReviewExportError") throw error;
+    if (error && error.name === "ReviewJobError") throw error;
     throw makeError("write_failed", `could not write ${target.relative}`, {});
   }
   try {
@@ -1621,7 +1624,7 @@ export function composeReviewExport(owner, options = {}) {
         frameCount: 0,
         fraction: 0,
       },
-      run: async ({ signal, progress }) => {
+      run: async ({ signal, progress, commit }) => {
         let collected;
         try {
           collected = await collectFacts({
@@ -1711,6 +1714,8 @@ export function composeReviewExport(owner, options = {}) {
           bytes: assembled.bytes,
           signal,
           overwrite: parsed.overwrite,
+          commit,
+          beforeCommit: options.beforePublishCommit,
         });
         const result = compactResult({
           outputPath: parsed.output,
@@ -1749,9 +1754,9 @@ export function composeReviewExport(owner, options = {}) {
     return pageSnapshot(state.registry.snapshot(job));
   }
 
-  function cancelCall(parsed, state) {
+  async function cancelCall(parsed, state) {
     const job = state.registry.get(parsed.jobId);
-    state.registry.cancel(job);
+    await state.registry.cancel(job);
     return {
       job_id: job.id,
       state: job.state,
@@ -1790,7 +1795,7 @@ export function composeReviewExport(owner, options = {}) {
         return successResult(await statusCall(parsed, state));
       }
       if (parsed.operation === "cancel") {
-        return successResult(cancelCall(parsed, state));
+        return successResult(await cancelCall(parsed, state));
       }
       return successResult(resultCall(parsed, state));
     } catch (error) {
@@ -1816,7 +1821,7 @@ export function composeReviewExport(owner, options = {}) {
       if (statePromise !== null) {
         try {
           const state = await statePromise;
-          state.registry.close();
+          await state.registry.close();
         } catch {
           // Composition failed before a registry existed; nothing to close.
         }

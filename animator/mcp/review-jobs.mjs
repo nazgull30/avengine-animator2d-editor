@@ -2,16 +2,20 @@
 //
 // One registry owns every export job of one MCP session: a small map keyed by
 // job id, a concurrency bound (`maxConcurrentJobs`), a maximum runtime per job
-// (`maxJobRuntimeMs`), a terminal retention window (`jobTtlMs`) and a bounded
-// set of recently expired ids so a stale id answers `job_expired` rather than
-// looking unknown. Terminal jobs stay idempotent for cancel.
+// (`maxJobRuntimeMs`), a terminal retention window (`jobTtlMs`), a bounded
+// cancel grace (`cancelGraceMs`) and a bounded set of recently expired ids so
+// a stale id answers `job_expired` rather than looking unknown. Terminal jobs
+// stay idempotent for cancel.
 //
-// A job runs one async task with an AbortSignal and a progress callback. The
-// task is expected to observe the signal at its phase boundaries and to clean
-// up any staging file it created; cancelling a job aborts it and immediately
-// marks it terminal, so a stuck injected task can never hold a concurrency slot
-// or a waiter forever. Timers are unref'd so the stdio process still exits on
-// EOF when a caller leaves a job running.
+// A job runs one async task with an AbortSignal, a progress callback and a
+// commit fence. The task observes the signal at its phase boundaries and cleans
+// up any staging file it created. Cancelling aborts the task, releases its
+// concurrency slot only when the task settles or the bounded grace expires, and
+// waits for that cleanup before returning. An in-flight commit is never
+// reported as cancelled: cancellation waits for the fence, and a successful
+// commit ends as the normal terminal result so a cancelled response can never
+// replace an output file. Timers are unref'd so the stdio process still exits
+// on EOF when a caller leaves a job running.
 
 import { randomBytes } from "node:crypto";
 
@@ -128,6 +132,7 @@ export class ReviewJobRegistry {
         ? createId
         : () => `rv-${randomBytes(9).toString("hex")}`;
     this.jobs = new Map();
+    this.slots = new Set();
     this.expired = new Set();
     this.maxExpiredIds = 2048;
     this.closed = false;
@@ -135,11 +140,7 @@ export class ReviewJobRegistry {
 
   /** Number of jobs that still occupy a concurrency slot. */
   activeCount() {
-    let count = 0;
-    for (const job of this.jobs.values()) {
-      if (job.state === "queued" || job.state === "running") count += 1;
-    }
-    return count;
+    return this.slots.size;
   }
 
   /** True when a new job can start under the concurrency bound. */
@@ -151,8 +152,11 @@ export class ReviewJobRegistry {
    * Start one bounded background job.
    *
    * @param {object} spec Job specification.
-   * @param {(context: {signal: AbortSignal, progress: (update: object) => void}) => Promise<object>} spec.run
-   *   The task; resolves to the compact job result.
+   * @param {(context: {
+   *   signal: AbortSignal,
+   *   progress: (update: object) => void,
+   *   commit: (work: () => Promise<any>) => Promise<any>
+   * }) => Promise<object>} spec.run The task; resolves to the compact job result.
    * @param {object} [spec.initialProgress] Initial progress fields.
    * @returns {object} The live job record (internal shape).
    */
@@ -180,6 +184,10 @@ export class ReviewJobRegistry {
     const done = new Promise((resolve) => {
       resolveDone = resolve;
     });
+    let resolveTaskSettled;
+    const taskSettledPromise = new Promise((resolve) => {
+      resolveTaskSettled = resolve;
+    });
     const job = {
       id,
       state: "queued",
@@ -192,10 +200,19 @@ export class ReviewJobRegistry {
       finishedAt: null,
       done,
       resolveDone,
+      taskSettledPromise,
+      resolveTaskSettled,
+      taskSettledFlag: false,
+      committing: false,
+      committed: false,
+      commitPromise: null,
+      graceTimer: null,
+      slotHeld: true,
       timers: new Set(),
       task: null,
     };
     this.jobs.set(id, job);
+    this.slots.add(job);
 
     const progress = (update) => {
       if (job.state === "done" || job.state === "failed" || job.state === "cancelled") return;
@@ -227,35 +244,124 @@ export class ReviewJobRegistry {
     this.scheduleRuntimeLimit(job);
 
     job.task = (async () => {
-      if (job.state !== "queued") return;
-      job.state = "running";
-      job.startedAt = this.now();
       try {
-        const result = await run({ signal: controller.signal, progress });
-        if (controller.signal.aborted) {
-          finish("cancelled", { error: cancelledBody() });
-          return;
-        }
-        if (!isPlainObject(result)) {
-          finish("failed", {
-            error: { code: "internal_error", message: "The review job resolved to no result" },
+        if (job.state !== "queued") return;
+        job.state = "running";
+        job.startedAt = this.now();
+        try {
+          const result = await run({
+            signal: controller.signal,
+            progress,
+            commit: (work) => this.runCommit(job, work),
           });
-          return;
+          if (controller.signal.aborted) {
+            finish("cancelled", { error: cancelledBody() });
+            return;
+          }
+          if (!isPlainObject(result)) {
+            finish("failed", {
+              error: { code: "internal_error", message: "The review job resolved to no result" },
+            });
+            return;
+          }
+          finish("done", { result });
+        } catch (error) {
+          if (
+            controller.signal.aborted ||
+            (error && (error.name === "AbortError" || error.code === "cancelled"))
+          ) {
+            finish("cancelled", { error: cancelledBody() });
+            return;
+          }
+          finish("failed", { error: reviewErrorBody(error) });
         }
-        finish("done", { result });
-      } catch (error) {
-        if (
-          controller.signal.aborted ||
-          (error && (error.name === "AbortError" || error.code === "cancelled"))
-        ) {
-          finish("cancelled", { error: cancelledBody() });
-          return;
-        }
-        finish("failed", { error: reviewErrorBody(error) });
+      } finally {
+        job.taskSettledFlag = true;
+        job.resolveTaskSettled(job);
+        this.releaseSlot(job);
       }
     })();
     // Never leave an unhandled rejection if a task throws outside the catch.
     job.task.catch(() => undefined);
+    return job;
+  }
+
+  /** Run one output commit only when cancellation has not already won. */
+  async runCommit(job, work) {
+    if (job.controller.signal.aborted) {
+      const reason = job.controller.signal.reason;
+      if (reason && typeof reason === "object" && typeof reason.code === "string") {
+        throw new ReviewJobError(
+          reason.code,
+          reason.message ?? "The review export was cancelled",
+          isPlainObject(reason.details) ? reason.details : {},
+        );
+      }
+      throw new ReviewJobError("cancelled", "The review export job was cancelled");
+    }
+    if (job.committed) {
+      throw new ReviewJobError("internal_error", "the review export already committed its output");
+    }
+    let resolveCommit;
+    const commitPromise = new Promise((resolve) => {
+      resolveCommit = resolve;
+    });
+    job.committing = true;
+    job.commitPromise = commitPromise;
+    try {
+      const value = await work();
+      job.committed = true;
+      return value;
+    } finally {
+      job.committing = false;
+      job.commitPromise = null;
+      resolveCommit();
+    }
+  }
+
+  /** Keep a cancelled or timed-out job in its slot until cleanup settles or grace expires. */
+  holdSlotUntilCleanup(job) {
+    if (job.taskSettledFlag) {
+      this.releaseSlot(job);
+      return;
+    }
+    if (!job.slotHeld || job.graceTimer !== null) return;
+    const graceMs = this.cancelGraceMs();
+    const timer = setTimeout(() => {
+      job.graceTimer = null;
+      this.releaseSlot(job);
+    }, graceMs);
+    timer.unref?.();
+    job.graceTimer = timer;
+  }
+
+  cancelGraceMs() {
+    const value = this.limits.cancelGraceMs;
+    return Number.isSafeInteger(value) && value > 0 ? value : 5000;
+  }
+
+  releaseSlot(job) {
+    if (job.graceTimer !== null) {
+      clearTimeout(job.graceTimer);
+      job.graceTimer = null;
+    }
+    if (!job.slotHeld) return;
+    job.slotHeld = false;
+    this.slots.delete(job);
+  }
+
+  async waitForSettle(job, waitMs) {
+    if (job.taskSettledFlag) return job;
+    if (!(waitMs > 0)) return job;
+    let timer = null;
+    const timeout = new Promise((resolve) => {
+      timer = setTimeout(() => resolve("timeout"), waitMs);
+    });
+    try {
+      await Promise.race([job.taskSettledPromise.then(() => "settled"), timeout]);
+    } finally {
+      if (timer !== null) clearTimeout(timer);
+    }
     return job;
   }
 
@@ -270,6 +376,7 @@ export class ReviewJobRegistry {
       };
       job.controller.abort(error);
       job.finish("failed", { error });
+      this.holdSlotUntilCleanup(job);
     }, this.limits.maxJobRuntimeMs);
     timer.unref?.();
     job.timers.add(timer);
@@ -340,16 +447,34 @@ export class ReviewJobRegistry {
   }
 
   /**
-   * Cancel one job. Terminal jobs are returned unchanged (idempotent).
+   * Cancel one job. Terminal jobs are returned unchanged (idempotent). An
+   * in-flight commit is allowed to finish and report its own terminal state;
+   * otherwise cancellation aborts the task and waits up to the cancel grace for
+   * its cleanup before returning.
    *
    * @param {object} job Live job record.
-   * @returns {object} The job record after cancellation.
+   * @returns {Promise<object>} The job record after cancellation.
    */
-  cancel(job) {
+  async cancel(job) {
+    if (this.isTerminal(job)) return job;
+    if (job.committing && job.commitPromise !== null) {
+      await job.commitPromise;
+      if (this.isTerminal(job)) return job;
+      if (job.committed) {
+        await this.waitForSettle(job, this.cancelGraceMs());
+        return job;
+      }
+    }
+    if (job.committed) {
+      await this.waitForSettle(job, this.cancelGraceMs());
+      return job;
+    }
     if (this.isTerminal(job)) return job;
     const error = cancelledBody();
     job.controller.abort(error);
     job.finish("cancelled", { error });
+    this.holdSlotUntilCleanup(job);
+    await this.waitForSettle(job, this.cancelGraceMs());
     return job;
   }
 
@@ -365,18 +490,30 @@ export class ReviewJobRegistry {
     return body;
   }
 
-  /** Abort every active job and drop all timers; used on session close. */
-  close() {
+  /** Abort every active job, wait bounded for cleanup and drop all timers. */
+  async close() {
     this.closed = true;
-    for (const job of [...this.jobs.values()]) {
+    const jobs = [...this.jobs.values()];
+    const pending = [];
+    for (const job of jobs) {
       if (!this.isTerminal(job)) {
         const error = cancelledBody("The MCP session closed before the review export finished");
         job.controller.abort(error);
         job.finish("cancelled", { error });
+        this.holdSlotUntilCleanup(job);
       }
+      if (!job.taskSettledFlag) pending.push(this.waitForSettle(job, this.cancelGraceMs()));
+    }
+    if (pending.length > 0) await Promise.all(pending);
+    for (const job of jobs) {
       this.clearRuntimeTimer(job);
+      if (job.graceTimer !== null) {
+        clearTimeout(job.graceTimer);
+        job.graceTimer = null;
+      }
     }
     this.jobs.clear();
     this.expired.clear();
+    this.slots.clear();
   }
 }
