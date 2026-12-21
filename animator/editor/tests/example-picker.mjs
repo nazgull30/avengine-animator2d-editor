@@ -16,6 +16,8 @@
 // visible, unclipped subject. Opening or fitting a clip frames its whole
 // extent, so Vine's grown shape and both sway extremes stay padded without
 // a Fit press, and the explicit Fit checks are retained.
+// A clean example swap (even from a pack that carries artwork) asks nothing;
+// an unsaved edit still confirms before the menu replaces the session.
 
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
@@ -276,37 +278,39 @@ try {
     await page.keyboard.press("Escape");
     await menu.waitFor({ state: "hidden" });
     let confirmations = 0;
+    const confirmationMessages = [];
     page.on("dialog", async (dialog) => {
-      if (dialog.type() === "confirm") confirmations++;
+      if (dialog.type() === "confirm") {
+        confirmations++;
+        confirmationMessages.push(dialog.message());
+      }
       await dialog.accept();
     });
     // Every shipped pack opens from the menu and starts on the editor's chosen
     // clip: a pack that carries `idle` opens there, otherwise on its first clip.
     // `first` is the document's own clip order, which the menu must preserve.
-    // `art` marks a pack that binds declared textures, so opening the
-    // next example asks before clearing those bindings.
+    // Opening a pack from a clean session asks no browser confirmation; its
+    // artwork bindings are project data and are replaced with the pack.
     // `licensed` marks art that ships under a third-party noncommercial licence.
     // The pack keeps that licence beside its document and the studio never
     // renames or drops it.
     const shipped = [
-      { id: "fabric", label: "Fabric", skin: "fabric", first: "breeze", opens: "breeze", art: true },
+      { id: "fabric", label: "Fabric", skin: "fabric", first: "breeze", opens: "breeze" },
       {
         id: "mix-and-match",
         label: "Mix and Match",
         skin: "mix-and-match",
         first: "aware",
         opens: "idle",
-        art: true,
         licensed: true,
       },
-      { id: "orbit", label: "Orbit", skin: "orbit", first: "wave", opens: "wave", art: false },
+      { id: "orbit", label: "Orbit", skin: "orbit", first: "wave", opens: "wave" },
       {
         id: "owl",
         label: "Owl",
         skin: "owl",
         first: "blink",
         opens: "idle",
-        art: true,
         licensed: true,
       },
       {
@@ -315,17 +319,15 @@ try {
         skin: "raptor",
         first: "gun-grab",
         opens: "gun-grab",
-        art: true,
         licensed: true,
       },
-      { id: "ribbon", label: "Ribbon", skin: "ribbon", first: "travel", opens: "travel", art: true },
+      { id: "ribbon", label: "Ribbon", skin: "ribbon", first: "travel", opens: "travel" },
       {
         id: "spineboy",
         label: "Spineboy",
         skin: "spineboy",
         first: "aim",
         opens: "idle",
-        art: true,
         licensed: true,
       },
       {
@@ -334,15 +336,12 @@ try {
         skin: "stretchyman",
         first: "idle",
         opens: "idle",
-        art: true,
         licensed: true,
       },
-      { id: "tank", label: "Tank", skin: "tank", first: "drive", opens: "drive", art: true, licensed: true },
-      { id: "vine", label: "Vine", skin: "vine", first: "grow", opens: "grow", art: true, licensed: true, seed: true },
+      { id: "tank", label: "Tank", skin: "tank", first: "drive", opens: "drive", licensed: true },
+      { id: "vine", label: "Vine", skin: "vine", first: "grow", opens: "grow", licensed: true, seed: true },
     ];
-    let expectedConfirmations = 0;
     for (const [index, pack] of shipped.entries()) {
-      if (index > 0 && shipped[index - 1].art) expectedConfirmations++;
       await trigger.click();
       // A licensed entry's accessible name carries the notice, so the entry is
       // addressed by position rather than by an exact label match.
@@ -563,7 +562,6 @@ try {
         // default outfit again; selecting another clip first proves the reload.
         await clip.selectOption(pack.first);
         await settle();
-        expectedConfirmations++;
         await trigger.click();
         await items.nth(index).click();
         await page.waitForFunction((state) =>
@@ -582,10 +580,34 @@ try {
       // absence of a missing-image report is asserted.
       assert.equal(await page.locator("footer .missing").count(), 0);
       console.log(pack.label, clips.join(","));
-      assert.equal(confirmations, expectedConfirmations);
+      assert.equal(
+        confirmations,
+        0,
+        `${pack.label} opened from a clean session without a confirmation`,
+      );
     }
     await button("Animate").click();
-    assert.equal(confirmations, expectedConfirmations);
+    assert.equal(confirmations, 0);
+    // Clean example swaps never ask; an unsaved edit still confirms before the
+    // menu replaces the document, and accepting opens the chosen pack.
+    const rotation = page.getByRole("spinbutton", { name: "Rotation", exact: true });
+    await rotation.fill("35");
+    await rotation.press("Enter");
+    await page.locator("footer .dirty").waitFor();
+    await trigger.click();
+    await items.nth(0).click();
+    await page.waitForFunction(
+      (skin) =>
+        document.querySelector('select[aria-label="Skin"]')?.value === skin,
+      "fabric",
+      { timeout: 60000 },
+    );
+    assert.equal(confirmations, 1);
+    assert.match(
+      confirmationMessages[0],
+      /Discard unsaved changes and open fabric\.ron\?/,
+    );
+    assert.equal(await clip.inputValue(), "breeze");
   }
   assert.deepEqual(errors, []);
 } finally {
