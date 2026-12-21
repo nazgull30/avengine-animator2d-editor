@@ -19,6 +19,8 @@ import { inflateSync } from "node:zlib";
 
 import { assembleReviewHtml } from "../builder/assemble-html.mjs";
 import { buildRuntimeScript } from "../builder/wasm-inline.mjs";
+import { Animator as NodeAnimator, initSync as initNodeAdapter } from "../../crates/wasm/pkg/avengine_animator_wasm.js";
+import { boundsFromPose } from "../builder/camera.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(HERE, "../../..");
@@ -167,21 +169,32 @@ const BACKGROUND = [0x10, 0x18, 0x20];
 
 function imageStats(image) {
   let painted = 0;
+  let minX = image.width;
+  let minY = image.height;
+  let maxX = -1;
+  let maxY = -1;
   const colours = new Set();
-  for (let at = 0; at < image.rgba.length; at += 4) {
-    const r = image.rgba[at];
-    const g = image.rgba[at + 1];
-    const b = image.rgba[at + 2];
-    if (
-      Math.abs(r - BACKGROUND[0]) > 3 ||
-      Math.abs(g - BACKGROUND[1]) > 3 ||
-      Math.abs(b - BACKGROUND[2]) > 3
-    ) {
-      painted += 1;
-      if (colours.size <= 4096) colours.add((r << 16) | (g << 8) | b);
+  for (let y = 0; y < image.height; y += 1) {
+    for (let x = 0; x < image.width; x += 1) {
+      const at = (y * image.width + x) * 4;
+      const r = image.rgba[at];
+      const g = image.rgba[at + 1];
+      const b = image.rgba[at + 2];
+      if (
+        Math.abs(r - BACKGROUND[0]) > 3 ||
+        Math.abs(g - BACKGROUND[1]) > 3 ||
+        Math.abs(b - BACKGROUND[2]) > 3
+      ) {
+        painted += 1;
+        if (x < minX) minX = x;
+        if (y < minY) minY = y;
+        if (x > maxX) maxX = x;
+        if (y > maxY) maxY = y;
+        if (colours.size <= 4096) colours.add((r << 16) | (g << 8) | b);
+      }
     }
   }
-  return { width: image.width, height: image.height, painted, colours: colours.size, hash: sha256(image.rgba).slice(0, 16) };
+  return { width: image.width, height: image.height, painted, colours: colours.size, box: painted > 0 ? [minX, minY, maxX, maxY] : null, hash: sha256(image.rgba).slice(0, 16) };
 }
 
 function imageDiff(first, second) {
@@ -321,7 +334,37 @@ const runtimeScript = buildRuntimeScript({
 
 const captureWidth = 480;
 const captureHeight = 360;
-const CLIP_CAMERA = { scale: 96, originPx: [120, 84] };
+const CLIP_CAMERA = { scale: 96, originPx: [150, 290] };
+
+function expectedArtworkBox(document, clipId, timeMs, camera) {
+  initNodeAdapter({ module: adapterWasm });
+  const animator = new NodeAnimator();
+  try {
+    const loaded = JSON.parse(animator.load_json(JSON.stringify(document)));
+    if (!loaded.ok) throw new Error("expected geometry load failed");
+    const snapshot = JSON.parse(animator.snapshot_json());
+    const doc = typeof snapshot.document === "string" ? JSON.parse(snapshot.document) : snapshot.document;
+    const request = JSON.stringify({ clip: clipId, pose: null, skin: doc.default_skin, time_s: timeMs / 1000 });
+    const sampled = JSON.parse(animator.sample_json(request));
+    if (!sampled.ok) throw new Error("expected geometry sample failed");
+    const meshResult = JSON.parse(animator.mesh_json(request));
+    if (!meshResult.ok) throw new Error("expected geometry mesh failed");
+    const ikTargets = (doc.constraints ?? [])
+      .filter((constraint) => constraint.enabled !== false && constraint.kind && (constraint.kind.kind === "ik" || constraint.kind.kind === "two_bone_ik"))
+      .map((constraint) => constraint.kind.target);
+    const bounds = boundsFromPose({ sample: sampled.sample, meshes: meshResult.meshes, mode: "artwork", ikTargets });
+    return {
+      minX: camera.originPx[0] + bounds.minX * camera.scale,
+      maxX: camera.originPx[0] + bounds.maxX * camera.scale,
+      minY: camera.originPx[1] - bounds.maxY * camera.scale,
+      maxY: camera.originPx[1] - bounds.minY * camera.scale,
+    };
+  } finally {
+    animator.free();
+  }
+}
+
+const EXPECTED_BASELINE_BOX = expectedArtworkBox(docP0, "aim_cycle", 0, CLIP_CAMERA);
 
 const deck = {
   format: "avengine.animator.review",
@@ -678,6 +721,16 @@ try {
     const shot0 = await screenshot("direct-baseline-0");
     assertCheck(evidence.screenshots["direct-baseline-0"].painted > 4000, `textured baseline painted ${evidence.screenshots["direct-baseline-0"].painted}`);
     assertCheck(evidence.screenshots["direct-baseline-0"].colours > 1, `textured baseline colours ${evidence.screenshots["direct-baseline-0"].colours}`);
+    const paintedBox = evidence.screenshots["direct-baseline-0"].box;
+    assertCheck(paintedBox, "textured baseline painted no bounds");
+    for (const [label, actual, expected] of [
+      ["minX", paintedBox[0], EXPECTED_BASELINE_BOX.minX],
+      ["minY", paintedBox[1], EXPECTED_BASELINE_BOX.minY],
+      ["maxX", paintedBox[2], EXPECTED_BASELINE_BOX.maxX],
+      ["maxY", paintedBox[3], EXPECTED_BASELINE_BOX.maxY],
+    ]) {
+      near(actual, expected, 3, `off-center textured artwork ${label}`);
+    }
 
     const sampleBaseline0 = await call("sampleAt", [0]);
     assertCheck(Array.isArray(sampleBaseline0.meshes) && sampleBaseline0.meshes.length >= 1, "sampleAt must return sampled meshes");
@@ -716,6 +769,17 @@ try {
     const markerPoint = await page.evaluate(([id, world]) => window.__ik.cssPoint(id, world), [modeId, baseTarget.world]);
     const alphaAtMarker = await page.evaluate(([x, y]) => window.__ik.overlayAlphaAt(x, y), [markerPoint.deviceX, markerPoint.deviceY]);
     assertCheck(alphaAtMarker > 0, `IK marker alpha at ${Math.round(markerPoint.deviceX)},${Math.round(markerPoint.deviceY)} was ${alphaAtMarker}`);
+    const documentedMarker = {
+      x: CLIP_CAMERA.originPx[0] + baseTarget.world[0] * CLIP_CAMERA.scale,
+      y: CLIP_CAMERA.originPx[1] - baseTarget.world[1] * CLIP_CAMERA.scale,
+    };
+    near(markerPoint.deviceX, documentedMarker.x, 0.001, "marker documented device x");
+    near(markerPoint.deviceY, documentedMarker.y, 0.001, "marker documented device y");
+    const documentedAlpha = await page.evaluate(([x, y]) => window.__ik.overlayAlphaAt(x, y), [documentedMarker.x, documentedMarker.y]);
+    assertCheck(documentedAlpha > 0, `IK marker missing at documented top-origin y ${documentedMarker.y}`);
+    const flippedY = captureHeight - (baseTarget.world[1] * CLIP_CAMERA.scale + CLIP_CAMERA.originPx[1]);
+    const flippedAlpha = await page.evaluate(([x, y]) => window.__ik.overlayAlphaAt(x, y), [documentedMarker.x, flippedY]);
+    assertCheck(flippedAlpha === 0, `IK marker still present at mirrored renderer y ${flippedY}`);
 
     // Camera zoom/pan changes overlay alignment and hit testing.
     await call("setView", [{ zoom: 1.75, panX: 26, panY: -14 }]);
@@ -931,8 +995,8 @@ try {
         const captureHeight = 360;
         const scaleToCanvas = Math.min(width / captureWidth, height / captureHeight);
         const baseScale = 96 * scaleToCanvas;
-        const baseOriginX = width / 2 + (120 - captureWidth / 2) * scaleToCanvas;
-        const baseOriginY = height / 2 + (84 - captureHeight / 2) * scaleToCanvas;
+        const baseOriginX = width / 2 + (150 - captureWidth / 2) * scaleToCanvas;
+        const baseOriginY = height - (height / 2 + (290 - captureHeight / 2) * scaleToCanvas);
         const cssRatio = canvas.clientWidth > 0 ? width / canvas.clientWidth : 1;
         const scale = baseScale * viewZoom;
         const offsetX = (width / 2) * (1 - viewZoom) + viewZoom * baseOriginX + panX * cssRatio;

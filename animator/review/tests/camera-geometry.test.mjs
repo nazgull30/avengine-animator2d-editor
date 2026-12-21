@@ -167,20 +167,76 @@ test("boundsFromPose skips hidden slots and falls back to nodes only without art
   );
 });
 
-test("boundsFromPose artwork includes visible IK target nodes but not other bones", () => {
-  const sample = {
-    nodes: [node("root", 100, 100), node("ik_target", -20, 30), node("other", 300, -300)],
-    slots: [{ id: "slot", visible: true }],
-    drawables: [drawable({ kind: "rect", size: { x: 2, y: 2 } }, identity)],
+test("boundsFromPose artwork includes visibly drawn IK targets but excludes invisible nodes", () => {
+  const nodes = [node("root", 100, 100), node("ik_target", -20, 30), node("other", 300, -300)];
+  const artwork = drawable({ kind: "rect", size: { x: 2, y: 2 } });
+  const visibleTarget = {
+    nodes,
+    slots: [
+      { id: "slot", bone: "root", visible: true },
+      { id: "target_slot", bone: "ik_target", visible: true },
+    ],
+    drawables: [artwork, drawable({ kind: "rect", size: { x: 2, y: 2 } }, identity, { slot: "target_slot" })],
   };
-  assert.deepEqual(boundsOf(sample, { ikTargets: ["ik_target"] }), {
+  assert.deepEqual(boundsOf(visibleTarget, { ikTargets: ["ik_target"] }), {
     minX: -20,
     minY: -1,
     maxX: 1,
     maxY: 30,
   });
+
+  // A driven-but-invisible target (no drawn slot on its bone or descendants)
+  // never stretches the artwork camera.
+  const invisibleTarget = {
+    nodes,
+    slots: [{ id: "slot", bone: "root", visible: true }],
+    drawables: [artwork],
+  };
+  assert.deepEqual(boundsOf(invisibleTarget, { ikTargets: ["ik_target"] }), {
+    minX: -1,
+    minY: -1,
+    maxX: 1,
+    maxY: 1,
+  });
+
+  // A hidden slot bound to the target is still invisible.
+  const hiddenTarget = {
+    nodes,
+    slots: [
+      { id: "slot", bone: "root", visible: true },
+      { id: "target_slot", bone: "ik_target", visible: false },
+    ],
+    drawables: [artwork, drawable({ kind: "rect", size: { x: 2, y: 2 } }, identity, { slot: "target_slot" })],
+  };
+  assert.deepEqual(boundsOf(hiddenTarget, { ikTargets: ["ik_target"] }), {
+    minX: -1,
+    minY: -1,
+    maxX: 1,
+    maxY: 1,
+  });
+
+  // Visible artwork on a descendant bone keeps the target node in bounds.
+  const childTarget = {
+    nodes: [
+      node("root", 100, 100),
+      { ...node("ik_target", -20, 30), parent: "root" },
+      { ...node("ik_child", 0, 0), parent: "ik_target" },
+    ],
+    slots: [
+      { id: "slot", bone: "root", visible: true },
+      { id: "child_slot", bone: "ik_child", visible: true },
+    ],
+    drawables: [artwork, drawable({ kind: "rect", size: { x: 2, y: 2 } }, identity, { slot: "child_slot" })],
+  };
+  assert.deepEqual(boundsOf(childTarget, { ikTargets: ["ik_target"] }), {
+    minX: -20,
+    minY: -1,
+    maxX: 1,
+    maxY: 30,
+  });
+
   // An unknown target id falls back to artwork-only bounds.
-  assert.deepEqual(boundsOf(sample, { ikTargets: ["missing"] }), {
+  assert.deepEqual(boundsOf(visibleTarget, { ikTargets: ["missing"] }), {
     minX: -1,
     minY: -1,
     maxX: 1,

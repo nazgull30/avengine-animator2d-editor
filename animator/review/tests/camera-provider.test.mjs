@@ -527,7 +527,7 @@ test("uses mesh_json geometry for visible meshes from the real mesh fixture", as
   assertFramedInsidePadding(screenExtent(camera, points), "mesh fixture");
 });
 
-test("artwork fit includes enabled IK target nodes while document fit includes every node and ignores poles", async () => {
+test("artwork fit includes visible IK targets but ignores invisible IK nodes and poles", async () => {
   const base = JSON.parse(fs.readFileSync(FIXTURES.textured, "utf8"));
   const far = structuredClone(base);
   const targetNode = far.skeleton.nodes.find((node) => node.id === "ik_target");
@@ -535,24 +535,41 @@ test("artwork fit includes enabled IK target nodes while document fit includes e
   targetNode.local.translation = { x: 12, y: 8 };
   const farText = JSON.stringify(far);
   const farProject = projectFromText("p0", "json", farText);
-  const enabledCamera = (await computeReviewCameras({ plan: planFor(), projects: [farProject] })).p0.aim_cycle;
+  const invisibleTargetCamera = (await computeReviewCameras({ plan: planFor(), projects: [farProject] })).p0.aim_cycle;
 
-  const disabled = structuredClone(far);
-  disabled.constraints.find((constraint) => constraint.id === "upper_ik").enabled = false;
-  const disabledText = JSON.stringify(disabled);
-  const disabledProject = projectFromText("p0", "json", disabledText);
-  const disabledCamera = (await computeReviewCameras({ plan: planFor(), projects: [disabledProject] })).p0.aim_cycle;
-
-  assert.ok(enabledCamera.scale < disabledCamera.scale);
+  // The fixture's IK target has no drawn slot on its bone, so the artwork
+  // camera fits only the actual drawables even when the IK driver moves the
+  // limb toward the far target.
+  const farClip = farProject.clips[0];
+  const farTimes = sampleTimesForClip(farClip, STEP_MS);
+  const artworkPoints = clipPoints({
+    format: "json",
+    text: farText,
+    clipId: farClip.id,
+    times: farTimes,
+  });
+  assertFramedInsidePadding(screenExtent(invisibleTargetCamera, artworkPoints), "invisible IK target artwork");
   const targetWorld = { x: 12, y: 8 };
-  const targetScreen = screenExtent(enabledCamera, [targetWorld]);
-  assertFramedInsideViewportOnly(targetScreen, "enabled IK target");
-  const disabledTargetScreen = screenExtent(disabledCamera, [targetWorld]);
+  const invisibleTargetScreen = screenExtent(invisibleTargetCamera, [targetWorld]);
   assert.ok(
-    disabledTargetScreen.maxX > WIDTH - PADDING || disabledTargetScreen.minX < PADDING ||
-      disabledTargetScreen.maxY > HEIGHT - PADDING || disabledTargetScreen.minY < PADDING,
-    "disabled IK target should not be framed",
+    invisibleTargetScreen.maxX > WIDTH - PADDING || invisibleTargetScreen.minX < PADDING ||
+      invisibleTargetScreen.maxY > HEIGHT - PADDING || invisibleTargetScreen.minY < PADDING,
+    "invisible IK target should not be framed",
   );
+
+  // Once the target bone actually draws a visible slot, the same target is
+  // framed by the artwork camera.
+  const visible = structuredClone(far);
+  visible.slots.find((slot) => slot.id === "arm_slot").bone = "ik_target";
+  const visibleText = JSON.stringify(visible);
+  const visibleProject = projectFromText("p0", "json", visibleText);
+  const visibleCamera = (await computeReviewCameras({ plan: planFor(), projects: [visibleProject] })).p0.aim_cycle;
+  // Visible artwork now sits at the far target, so framing must differ from
+  // the invisible-target camera and keep the target node inside the viewport.
+  assert.notDeepEqual(visibleCamera, invisibleTargetCamera);
+  assert.ok(visibleCamera.scale < invisibleTargetCamera.scale);
+  const targetScreen = screenExtent(visibleCamera, [targetWorld]);
+  assertFramedInsideViewportOnly(targetScreen, "visible IK target");
 
   // Changing only a debug pole leaves the pose and the camera unchanged.
   const poleDoc = structuredClone(base);

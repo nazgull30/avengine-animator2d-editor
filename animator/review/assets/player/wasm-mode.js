@@ -759,7 +759,12 @@
         if (!(scaleToCanvas > 0) || !Number.isFinite(scaleToCanvas)) scaleToCanvas = 1;
         baseScale = captureCamera.scale * scaleToCanvas;
         baseOriginX = width / 2 + (captureCamera.originPx[0] - fitWidth / 2) * scaleToCanvas;
-        baseOriginY = height / 2 + (captureCamera.originPx[1] - fitHeight / 2) * scaleToCanvas;
+        // clip.camera.originPx[1] is top-origin capture pixels (screenY = originY - worldY * scale),
+        // while each renderer presentation offset is applied before the single Y flip
+        // (deviceY = height - (worldY * scale + offsetY)). Convert the origin once here so the
+        // renderer, sampled overlay, pointer hit testing, zoom and pan share one asymmetric mapping.
+        var topOriginY = height / 2 + (captureCamera.originPx[1] - fitHeight / 2) * scaleToCanvas;
+        baseOriginY = height - topOriginY;
         if (!Number.isFinite(baseScale) || baseScale <= 0) baseScale = 1;
         if (!Number.isFinite(baseOriginX)) baseOriginX = width / 2;
         if (!Number.isFinite(baseOriginY)) baseOriginY = height / 2;

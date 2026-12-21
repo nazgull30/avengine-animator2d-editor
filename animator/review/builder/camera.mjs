@@ -205,12 +205,49 @@ function includeDrawableGeometry(bounds, drawable, meshes, context) {
 }
 
 /**
+ * Node ids that carry visible artwork in one evaluated pose: every bone of a
+ * drawn, visible slot and its ancestor chain. A slot with no drawable or with
+ * `visible: false` contributes nothing.
+ */
+function visibleArtworkNodeIds(sample, slots) {
+  const nodes = Array.isArray(sample.nodes) ? sample.nodes : [];
+  const parents = new Map();
+  for (const node of nodes) {
+    if (node && typeof node.id === "string") {
+      parents.set(node.id, typeof node.parent === "string" ? node.parent : null);
+    }
+  }
+  const visibleSlotIds = new Set();
+  for (const drawable of sample.drawables ?? []) {
+    if (!drawable || typeof drawable.slot !== "string") continue;
+    const slot = slots.get(drawable.slot);
+    if (slot && slot.visible === false) continue;
+    visibleSlotIds.add(drawable.slot);
+  }
+  const ids = new Set();
+  for (const slotId of visibleSlotIds) {
+    const slot = slots.get(slotId);
+    if (!slot || typeof slot.bone !== "string" || !slot.bone) continue;
+    let current = slot.bone;
+    const guard = new Set();
+    while (typeof current === "string" && current && !guard.has(current)) {
+      guard.add(current);
+      ids.add(current);
+      current = parents.get(current) ?? null;
+    }
+  }
+  return ids;
+}
+
+/**
  * Document-space bounds of one evaluated pose.
  *
- * `artwork` frames visible drawables plus visible IK target nodes (and falls
- * back to skeleton origins when the clip has neither). `document` also unions
- * every skeleton node origin. Debug guides (poles, paths, bone sticks) and
- * hidden slots never contribute.
+ * `artwork` frames visible drawables plus IK target nodes that are visibly
+ * drawn in the pose (a visible slot bound to that bone or one of its
+ * descendants); driven-but-invisible IK nodes such as off-clip control targets
+ * are excluded. It falls back to skeleton origins when the clip has neither.
+ * `document` also unions every skeleton node origin. Debug guides (poles,
+ * paths, bone sticks) and hidden slots never contribute.
  */
 export function boundsFromPose({
   sample,
@@ -227,6 +264,7 @@ export function boundsFromPose({
   for (const slot of sample.slots ?? []) {
     if (slot && typeof slot.id === "string") slots.set(slot.id, slot);
   }
+  const visibleNodes = mode === "artwork" ? visibleArtworkNodeIds(sample, slots) : null;
   for (const drawable of sample.drawables ?? []) {
     if (!drawable) continue;
     const slot = slots.get(drawable.slot);
@@ -244,7 +282,7 @@ export function boundsFromPose({
   if (Array.isArray(ikTargets) && ikTargets.length > 0) {
     const targets = new Set(ikTargets);
     for (const node of sample.nodes ?? []) {
-      if (!node || !targets.has(node.id)) continue;
+      if (!node || !targets.has(node.id) || !visibleNodes.has(node.id)) continue;
       const world = node.world;
       if (world) targetBounds = extendPoint(targetBounds, world.tx, world.ty);
     }
