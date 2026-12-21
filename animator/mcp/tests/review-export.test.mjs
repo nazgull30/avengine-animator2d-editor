@@ -1177,3 +1177,57 @@ test("status and waited export apply the default duration page bound", async () 
     await composed.close();
   });
 });
+
+test("runtime readiness rejects empty or incomplete WASM package bytes", async () => {
+  await withRoot(async (root) => {
+    const baseAssets = (packages) => async () => ({
+      shell: "<!doctype html><html><head><!--REVIEW_STYLE--></head><body><!--REVIEW_DATA--><!--REVIEW_SCRIPT--></body></html>",
+      style: "body{}",
+      scripts: { state: "", wasmMode: "", ui: "", bootstrap: "" },
+      runtimeGlue: "(function(){})();",
+      runtime: {
+        profile: "webgpu-then-webgl2",
+        jsonAdapter: "committed-pkg",
+        packages,
+        glue: { bytes: new TextEncoder().encode("glue"), mime: "text/javascript" },
+      },
+    });
+    const cases = [
+      [
+        { id: "adapter", bytes: new Uint8Array(0) },
+        { id: "render-webgl2", bytes: new Uint8Array([1, 2, 3]) },
+      ],
+      [{ id: "adapter", bytes: new Uint8Array([1, 2, 3]) }],
+    ];
+    for (const packages of cases) {
+      let cameraCalls = 0;
+      const composed = composeReviewExport(currentOwner({ revision: 3 }), {
+        env: { AVENGINE_ANIMATOR_MCP_PROJECT_ROOT: root },
+        assets: baseAssets(packages),
+        camera: async () => {
+          cameraCalls += 1;
+          return {};
+        },
+      });
+      const caps = parse(await composed.call("animator_export_html", { operation: "capabilities" }));
+      assert.equal(caps.isError, false);
+      assert.equal(caps.body.runtime.available, false);
+      assert.equal(caps.body.runtime.code, "wasm_package_unavailable");
+      assert.deepEqual(caps.body.runtime.packages, []);
+      const exported = parse(
+        await composed.call("animator_export_html", {
+          operation: "export",
+          source: "current",
+          base_revision: 3,
+          output: "review.html",
+          wait_ms: 5000,
+        }),
+      );
+      assert.equal(exported.isError, true);
+      assert.equal(exported.body.error.code, "wasm_package_unavailable");
+      assert.equal(cameraCalls, 0);
+      await assert.rejects(stat(join(root, "review.html")));
+      await composed.close();
+    }
+  });
+});

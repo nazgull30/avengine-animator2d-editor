@@ -1137,6 +1137,57 @@ async function computeCamerasWithShared({ plan, facts, projects, owner, signal, 
   return cameras;
 }
 
+const REQUIRED_RUNTIME_PACKAGE_IDS = Object.freeze(["adapter", "render-webgl2"]);
+
+function validateRuntimePackages(runtime) {
+  if (!isPlainObject(runtime) || !Array.isArray(runtime.packages) || runtime.packages.length === 0) {
+    throw makeError("wasm_package_unavailable", "The shared review asset loader returned no WASM runtime packages", {});
+  }
+  const ids = new Set();
+  let bytes = 0;
+  for (const pkg of runtime.packages) {
+    if (!isPlainObject(pkg) || typeof pkg.id !== "string" || pkg.id.length === 0) {
+      throw makeError("wasm_package_unavailable", "A WASM runtime package has no id", {});
+    }
+    if (ids.has(pkg.id)) {
+      throw makeError("wasm_package_unavailable", `The WASM runtime package ${pkg.id} is duplicated`, {
+        packageId: pkg.id,
+      });
+    }
+    ids.add(pkg.id);
+    if (!(pkg.bytes instanceof Uint8Array) || pkg.bytes.length === 0) {
+      throw makeError("wasm_package_unavailable", `Runtime package ${pkg.id} has no bytes`, {
+        packageId: pkg.id,
+      });
+    }
+    bytes += pkg.bytes.length;
+  }
+  for (const id of REQUIRED_RUNTIME_PACKAGE_IDS) {
+    if (!ids.has(id)) {
+      throw makeError(
+        "wasm_package_unavailable",
+        `The shared review asset loader did not provide the required ${id} runtime package`,
+        { packageId: id },
+      );
+    }
+  }
+  if (runtime.glue !== undefined && runtime.glue !== null) {
+    if (
+      !isPlainObject(runtime.glue) ||
+      !(runtime.glue.bytes instanceof Uint8Array) ||
+      runtime.glue.bytes.length === 0
+    ) {
+      throw makeError(
+        "wasm_package_unavailable",
+        "The shared review asset loader returned no runtime glue bytes",
+        {},
+      );
+    }
+    bytes += runtime.glue.bytes.length;
+  }
+  return bytes;
+}
+
 async function defaultAssemble(input, context) {
   const { plan, facts, limits, signal, progress } = input;
   const { env, owner, assets, camera } = context;
@@ -1153,17 +1204,7 @@ async function defaultAssemble(input, context) {
   const loadedAssets = await loadSharedAssets({ env, limits, assets });
   throwIfAborted(signal);
   const runtime = isPlainObject(loadedAssets?.runtime) ? loadedAssets.runtime : null;
-  if (runtime === null || !Array.isArray(runtime.packages) || runtime.packages.length === 0) {
-    throw makeError("wasm_package_unavailable", "The shared review asset loader returned no WASM runtime packages", {});
-  }
-  let runtimeBytes = 0;
-  for (const pkg of runtime.packages) {
-    if (!(pkg.bytes instanceof Uint8Array)) {
-      throw makeError("wasm_package_unavailable", `Runtime package ${String(pkg.id)} has no bytes`, {});
-    }
-    runtimeBytes += pkg.bytes.length;
-  }
-  if (runtime.glue && runtime.glue.bytes instanceof Uint8Array) runtimeBytes += runtime.glue.bytes.length;
+  const runtimeBytes = validateRuntimePackages(runtime);
 
   const estimated = core.collect.estimateReview(plan, facts, { limits, runtimeBytes });
   throwIfAborted(signal);
@@ -1223,19 +1264,18 @@ async function defaultCapabilities({ env, limits, assets }) {
   try {
     const loaded = await loadSharedAssets({ env, limits, assets });
     const loadedRuntime = isPlainObject(loaded?.runtime) ? loaded.runtime : null;
-    if (loadedRuntime && Array.isArray(loadedRuntime.packages)) {
-      runtime.available = true;
-      runtime.packages = loadedRuntime.packages.map((pkg) => ({
-        id: pkg.id,
-        bytes: pkg.bytes instanceof Uint8Array ? pkg.bytes.length : 0,
-        sha256: pkg.bytes instanceof Uint8Array ? sha256Hex(pkg.bytes) : null,
-      }));
-      if (loadedRuntime.glue && loadedRuntime.glue.bytes instanceof Uint8Array) {
-        runtime.glue = {
-          bytes: loadedRuntime.glue.bytes.length,
-          sha256: sha256Hex(loadedRuntime.glue.bytes),
-        };
-      }
+    validateRuntimePackages(loadedRuntime);
+    runtime.available = true;
+    runtime.packages = loadedRuntime.packages.map((pkg) => ({
+      id: pkg.id,
+      bytes: pkg.bytes.length,
+      sha256: sha256Hex(pkg.bytes),
+    }));
+    if (loadedRuntime.glue && loadedRuntime.glue.bytes instanceof Uint8Array) {
+      runtime.glue = {
+        bytes: loadedRuntime.glue.bytes.length,
+        sha256: sha256Hex(loadedRuntime.glue.bytes),
+      };
     }
   } catch (error) {
     const body = reviewErrorBody(error);
