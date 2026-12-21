@@ -919,3 +919,50 @@ test("overwrite false publication refuses a concurrently created target without 
     assert.ok(!(await readdir(root)).some((name) => name.endsWith(".tmp")));
   });
 });
+
+test("clip still metadata reacts to every animation-bearing track kind", async () => {
+  await withRoot(async (root) => {
+    const document = {
+      schema_version: 8,
+      name: "Track Rig",
+      clips: [
+        { id: "empty", duration_s: 1, looping: false },
+        { id: "mesh", duration_s: 1, mesh_deform_tracks: [{ attachment: "a", keys: [] }] },
+        { id: "color", duration_s: 1, color_tracks: [{ slot: "s", layer: 0, keys: [] }] },
+        { id: "influence", duration_s: 1, influence_tracks: [{ constraint: "c", keys: [] }] },
+        { id: "path", duration_s: 1, path_tracks: [{ constraint: "c", keys: [] }] },
+        { id: "events", duration_s: 1, events: [{ time_s: 0.5, name: "hit" }] },
+        { id: "timemap", duration_s: 1, time_map: { points: [] } },
+      ],
+      textures: {},
+    };
+    const assembler = fakeAssembler();
+    const composed = composeReviewExport(currentOwner({ revision: 3, document }), {
+      env: { AVENGINE_ANIMATOR_MCP_PROJECT_ROOT: root },
+      assemble: assembler.assemble,
+    });
+    const result = parse(
+      await composed.call("animator_export_html", {
+        operation: "export",
+        source: "current",
+        base_revision: 3,
+        output: "review.html",
+        wait_ms: 5000,
+      }),
+    );
+    assert.equal(result.isError, false, JSON.stringify(result.body));
+    const stills = Object.fromEntries(
+      assembler.calls[0].input.facts.projects[0].clips.map((clip) => [clip.id, clip.still]),
+    );
+    assert.deepEqual(stills, {
+      empty: true,
+      mesh: false,
+      color: false,
+      influence: false,
+      path: false,
+      events: false,
+      timemap: false,
+    });
+    await composed.close();
+  });
+});

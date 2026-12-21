@@ -508,10 +508,19 @@ function extractClips(document) {
     seen.add(clip.id);
     const durationS = typeof clip.duration_s === "number" && Number.isFinite(clip.duration_s) ? clip.duration_s : 0;
     const durationMs = Math.max(0, Math.round(durationS * 1000));
+    const animationArrays = [
+      "transform_tracks",
+      "attachment_tracks",
+      "draw_order_tracks",
+      "influence_tracks",
+      "mesh_deform_tracks",
+      "color_tracks",
+      "path_tracks",
+      "events",
+    ];
     const hasTracks =
-      (Array.isArray(clip.transform_tracks) && clip.transform_tracks.length > 0) ||
-      (Array.isArray(clip.attachment_tracks) && clip.attachment_tracks.length > 0) ||
-      (Array.isArray(clip.draw_order_tracks) && clip.draw_order_tracks.length > 0);
+      animationArrays.some((key) => Array.isArray(clip[key]) && clip[key].length > 0) ||
+      (clip.time_map !== undefined && clip.time_map !== null);
     clips.push({
       id: clip.id,
       label: typeof clip.name === "string" && clip.name.length > 0 ? clip.name : clip.id,
