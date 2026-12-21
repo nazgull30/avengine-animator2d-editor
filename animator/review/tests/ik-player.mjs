@@ -6,11 +6,13 @@
 // Exercises the live WASM player with a real textured rig that has an enabled
 // IK constraint and a skinned mesh: sampled bone/mesh/IK overlays, mouse and
 // touch target dragging, reset, camera transforms, playback and clip/project
-// switching. Uses the committed JSON adapter and the working WebGL2 package in
-// runs/offline-wasm-proof/pkg-webgl (no build step, no network).
+// switching. Uses the committed JSON adapter and the production-discovered
+// WebGL2 package (animator/editor/dist/webgl2 then
+// animator/crates/wasm-render/pkg-webgl; optional
+// AVENGINE_ANIMATOR_REVIEW_WEBGL2_PACKAGE or legacy
+// AVENGINE_ANIMATOR_REVIEW_RENDER_PKG override; no build step, no network).
 
 import { createHash } from "node:crypto";
-import { existsSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
@@ -18,9 +20,9 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { inflateSync } from "node:zlib";
 
 import { assembleReviewHtml } from "../builder/assemble-html.mjs";
-import { buildRuntimeScript } from "../builder/wasm-inline.mjs";
 import { Animator as NodeAnimator, initSync as initNodeAdapter } from "../../crates/wasm/pkg/avengine_animator_wasm.js";
 import { boundsFromPose } from "../builder/camera.mjs";
+import { loadTestReviewAssets, rendererPackageFromAssets } from "./webgl2-package.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(HERE, "../../..");
@@ -53,27 +55,6 @@ async function readText(relative) {
 
 async function readBytes(relative) {
   return readFile(join(ROOT, relative));
-}
-
-function findRendererPackage() {
-  const override = process.env.AVENGINE_ANIMATOR_REVIEW_RENDER_PKG;
-  const candidates = [
-    override,
-    "runs/offline-wasm-proof/pkg-webgl",
-    "animator/crates/wasm-render/pkg-webgl",
-    "runs/wasm-render-webgl",
-    "animator/crates/wasm-render/pkg",
-  ].filter(Boolean);
-  for (const candidate of candidates) {
-    const dir = resolve(ROOT, candidate);
-    if (
-      existsSync(join(dir, "avengine_animator_wasm_render.js")) &&
-      existsSync(join(dir, "avengine_animator_wasm_render_bg.wasm"))
-    ) {
-      return dir;
-    }
-  }
-  return null;
 }
 
 function payloadTag(id, bytes) {
@@ -316,21 +297,19 @@ const docP1 = buildDocument({ withIk: false, withMesh: false, name: "Plain Textu
 const docP0Bytes = new TextEncoder().encode(JSON.stringify(docP0));
 const docP1Bytes = new TextEncoder().encode(JSON.stringify(docP1));
 
-const wasmModeSource = await readText("animator/review/assets/player/wasm-mode.js");
-const adapterGlue = await readText("animator/crates/wasm/pkg/avengine_animator_wasm.js");
-const adapterWasm = await readBytes("animator/crates/wasm/pkg/avengine_animator_wasm_bg.wasm");
-const rendererDir = findRendererPackage();
-if (!rendererDir) {
-  console.error("failed: no WebGL2 wasm-render package found; expected runs/offline-wasm-proof/pkg-webgl");
+let assets;
+try {
+  assets = await loadTestReviewAssets({ env: process.env });
+} catch (error) {
+  console.error(`failed: ${error?.message || error}`);
   process.exit(1);
 }
-const rendererGlue = await readFile(join(rendererDir, "avengine_animator_wasm_render.js"), "utf8");
-const rendererWasm = await readFile(join(rendererDir, "avengine_animator_wasm_render_bg.wasm"));
 
-const runtimeScript = buildRuntimeScript({
-  adapter: { key: "json-adapter", glueSource: adapterGlue },
-  renderer: { key: "render-webgl2", glueSource: rendererGlue },
-});
+const wasmModeSource = assets.scripts.wasmMode;
+const adapterWasm = await readBytes("animator/crates/wasm/pkg/avengine_animator_wasm_bg.wasm");
+const rendererWasm = rendererPackageFromAssets(assets).bytes;
+
+const runtimeScript = assets.runtimeGlue;
 
 const captureWidth = 480;
 const captureHeight = 360;
@@ -615,13 +594,6 @@ const ASSEMBLED_PATH = join(OUT_DIR, "ik-assembled.html");
 await mkdir(OUT_DIR, { recursive: true });
 await writeFile(DIRECT_PATH, buildDirectHtml());
 
-const [shellHtml, deckCss, stateSource, uiSource, bootstrapSource] = await Promise.all([
-  readText("animator/review/assets/shell.html"),
-  readText("animator/review/assets/deck.css"),
-  readText("animator/review/assets/player/state.js"),
-  readText("animator/review/assets/player/ui.js"),
-  readText("animator/review/assets/player/bootstrap.js"),
-]);
 const assembled = assembleReviewHtml({
   deck,
   payloads: deck.payloads.map((meta) => ({
@@ -631,15 +603,10 @@ const assembled = assembleReviewHtml({
     bytes: payloadMap.get(meta.id),
   })),
   assets: {
-    shell: shellHtml,
-    style: deckCss,
+    shell: assets.shell,
+    style: assets.style,
     runtimeGlue: runtimeScript,
-    scripts: {
-      state: stateSource,
-      wasmMode: wasmModeSource,
-      ui: uiSource,
-      bootstrap: bootstrapSource,
-    },
+    scripts: assets.scripts,
   },
 });
 await writeFile(ASSEMBLED_PATH, assembled.html);

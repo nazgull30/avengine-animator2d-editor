@@ -1,18 +1,18 @@
 #!/usr/bin/env node
 // Live WebGL2 Review Player browser check.
 //
-//   NODE_PATH=<playwright-modules> node animator/review/tests/live-player.mjs
+//   NODE_PATH=<playwright-modules> node animator/review/tests/live-player.mjs [outDir]
 //   (optional CHROMIUM_PATH override, PLAYWRIGHT_BROWSERS_PATH respected)
 //
 // Generates a self-contained file:// HTML from the real production player
-// script and wasm-inline builder, using the committed JSON adapter and a built
-// wasm-render WebGL2 package (AVENGINE_ANIMATOR_REVIEW_RENDER_PKG or the usual
-// build/output directories) plus the Fabric example. Verifies offline WebGL2 textured playback, pose changes, camera
+// script and wasm-inline builder, using the committed JSON adapter and the
+// production-discovered WebGL2 package (animator/editor/dist/webgl2 then
+// animator/crates/wasm-render/pkg-webgl; optional AVENGINE_ANIMATOR_REVIEW_WEBGL2_PACKAGE
+// or legacy AVENGINE_ANIMATOR_REVIEW_RENDER_PKG override) plus the Fabric example. Verifies offline WebGL2 textured playback, pose changes, camera
 // zoom/pan/reset, resize, JSON and RON document loading, failure cleanup,
 // abort/dispose and canvas reuse. No external publication or network access.
 
 import { createHash } from "node:crypto";
-import { existsSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
@@ -21,11 +21,12 @@ import vm from "node:vm";
 import { inflateSync } from "node:zlib";
 
 import { assembleReviewHtml } from "../builder/assemble-html.mjs";
-import { buildRuntimeScript, transformWasmGlue } from "../builder/wasm-inline.mjs";
+import { transformWasmGlue } from "../builder/wasm-inline.mjs";
+import { loadTestReviewAssets, rendererPackageFromAssets } from "./webgl2-package.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(HERE, "../../..");
-const OUT_DIR = join(ROOT, "runs/live-player");
+const OUT_DIR = resolve(process.argv[2] || join(ROOT, "runs/live-player"));
 const HTML_PATH = join(OUT_DIR, "live-player.html");
 const EVIDENCE_NAME = "live-player-receipt.json";
 const ASSEMBLED_PATH = join(OUT_DIR, "assembled.html");
@@ -234,41 +235,23 @@ function assertCheck(condition, message) {
 // ---------------------------------------------------------------------------
 // Build the standalone HTML fixture.
 
-function findRendererPackage() {
-  const override = process.env.AVENGINE_ANIMATOR_REVIEW_RENDER_PKG;
-  const candidates = [override, "runs/offline-wasm-proof/pkg-webgl", "animator/crates/wasm-render/pkg-webgl", "runs/wasm-render-webgl", "animator/crates/wasm-render/pkg"].filter(Boolean);
-  for (const candidate of candidates) {
-    const dir = resolve(ROOT, candidate);
-    if (
-      existsSync(join(dir, "avengine_animator_wasm_render.js")) &&
-      existsSync(join(dir, "avengine_animator_wasm_render_bg.wasm"))
-    ) {
-      return dir;
-    }
-  }
-  return null;
-}
-
-const wasmModeSource = await readText("animator/review/assets/player/wasm-mode.js");
-const adapterGlue = await readText("animator/crates/wasm/pkg/avengine_animator_wasm.js");
-const adapterWasm = await readBytes("animator/crates/wasm/pkg/avengine_animator_wasm_bg.wasm");
-const rendererDir = findRendererPackage();
-if (!rendererDir) {
-  console.error(
-    "failed: no built wasm-render WebGL2 package found; build animator/crates/wasm-render with build-webgl.sh or set AVENGINE_ANIMATOR_REVIEW_RENDER_PKG",
-  );
+let assets;
+try {
+  assets = await loadTestReviewAssets({ env: process.env });
+} catch (error) {
+  console.error(`failed: ${error?.message || error}`);
   process.exit(1);
 }
-const rendererGlue = await readFile(join(rendererDir, "avengine_animator_wasm_render.js"), "utf8");
-const rendererWasm = await readFile(join(rendererDir, "avengine_animator_wasm_render_bg.wasm"));
+
+const wasmModeSource = assets.scripts.wasmMode;
+const adapterGlue = await readText("animator/crates/wasm/pkg/avengine_animator_wasm.js");
+const adapterWasm = await readBytes("animator/crates/wasm/pkg/avengine_animator_wasm_bg.wasm");
+const rendererWasm = rendererPackageFromAssets(assets).bytes;
 const ronText = await readText("examples/fabric/animator.ron");
 const jsonText = await makeJsonDocument(adapterGlue, adapterWasm, ronText);
 const fabricPng = await readBytes("examples/fabric/parts/fabric.png");
 
-const runtimeScript = buildRuntimeScript({
-  adapter: { key: "json-adapter", glueSource: adapterGlue },
-  renderer: { key: "render-webgl2", glueSource: rendererGlue },
-});
+const runtimeScript = assets.runtimeGlue;
 
 const captureWidth = 640;
 const captureHeight = 480;
@@ -526,13 +509,6 @@ await writeFile(HTML_PATH, html);
 
 // Also assemble the full production player (shell + CSS + state/ui/bootstrap) with
 // the shared builder, so the live mode is checked through the real UI path.
-const [shellHtml, deckCss, stateSource, uiSource, bootstrapSource] = await Promise.all([
-  readText("animator/review/assets/shell.html"),
-  readText("animator/review/assets/deck.css"),
-  readText("animator/review/assets/player/state.js"),
-  readText("animator/review/assets/player/ui.js"),
-  readText("animator/review/assets/player/bootstrap.js"),
-]);
 const payloadBytes = new Map([
   ["p0-doc", documentPayload],
   ["p1-doc", jsonPayload],
@@ -549,15 +525,10 @@ const assembled = assembleReviewHtml({
     bytes: payloadBytes.get(meta.id),
   })),
   assets: {
-    shell: shellHtml,
-    style: deckCss,
+    shell: assets.shell,
+    style: assets.style,
     runtimeGlue: runtimeScript,
-    scripts: {
-      state: stateSource,
-      wasmMode: wasmModeSource,
-      ui: uiSource,
-      bootstrap: bootstrapSource,
-    },
+    scripts: assets.scripts,
   },
 });
 await writeFile(ASSEMBLED_PATH, assembled.html);

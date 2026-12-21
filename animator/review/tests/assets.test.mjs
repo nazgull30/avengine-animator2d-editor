@@ -1,11 +1,13 @@
 // Node checks for the live Rust WASM Review Player asset packaging.
 //
 // These tests use the real committed player files, the real committed JSON
-// adapter package and the real WebGL2 package from
-// `runs/offline-wasm-proof/pkg-webgl` through the explicit trusted host
-// override. Product discovery itself is guarded against any `runs/` dependency.
+// adapter package and the real WebGL2 package from the documented production
+// build outputs (preferring the official wasm-render pkg-webgl when present)
+// through production discovery or an explicit trusted host override. Product
+// discovery itself is guarded against any `runs/` dependency.
 
 import assert from "node:assert/strict";
+import { existsSync } from "node:fs";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -22,6 +24,16 @@ import {
 } from "../builder/assets.mjs";
 import { REVIEW_WEBGL2_PACKAGE_ENV, loadReviewAssets } from "../builder/assets.node.mjs";
 import { RUNTIME_GLOBAL } from "../builder/wasm-inline.mjs";
+import {
+  LEGACY_WEBGL2_PACKAGE_ENV,
+  OFFICIAL_WEBGL2_DIR,
+  PRODUCTION_WEBGL2_DIRS,
+  loadTestReviewAssets,
+  normalizeTestReviewEnv,
+  requireTestWebgl2Dir,
+  resolveProductionWebgl2Dir,
+  resolveTestWebgl2Dir,
+} from "./webgl2-package.mjs";
 import { normalizeReviewRequest, resolveReviewProjects, estimateReview } from "../builder/collect.mjs";
 import { buildReviewDeck } from "../builder/manifest.mjs";
 import { assembleReviewHtml } from "../builder/assemble-html.mjs";
@@ -29,8 +41,23 @@ import { sha256Hex } from "../core/sha256.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(HERE, "../../..");
-const PROOF_PKG = join(ROOT, "runs/offline-wasm-proof/pkg-webgl");
 const COMMITTED_ADAPTER_DIR = join(ROOT, "animator/crates/wasm/pkg");
+
+function hasPackage(directory) {
+  return (
+    existsSync(join(directory, "avengine_animator_wasm_render.js")) &&
+    existsSync(join(directory, "avengine_animator_wasm_render_bg.wasm"))
+  );
+}
+
+function testPackageDir() {
+  return requireTestWebgl2Dir({ env: process.env, root: ROOT });
+}
+
+function explicitPackageDir() {
+  const official = join(ROOT, OFFICIAL_WEBGL2_DIR);
+  return hasPackage(official) ? official : testPackageDir();
+}
 
 function runGlue(source) {
   const sandbox = { WebAssembly, TextDecoder, TextEncoder, console };
@@ -44,7 +71,8 @@ function bytesEqual(actual, expected) {
 }
 
 test("loadReviewAssets loads the committed player, JSON adapter and real WebGL2 package", async () => {
-  const assets = await loadReviewAssets({ env: { [REVIEW_WEBGL2_PACKAGE_ENV]: PROOF_PKG } });
+  const packageDir = explicitPackageDir();
+  const assets = await loadReviewAssets({ env: { [REVIEW_WEBGL2_PACKAGE_ENV]: packageDir } });
 
   assert.equal(assets.runtime.profile, "webgpu-then-webgl2");
   assert.equal(assets.runtime.jsonAdapter, "committed-pkg");
@@ -57,7 +85,7 @@ test("loadReviewAssets loads the committed player, JSON adapter and real WebGL2 
 
   const adapterWasm = await readFile(join(COMMITTED_ADAPTER_DIR, "avengine_animator_wasm_bg.wasm"));
   const rendererWasm = await readFile(
-    join(PROOF_PKG, "avengine_animator_wasm_render_bg.wasm"),
+    join(packageDir, "avengine_animator_wasm_render_bg.wasm"),
   );
   assert.equal(bytesEqual(assets.runtime.packages[0].bytes, adapterWasm), true);
   assert.equal(bytesEqual(assets.runtime.packages[1].bytes, rendererWasm), true);
@@ -93,11 +121,12 @@ test("loadReviewAssets loads the committed player, JSON adapter and real WebGL2 
 });
 
 test("shared host loader fetches only the manifest, glue and wasm through injected fetch", async () => {
+  const packageDir = testPackageDir();
   const glue = await readFile(
-    join(PROOF_PKG, "avengine_animator_wasm_render.js"),
+    join(packageDir, "avengine_animator_wasm_render.js"),
     "utf8",
   );
-  const wasm = await readFile(join(PROOF_PKG, "avengine_animator_wasm_render_bg.wasm"));
+  const wasm = await readFile(join(packageDir, "avengine_animator_wasm_render_bg.wasm"));
   const requests = [];
   const fetchImpl = async (url, init) => {
     requests.push({ url: String(url), cache: init?.cache });
@@ -219,10 +248,63 @@ test("product asset discovery contains no runs/ path dependency", async () => {
   assert.equal(/\bruns\//.test(source), false);
   assert.match(source, /animator\/editor\/dist\/webgl2/);
   assert.match(source, /animator\/crates\/wasm-render\/pkg-webgl/);
+
+  const helper = await readFile(join(ROOT, "animator/review/tests/webgl2-package.mjs"), "utf8");
+  assert.equal(/\bruns\//.test(helper), false);
+  assert.equal(/offline-wasm-proof/.test(helper), false);
+  assert.match(helper, /animator\/crates\/wasm-render\/pkg-webgl/);
+  for (const relative of [
+    "animator/review/tests/live-player.mjs",
+    "animator/review/tests/ik-player.mjs",
+    "animator/review/tests/webgl2-unavailable.mjs",
+  ]) {
+    const text = await readFile(join(ROOT, relative), "utf8");
+    assert.equal(/offline-wasm-proof/.test(text), false, `${relative} must not reference the old runs fixture`);
+    assert.equal(/runs\/offline-wasm-proof/.test(text), false, `${relative} must not reference the old runs fixture`);
+  }
+});
+
+test("production discovery loads a real built WebGL2 package without overrides", async () => {
+  const productionDir = resolveProductionWebgl2Dir(ROOT);
+  assert.ok(
+    productionDir,
+    `no built WebGL2 package found under ${PRODUCTION_WEBGL2_DIRS.join(" or ")}; build animator/crates/wasm-render/pkg-webgl or animator/editor/dist/webgl2`,
+  );
+  assert.equal(resolveTestWebgl2Dir({ env: {}, root: ROOT }), productionDir);
+
+  const assets = await loadReviewAssets({ env: {} });
+  const renderer = assets.runtime.packages.find((pkg) => pkg.id === "render-webgl2");
+  assert.ok(renderer, "production load must include the WebGL2 renderer package");
+  const expected = await readFile(join(productionDir, "avengine_animator_wasm_render_bg.wasm"));
+  assert.equal(bytesEqual(renderer.bytes, expected), true);
+  const expectedGlue = await readFile(join(productionDir, "avengine_animator_wasm_render.js"), "utf8");
+  assert.match(assets.runtimeGlue, /ReviewPlayerRuntime/);
+  assert.ok(expectedGlue.trim().length > 0);
+});
+
+test("test package helper accepts explicit overrides and maps the legacy env name", async () => {
+  const explicit = explicitPackageDir();
+  assert.equal(
+    resolveTestWebgl2Dir({ env: { [REVIEW_WEBGL2_PACKAGE_ENV]: explicit }, root: ROOT }),
+    resolve(explicit),
+  );
+  assert.equal(
+    resolveTestWebgl2Dir({ env: { [LEGACY_WEBGL2_PACKAGE_ENV]: explicit }, root: ROOT }),
+    resolve(explicit),
+  );
+  assert.equal(
+    normalizeTestReviewEnv({ [LEGACY_WEBGL2_PACKAGE_ENV]: explicit })[REVIEW_WEBGL2_PACKAGE_ENV],
+    explicit,
+  );
+  const loaded = await loadTestReviewAssets({ env: { [LEGACY_WEBGL2_PACKAGE_ENV]: explicit } });
+  assert.deepEqual(
+    loaded.runtime.packages.map((pkg) => pkg.id),
+    ["adapter", "render-webgl2"],
+  );
 });
 
 test("loaded assets build and assemble a real deck with no duplicate payloads", async () => {
-  const assets = await loadReviewAssets({ env: { [REVIEW_WEBGL2_PACKAGE_ENV]: PROOF_PKG } });
+  const assets = await loadReviewAssets({ env: { [REVIEW_WEBGL2_PACKAGE_ENV]: explicitPackageDir() } });
   const documentText = JSON.stringify({ format: "animator", version: 6, name: "Hero" }) + "\n";
   const plan = normalizeReviewRequest({
     mode: "wasm",
