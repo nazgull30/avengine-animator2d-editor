@@ -4475,3 +4475,222 @@ assemble })`; the default adapter calls the shared `animator/review/core` and
 `animator/review/builder` modules and expects the shared asset-loader and
 camera-provider interfaces those modules expose. Focused coverage lives in
 `tests/review-export.test.mjs` alongside the protocol-surface checks.
+
+### Verified examples
+
+`node --test animator/mcp/tests/standalone-review-html.mjs` drives the real
+`server.mjs` over the standard stdio text client with the repository projects
+and textures below `AVENGINE_ANIMATOR_MCP_PROJECT_ROOT` and the working prebuilt
+WebGL2 package injected through the trusted host override
+`AVENGINE_ANIMATOR_REVIEW_WEBGL2_PACKAGE=runs/offline-wasm-proof/pkg-webgl`.
+It covers capabilities discovery, a current dirty snapshot, selected clips in
+two ordered projects, auto-fit cameras, status, paged results, hash checks,
+cancellation, refusals and preservation. The verified outputs and compact
+receipts are saved in `runs/review-mcp/`:
+`capabilities.json`, `current-dirty.html`, `current-dirty.result.json`,
+`two-projects.html` and `two-projects.result.json`.
+
+#### Discovery
+
+```json
+{"operation": "capabilities"}
+```
+
+The verified reply has no side effects, names no absolute project root, and
+reports the live-WASM-only modes, exact resolved limits, write state, the
+extractability warning and the real embedded package hashes (full reply in
+`runs/review-mcp/capabilities.json`):
+
+```json
+{
+  "ok": true,
+  "tool": "animator_export_html",
+  "operations": ["capabilities", "export", "status", "cancel", "result"],
+  "modes": {"interactive": true, "gif": false, "wasmAlias": "interactive"},
+  "write": {"enabled": true, "configured": true, "strictScopedEditing": false},
+  "warnings": [{
+    "code": "interactive_extractable",
+    "message": "Interactive review HTML embeds rig data and textures that recipients can extract."
+  }],
+  "runtime": {
+    "profile": "webgpu-then-webgl2",
+    "webgl2Required": true,
+    "packages": [
+      {"id": "adapter", "bytes": 8238732, "sha256": "5b3bdf0f44fa84f8da1232770c09b13508d7127c7f6a614d27f31d12f89b5991"},
+      {"id": "render-webgl2", "bytes": 6591928, "sha256": "ec0a2f61a63b38884e92f1c06f2f6e23ca6d5f03c2bfd58d59cc45e01124d064"}
+    ],
+    "available": true
+  }
+}
+```
+
+#### Current dirty snapshot
+
+After `animator_project { operation: "open", path: "examples/fabric/animator.ron" }`
+returns revision `0`, one patch sets the root node's local translation to
+`{ x: 25, y: 0 }` and produces revision `1`. The export below uses the `wasm`
+alias, selected clips with labels/holds/looping and an explicit fixed camera:
+
+```json
+{
+  "operation": "export",
+  "source": "current",
+  "mode": "wasm",
+  "base_revision": 1,
+  "clips": [
+    {"id": "breeze", "label": "Breeze dirty", "holdMs": 125, "looping": false},
+    {"id": "gust", "label": "Gust dirty", "holdMs": 0, "looping": true}
+  ],
+  "title": "Current dirty snapshot",
+  "capture": {
+    "width": 640, "height": 480, "fps": 10,
+    "camera": {"scope": "clip", "fit": "explicit", "explicit": {"scale": 1.5, "originPx": [320, 240]}}
+  },
+  "output": "runs/review-mcp/current-dirty.html",
+  "overwrite": true,
+  "wait_ms": 60000
+}
+```
+
+The verified compact reply (excerpt; full receipt in
+`runs/review-mcp/current-dirty.result.json`):
+
+```json
+{
+  "ok": true,
+  "state": "done",
+  "mode": "interactive",
+  "output": {
+    "path": "runs/review-mcp/current-dirty.html",
+    "bytes": 20448240,
+    "sha256": "1ea4249bb699764d674df6d37bc30290ed76dc999c18416d4960565e4fbeb05a"
+  },
+  "projects": [{
+    "id": "p0", "name": "Fabric", "revision": 1, "clipCount": 2, "textures": 1,
+    "documentSha256": "7e5cd733033d4dcd605a153ecf706cbd70ce012fe59cdba272427e032a6ef3a9"
+  }],
+  "counts": {"projects": 1, "clips": 2, "frames": 0, "textures": 1},
+  "capture": {"width": 640, "height": 480, "fps": 10, "stepMs": 100, "camera": {"scope": "clip", "fit": "explicit", "paddingPx": 16, "explicit": {"scale": 1.5, "originPx": [320, 240]}}},
+  "durations": [{
+    "projectId": "p0", "clipId": "breeze", "label": "Breeze dirty",
+    "durationMs": 2000, "holdMs": 125, "looping": false, "still": false,
+    "camera": {"scale": 1.5, "originPx": [320, 240]}
+  }],
+  "runtime": {"profile": "webgpu-then-webgl2", "jsonAdapter": "committed-pkg", "packages": ["adapter", "render-webgl2"], "glue": "rt-glue-js"}
+}
+```
+
+The published file matches `output.bytes` and its SHA-256, embeds the patched
+`p0-doc` JSON whose root translation is `25`, keeps every payload digest
+matching, leaves `examples/fabric/animator.ron` unchanged on disk and leaves
+the session dirty at revision `1` with `saved_revision: 0`. A stale
+`base_revision: 0` in the same state answers `stale_revision` with
+`expected: 0`, `actual: 1` and writes nothing.
+
+#### Selected clips across two ordered projects
+
+```json
+{
+  "operation": "export",
+  "source": "projects",
+  "mode": "interactive",
+  "projects": [
+    {
+      "path": "examples/ribbon/animator.ron", "id": "ribbon", "name": "Ribbon",
+      "clips": [{"id": "travel", "label": "Travel review", "holdMs": 200, "looping": false}]
+    },
+    {
+      "path": "examples/fabric/animator.ron", "id": "fabric", "name": "Fabric",
+      "clips": [{"id": "gust", "label": "Gust review", "holdMs": 150, "looping": false}, "breeze"]
+    }
+  ],
+  "title": "Review acceptance",
+  "language": "ru",
+  "background": "#101820",
+  "capture": {"width": 640, "height": 480, "fps": 10, "camera": {"scope": "project", "fit": "artwork"}},
+  "player": {"defaultProject": "fabric", "defaultClip": "gust", "loopDefault": false},
+  "output": "runs/review-mcp/two-projects.html",
+  "overwrite": true,
+  "wait_ms": 0
+}
+```
+
+The immediate reply is `{ "ok": true, "job_id": "rv-...", "state":
+"running", "progress": ... }`. Calling `status` with that `job_id` and
+`wait_ms: 90000` reached `done`; its compact result is saved in
+`runs/review-mcp/two-projects.result.json` and matches:
+
+```json
+{
+  "ok": true,
+  "job_id": "rv-8bc215d68fb6cc9e83",
+  "state": "done",
+  "result": {
+    "format": "avengine.animator.review",
+    "version": 1,
+    "mode": "interactive",
+    "output": {
+      "path": "runs/review-mcp/two-projects.html",
+      "bytes": 20476882,
+      "sha256": "b4bf03166a9b510e36789324ea14ad8b54de18671a80685b7fff80bd7d8fd247"
+    },
+    "projects": [
+      {"id": "ribbon", "name": "Ribbon", "revision": 0, "clipCount": 1, "textures": 3,
+       "documentSha256": "ebbaf32b5c3d8b85e6067dbb9ec61d4a2b6a2cb87ffecb0f2b86d68089cf567e"},
+      {"id": "fabric", "name": "Fabric", "revision": 0, "clipCount": 2, "textures": 1,
+       "documentSha256": "187e8bb0b8e8ad336ccd347d77a9d96b072c485ae55a261c1488cc7b319ffbbf"}
+    ],
+    "counts": {"projects": 2, "clips": 3, "frames": 0, "textures": 4},
+    "capture": {"width": 640, "height": 480, "fps": 10, "stepMs": 100, "camera": {"scope": "project", "fit": "artwork", "paddingPx": 16, "explicit": null}}
+  }
+}
+```
+
+The embedded deck keeps project order `ribbon` then `fabric`, clip order
+`travel`, `gust`, `breeze`, the labels and holds above and one auto-fit camera
+for every fabric clip because `scope` is `project`. The file bytes match the
+returned size and SHA-256, every embedded payload digest matches its bytes and
+no compact result contains HTML, base64 or the configured root. `result` pages
+the durations without payloads:
+
+```json
+{"operation": "result", "job_id": "rv-8bc215d68fb6cc9e83", "cursor": 0, "limit": 1}
+```
+
+answers a one-entry page whose `durationPage` is
+`{ "cursor": 0, "limit": 1, "total": 3, "nextCursor": 1 }`; `cursor: 1`
+returns `gust` with `nextCursor: 2`, and `cursor: 2` returns `breeze` with
+`nextCursor: null`.
+
+#### Cancellation, refusals and preservation
+
+Starting the same export for `examples/mix-and-match/animator.ron` with
+`wait_ms: 0` over an existing target and immediately cancelling returns:
+
+```json
+{"operation": "cancel", "job_id": "rv-be725eb0fc86a426ab"}
+```
+
+```json
+{"ok": true, "job_id": "rv-be725eb0fc86a426ab", "state": "cancelled", "cancelled": true}
+```
+
+A repeated cancel is idempotent, `status` reports `state: "cancelled"` with
+`error.code: "cancelled"`, the previous target keeps its original bytes and no
+temporary staging file remains. Refusals keep the same preservation contract:
+
+```json
+{"operation": "export", "source": "projects", "mode": "gif", "projects": [{"path": "examples/fabric/animator.ron"}], "output": "runs/review-mcp/.tmp/out.html", "overwrite": true, "wait_ms": 60000}
+```
+
+answers `isError: true` with
+`{ "ok": false, "error": { "code": "unsupported_mode", "message": "Unsupported review mode: gif. Only live WASM (interactive) is supported", "mode": "gif" } }`.
+A missing declared texture answers a failed job with `error.code:
+"missing_texture"`, `projectId: "p0"` and `asset: "fabric"`; an existing
+target without `overwrite: true` answers `target_exists` before any job
+starts; a stale current revision answers `stale_revision`; and with
+`AVENGINE_ANIMATOR_MCP_SCOPED_EDITING=1` `capabilities` reports
+`write.enabled: false` with `code: "unscoped_write"` and `export` refuses
+with `unscoped_write` before creating a job. In every refusal and in
+cancellation the previous target and the real input files stay byte-identical
+and no staging file is left behind.
