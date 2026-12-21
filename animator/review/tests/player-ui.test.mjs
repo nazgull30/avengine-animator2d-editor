@@ -95,6 +95,87 @@ async function clickProject(page, projectId) {
   await page.locator(`[data-project-id="${projectId}"]`).click();
 }
 
+async function settleViewport(page, width, height) {
+  await page.setViewportSize({ width, height });
+  await page.waitForFunction(({ width, height }) => window.innerWidth === width && window.innerHeight === height, { width, height });
+  await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  await page.waitForTimeout(60);
+}
+
+async function transportLayout(page) {
+  return page.evaluate(() => {
+    const actions = {};
+    for (const action of ["prev", "play", "next", "restart"]) {
+      const el = document.querySelector(`[data-action="${action}"]`);
+      el.scrollIntoView({ block: "center", inline: "center" });
+      const rect = el.getBoundingClientRect();
+      const top = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
+      actions[action] = {
+        hitSelf: Boolean(top && top.closest(`[data-action="${action}"]`)),
+        target: top ? top.tagName + "." + (typeof top.className === "string" ? top.className : "") : null,
+        width: rect.width,
+        height: rect.height
+      };
+    }
+    window.scrollTo(0, 0);
+    const rectOf = (selector) => {
+      const rect = document.querySelector(selector).getBoundingClientRect();
+      return { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom, width: rect.width, height: rect.height };
+    };
+    const transport = rectOf(".review-transport");
+    const time = rectOf("[data-review-time]");
+    const overlap = !(transport.right <= time.left || time.right <= transport.left || transport.bottom <= time.top || time.bottom <= transport.top);
+    return {
+      innerWidth: window.innerWidth,
+      innerHeight: window.innerHeight,
+      scrollWidth: document.documentElement.scrollWidth,
+      actions,
+      transportTimeOverlap: overlap,
+      transport,
+      time
+    };
+  });
+}
+
+async function assertTransportLayout(page, label) {
+  const layout = await transportLayout(page);
+  assert.equal(layout.transportTimeOverlap, false, `${label}: transport overlaps time output (${JSON.stringify(layout)})`);
+  assert.ok(layout.scrollWidth <= layout.innerWidth + 1, `${label}: horizontal overflow ${layout.scrollWidth} > ${layout.innerWidth}`);
+  for (const action of ["prev", "play", "next", "restart"]) {
+    assert.equal(layout.actions[action].hitSelf, true, `${label}: ${action} hit target is ${layout.actions[action].target}`);
+  }
+  return layout;
+}
+
+async function exerciseTransport(page, press, label) {
+  let snap = await stateOf(page);
+  if (snap.playing) {
+    await press('[data-action="play"]');
+    assert.equal((await stateOf(page)).playing, false, `${label}: play button should pause`);
+  }
+  await page.evaluate(() => {
+    const scrub = document.querySelector("[data-review-scrub]");
+    scrub.value = "100";
+    scrub.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  assert.equal((await stateOf(page)).timeMs, 100, `${label}: seek`);
+  await press('[data-action="next"]');
+  assert.equal((await stateOf(page)).timeMs, 120, `${label}: next`);
+  await press('[data-action="prev"]');
+  assert.equal((await stateOf(page)).timeMs, 100, `${label}: prev`);
+  await press('[data-action="play"]');
+  snap = await stateOf(page);
+  assert.equal(snap.playing, true, `${label}: play toggles on`);
+  await press('[data-action="play"]');
+  assert.equal((await stateOf(page)).playing, false, `${label}: play toggles off`);
+  await press('[data-action="restart"]');
+  snap = await stateOf(page);
+  assert.equal(snap.playing, true, `${label}: restart starts playback`);
+  assert.ok(snap.timeMs < 120, `${label}: restart resets time (${snap.timeMs})`);
+  await press('[data-action="play"]');
+  assert.equal((await stateOf(page)).playing, false, `${label}: pause after restart`);
+}
+
 test("loads offline with safe DOM, payload reader, and live-only chrome", { skip, timeout: 30000 }, async () => {
   const { context, page, errors, requests } = await openPage(mainFixture);
   try {
@@ -601,6 +682,79 @@ test("Russian chrome and unknown-language English fallback", { skip, timeout: 30
     assert.deepEqual(fallback.errors, []);
   } finally {
     await fallback.context.close();
+  }
+});
+
+test("landscape transport controls stay tappable and clickable in both languages and after rotation", { skip, timeout: 90000 }, async () => {
+  for (const [language, fixture] of [["en", mainFixture], ["ru", ruFixture]]) {
+    const { context, page, errors } = await openPage(fixture, {
+      viewport: { width: 390, height: 844 },
+      deviceScaleFactor: 2,
+      isMobile: true,
+      hasTouch: true
+    });
+    try {
+      await waitReady(page);
+      await assertTransportLayout(page, `${language} portrait 390x844 dpr2`);
+
+      await settleViewport(page, 844, 390);
+      await assertTransportLayout(page, `${language} landscape 844x390 dpr2`);
+      await exerciseTransport(page, (selector) => page.locator(selector).tap(), `${language} landscape 844x390 dpr2`);
+
+      await settleViewport(page, 667, 375);
+      await assertTransportLayout(page, `${language} landscape 667x375 dpr2`);
+      await exerciseTransport(page, (selector) => page.locator(selector).tap(), `${language} landscape 667x375 dpr2`);
+
+      await settleViewport(page, 390, 844);
+      await assertTransportLayout(page, `${language} portrait back 390x844 dpr2`);
+      assert.deepEqual(errors, []);
+    } finally {
+      await context.close();
+    }
+  }
+});
+
+test("desktop narrow landscape controls stay clickable and high-DPI backing stays capped", { skip, timeout: 60000 }, async () => {
+  const { context, page, errors } = await openPage(mainFixture, { viewport: { width: 844, height: 390 } });
+  try {
+    await waitReady(page);
+    await assertTransportLayout(page, "desktop landscape 844x390");
+    await exerciseTransport(page, (selector) => page.locator(selector).click(), "desktop landscape 844x390");
+
+    await settleViewport(page, 667, 375);
+    await assertTransportLayout(page, "desktop landscape 667x375");
+    await exerciseTransport(page, (selector) => page.locator(selector).click(), "desktop landscape 667x375");
+    assert.deepEqual(errors, []);
+  } finally {
+    await context.close();
+  }
+
+  const highDpi = await openPage(mainFixture, { viewport: { width: 1280, height: 800 }, deviceScaleFactor: 2 });
+  try {
+    await waitReady(highDpi.page);
+    const sizing = await highDpi.page.evaluate(() => {
+      const canvas = document.querySelector("[data-review-canvas]");
+      const frame = document.querySelector(".review-stage-frame").getBoundingClientRect();
+      const rect = canvas.getBoundingClientRect();
+      return {
+        backing: [canvas.width, canvas.height],
+        css: [rect.width, rect.height],
+        frame: [frame.width, frame.height],
+        dpr: window.devicePixelRatio,
+        scrollWidth: document.documentElement.scrollWidth,
+        innerWidth: window.innerWidth,
+        innerHeight: window.innerHeight
+      };
+    });
+    assert.equal(sizing.dpr, 2);
+    assert.deepEqual(sizing.backing, [640, 480], "canvas backing is capped at the chosen capture resolution rather than scaling with DPR/viewport");
+    assert.ok(Math.abs(sizing.css[0] / sizing.css[1] - 4 / 3) < 0.05, `stage aspect ${sizing.css}`);
+    assert.ok(sizing.css[0] <= sizing.innerWidth && sizing.css[1] <= sizing.innerHeight, `frame exceeds viewport ${sizing.css} in ${sizing.innerWidth}x${sizing.innerHeight}`);
+    assert.ok(sizing.scrollWidth <= sizing.innerWidth + 1, `horizontal overflow ${sizing.scrollWidth} > ${sizing.innerWidth}`);
+    await assertTransportLayout(highDpi.page, "desktop high-DPI 1280x800");
+    assert.deepEqual(highDpi.errors, []);
+  } finally {
+    await highDpi.context.close();
   }
 });
 
