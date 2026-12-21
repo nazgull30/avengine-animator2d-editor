@@ -31,6 +31,15 @@ video export is unrelated and unchanged.
 All modules are plain ESM with no `node:*` imports, no `Buffer`, no runtime dependencies and no network or
 filesystem access. They run unchanged in Node and in the browser editor.
 
+## Player bone overlay
+
+`assets/player/wasm-mode.js` draws the optional **Bones** overlay as screen-constant tapered, outlined bone shapes
+with translucent fill and small round joints. Nodes with a positive authored length keep the editor endpoint
+(`origin + normalized local X * length`). Nodes whose length is absent (`null`) infer one segment from their
+evaluated parent-child hierarchy using the sampled world transforms; explicit zero lengths, duplicate segments,
+non-visual helpers, IK targets and shadow helpers are skipped. The separate IK target/chain overlay and its
+controls stay independent.
+
 ## Deck format (`ReviewDeckV1`)
 
 The single logical manifest is embedded as `<script type="application/json" id="review-deck">` using

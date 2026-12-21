@@ -179,6 +179,31 @@
     }
     return false;
   }
+  function collectVisualBoneIds(document) {
+    var ids = new Set();
+    var slots = document && Array.isArray(document.slots) ? document.slots : [];
+    for (var slotIndex = 0; slotIndex < slots.length; slotIndex += 1) {
+      var slot = slots[slotIndex];
+      if (slot && typeof slot.bone === "string" && slot.bone) ids.add(slot.bone);
+    }
+    var skins = document && Array.isArray(document.skins) ? document.skins : [];
+    for (var skinIndex = 0; skinIndex < skins.length; skinIndex += 1) {
+      var skinSlots = skins[skinIndex] && Array.isArray(skins[skinIndex].slots) ? skins[skinIndex].slots : [];
+      for (var skinSlotIndex = 0; skinSlotIndex < skinSlots.length; skinSlotIndex += 1) {
+        var attachments = skinSlots[skinSlotIndex] && Array.isArray(skinSlots[skinSlotIndex].attachments) ? skinSlots[skinSlotIndex].attachments : [];
+        for (var attachmentIndex = 0; attachmentIndex < attachments.length; attachmentIndex += 1) {
+          var kind = attachments[attachmentIndex] && attachments[attachmentIndex].kind;
+          var influences = kind && typeof kind === "object" ? kind.bone_influences : null;
+          if (!Array.isArray(influences)) continue;
+          for (var influenceIndex = 0; influenceIndex < influences.length; influenceIndex += 1) {
+            var influence = influences[influenceIndex];
+            if (influence && typeof influence.bone === "string" && influence.bone) ids.add(influence.bone);
+          }
+        }
+      }
+    }
+    return ids;
+  }
 
   function localTranslationForWorld(node, parentWorld, world) {
     var a = 1;
@@ -539,6 +564,10 @@
     var baselineDocumentJson = null;
     var ppu = 1;
     var skeletonLengths = new Map();
+    var skeletonParents = new Map();
+    var skeletonLengthMissing = new Set();
+    var skeletonVisual = new Set();
+    var skeletonAuxiliary = new Set();
     var ikConstraints = [];
     var hasMeshAttachments = false;
     var overlayFlags = { bones: false, meshes: false, ik: true };
@@ -641,12 +670,35 @@
       if (document.units && validNumber(document.units.pixels_per_unit) && document.units.pixels_per_unit > 0) {
         ppu = document.units.pixels_per_unit;
       }
+      skeletonLengths.clear();
+      skeletonParents.clear();
+      skeletonLengthMissing.clear();
+      skeletonVisual = collectVisualBoneIds(document);
+      skeletonAuxiliary = new Set();
+      var skeletonNodeById = new Map();
       var skeletonNodes = document.skeleton && Array.isArray(document.skeleton.nodes) ? document.skeleton.nodes : [];
       for (var nodeIndex = 0; nodeIndex < skeletonNodes.length; nodeIndex += 1) {
         var skeletonNode = skeletonNodes[nodeIndex];
-        if (skeletonNode && typeof skeletonNode.id === "string" && skeletonNode.id) {
-          skeletonLengths.set(skeletonNode.id, validNumber(skeletonNode.length) && skeletonNode.length > 0 ? skeletonNode.length : 0);
+        if (!skeletonNode || typeof skeletonNode.id !== "string" || !skeletonNode.id) continue;
+        skeletonNodeById.set(skeletonNode.id, skeletonNode);
+        var authoredLength = validNumber(skeletonNode.length) ? skeletonNode.length : null;
+        if (authoredLength === null) skeletonLengthMissing.add(skeletonNode.id);
+        skeletonLengths.set(skeletonNode.id, authoredLength !== null && authoredLength > 0 ? authoredLength : 0);
+        skeletonParents.set(skeletonNode.id, typeof skeletonNode.parent === "string" && skeletonNode.parent ? skeletonNode.parent : null);
+      }
+      var allConstraints = document.constraints && Array.isArray(document.constraints) ? document.constraints : [];
+      for (var auxIndex = 0; auxIndex < allConstraints.length; auxIndex += 1) {
+        var auxKind = allConstraints[auxIndex] && allConstraints[auxIndex].kind;
+        if (auxKind && typeof auxKind === "object" && (auxKind.kind === "ik" || auxKind.kind === "two_bone_ik") && typeof auxKind.target === "string" && auxKind.target) {
+          skeletonAuxiliary.add(auxKind.target);
         }
+      }
+      var skeletonIds = [];
+      skeletonNodeById.forEach(function (_node, id) { skeletonIds.push(id); });
+      for (var labelIndex = 0; labelIndex < skeletonIds.length; labelIndex += 1) {
+        var labelNode = skeletonNodeById.get(skeletonIds[labelIndex]);
+        var labelText = ((labelNode && typeof labelNode.name === "string" ? labelNode.name : "") + " " + skeletonIds[labelIndex]).toLowerCase();
+        if (labelText.indexOf("shadow") >= 0) skeletonAuxiliary.add(skeletonIds[labelIndex]);
       }
       ikConstraints = collectIkConstraints(document);
       hasMeshAttachments = documentHasMeshAttachments(document);
@@ -1181,60 +1233,105 @@
         }
         if (overlayFlags.bones && Array.isArray(overlayData.nodes)) {
           ctx.globalAlpha = 1;
+          var nodeWorlds = new Map();
+          for (var worldIndex = 0; worldIndex < overlayData.nodes.length; worldIndex += 1) {
+            var worldNode = overlayData.nodes[worldIndex];
+            if (worldNode && typeof worldNode.id === "string" && worldNode.world && validNumber(worldNode.world.tx) && validNumber(worldNode.world.ty)) {
+              nodeWorlds.set(worldNode.id, worldNode.world);
+            }
+          }
+          var hasVisualSet = skeletonVisual.size > 0;
+          function isVisualNode(id) {
+            return !hasVisualSet || skeletonVisual.has(id);
+          }
+          function isAuxiliaryNode(id) {
+            return skeletonAuxiliary.has(id);
+          }
+          var drawnSegments = new Set();
+          var jointPoints = new Map();
+          function addJointWorld(worldX, worldY) {
+            if (!validNumber(worldX) || !validNumber(worldY)) return;
+            var projected = point({ x: worldX, y: worldY });
+            if (!validNumber(projected.x) || !validNumber(projected.y)) return;
+            var jointKey = Math.round(projected.x * 100) + ":" + Math.round(projected.y * 100);
+            if (!jointPoints.has(jointKey)) jointPoints.set(jointKey, projected);
+          }
+          function drawBoneSegment(fromWorld, toWorld) {
+            if (!fromWorld || !toWorld) return;
+            if (!validNumber(fromWorld.x) || !validNumber(fromWorld.y) || !validNumber(toWorld.x) || !validNumber(toWorld.y)) return;
+            var from = point(fromWorld);
+            var to = point(toWorld);
+            if (!validNumber(from.x) || !validNumber(from.y) || !validNumber(to.x) || !validNumber(to.y)) return;
+            var dx = to.x - from.x;
+            var dy = to.y - from.y;
+            var lengthPx = Math.hypot(dx, dy);
+            if (!Number.isFinite(lengthPx) || lengthPx <= 1e-6) return;
+            var segmentKey = [Math.round(from.x * 10), Math.round(from.y * 10), Math.round(to.x * 10), Math.round(to.y * 10)].join(",");
+            if (drawnSegments.has(segmentKey)) return;
+            drawnSegments.add(segmentKey);
+            var ux = dx / lengthPx;
+            var uy = dy / lengthPx;
+            var nx = -uy;
+            var ny = ux;
+            var lengthCss = lengthPx / ds;
+            var halfWidth = Math.min(4.5, Math.max(1.25, lengthCss / 8)) * ds;
+            var shoulder = Math.min(lengthPx * 0.55, halfWidth * 2);
+            var sx = from.x + ux * shoulder;
+            var sy = from.y + uy * shoulder;
+            ctx.beginPath();
+            ctx.moveTo(from.x, from.y);
+            ctx.lineTo(sx + nx * halfWidth, sy + ny * halfWidth);
+            ctx.lineTo(to.x, to.y);
+            ctx.lineTo(sx - nx * halfWidth, sy - ny * halfWidth);
+            ctx.closePath();
+            ctx.fillStyle = "#b0cfe6";
+            ctx.globalAlpha = 0.32;
+            ctx.fill();
+            ctx.globalAlpha = 1;
+            ctx.lineJoin = "round";
+            ctx.lineCap = "round";
+            ctx.strokeStyle = "#18202d";
+            ctx.lineWidth = 1.5 * ds;
+            ctx.stroke();
+            ctx.strokeStyle = "#b0cfe6";
+            ctx.lineWidth = 0.75 * ds;
+            ctx.stroke();
+          }
           for (var boneIndex = 0; boneIndex < overlayData.nodes.length; boneIndex += 1) {
             var node = overlayData.nodes[boneIndex];
-            if (!node || !node.world || !validNumber(node.world.tx) || !validNumber(node.world.ty)) continue;
+            if (!node || typeof node.id !== "string" || !node.world || !validNumber(node.world.tx) || !validNumber(node.world.ty)) continue;
             var length = skeletonLengths.get(node.id) || 0;
             if (length > 0) {
               var axis = Math.hypot(node.world.m11, node.world.m21);
               if (axis > 0 && Number.isFinite(axis)) {
-                var from = point({ x: node.world.tx, y: node.world.ty });
-                var to = point({
-                  x: node.world.tx + (node.world.m11 / axis) * length,
-                  y: node.world.ty + (node.world.m21 / axis) * length,
-                });
-                strokeSegment(from, to, "#def4ff", 2 * ds);
-                var boneDx = to.x - from.x;
-                var boneDy = to.y - from.y;
-                var screenLength = Math.hypot(boneDx, boneDy);
-                if (screenLength >= 1e-6) {
-                  var boneUx = boneDx / screenLength;
-                  var boneUy = boneDy / screenLength;
-                  var arrowBack = 9 * ds;
-                  var arrowHalf = 4.5 * ds;
-                  ctx.beginPath();
-                  ctx.moveTo(to.x, to.y);
-                  ctx.lineTo(to.x - boneUx * arrowBack + boneUy * arrowHalf, to.y - boneUy * arrowBack - boneUx * arrowHalf);
-                  ctx.lineTo(to.x - boneUx * arrowBack - boneUy * arrowHalf, to.y - boneUy * arrowBack + boneUx * arrowHalf);
-                  ctx.closePath();
-                  ctx.fillStyle = "#def4ff";
-                  ctx.globalAlpha = 0.9;
-                  ctx.fill();
-                  ctx.globalAlpha = 1;
-                }
+                drawBoneSegment(
+                  { x: node.world.tx, y: node.world.ty },
+                  { x: node.world.tx + (node.world.m11 / axis) * length, y: node.world.ty + (node.world.m21 / axis) * length }
+                );
+              }
+            } else if (skeletonLengthMissing.has(node.id) && !isAuxiliaryNode(node.id) && isVisualNode(node.id)) {
+              var parentId = skeletonParents.get(node.id);
+              var parentWorld = parentId ? nodeWorlds.get(parentId) : null;
+              if (parentWorld && !isAuxiliaryNode(parentId) && (parentId === "root" || isVisualNode(parentId))) {
+                drawBoneSegment({ x: parentWorld.tx, y: parentWorld.ty }, { x: node.world.tx, y: node.world.ty });
+                addJointWorld(parentWorld.tx, parentWorld.ty);
               }
             }
+            if (length > 0 || (isVisualNode(node.id) && !isAuxiliaryNode(node.id))) {
+              addJointWorld(node.world.tx, node.world.ty);
+            }
           }
-          for (var jointIndex = 0; jointIndex < overlayData.nodes.length; jointIndex += 1) {
-            var joint = overlayData.nodes[jointIndex];
-            if (!joint || !joint.world || !validNumber(joint.world.tx) || !validNumber(joint.world.ty)) continue;
-            var jointPoint = point({ x: joint.world.tx, y: joint.world.ty });
+          jointPoints.forEach(function (jointPoint) {
+            ctx.globalAlpha = 1;
             ctx.beginPath();
-            ctx.arc(jointPoint.x, jointPoint.y, 3.5 * ds, 0, Math.PI * 2);
-            ctx.fillStyle = "#def4ff";
+            ctx.arc(jointPoint.x, jointPoint.y, 2.5 * ds, 0, Math.PI * 2);
+            ctx.fillStyle = "#b0cfe6";
             ctx.fill();
             ctx.strokeStyle = "#18202d";
             ctx.lineWidth = ds;
             ctx.stroke();
-            ctx.lineCap = "butt";
-            var armGap = 11 * ds;
-            var armLength = 5 * ds;
-            strokeSegment({ x: jointPoint.x - armGap - armLength, y: jointPoint.y }, { x: jointPoint.x - armGap, y: jointPoint.y }, "#def4ff", 1.5 * ds);
-            strokeSegment({ x: jointPoint.x + armGap, y: jointPoint.y }, { x: jointPoint.x + armGap + armLength, y: jointPoint.y }, "#def4ff", 1.5 * ds);
-            strokeSegment({ x: jointPoint.x, y: jointPoint.y - armGap - armLength }, { x: jointPoint.x, y: jointPoint.y - armGap }, "#def4ff", 1.5 * ds);
-            strokeSegment({ x: jointPoint.x, y: jointPoint.y + armGap }, { x: jointPoint.x, y: jointPoint.y + armGap + armLength }, "#def4ff", 1.5 * ds);
-            ctx.lineCap = "round";
-          }
+          });
+          ctx.lineCap = "round";
         }
         if (overlayFlags.ik && Array.isArray(overlayData.targets)) {
           for (var targetIndex = 0; targetIndex < overlayData.targets.length; targetIndex += 1) {
