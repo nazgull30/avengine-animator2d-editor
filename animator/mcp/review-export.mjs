@@ -772,22 +772,43 @@ async function collectCurrentProject({ owner, input, root, limits, signal }) {
   const documentText = exported.document;
   const document = snapshot.document;
   let boundPath = null;
+  let boundCanonicalPath = null;
+  let contextResult;
   try {
-    const contextResult = await owner.call("animator_project", { operation: "context" });
-    const contextEnvelope = envelopeOf(contextResult);
-    if (
-      contextResult?.isError !== true &&
-      contextEnvelope !== null &&
-      contextEnvelope.ok === true &&
-      typeof contextEnvelope.path === "string" &&
-      contextEnvelope.path.length > 0
-    ) {
-      boundPath = parseProjectPath(contextEnvelope.path);
-    }
-  } catch {
-    // No project binding: in-memory current documents can still export when
-    // they declare no textures.
+    contextResult = await owner.call("animator_project", { operation: "context" });
+  } catch (error) {
+    throw cleanRootError(error, root);
   }
+  const contextEnvelope = envelopeOf(contextResult);
+  if (contextResult?.isError === true || contextEnvelope === null || contextEnvelope.ok !== true) {
+    const errorBody = isPlainObject(contextEnvelope?.error) ? contextEnvelope.error : contextEnvelope;
+    const error = errorFromEnvelope(
+      errorBody ?? { code: "internal_error", message: "animator_project context failed" },
+    );
+    throw cleanRootError(error, root);
+  }
+  const boundRelative = typeof contextEnvelope.path === "string" ? contextEnvelope.path : null;
+  if (boundRelative !== null && boundRelative.length > 0) {
+    boundPath = parseProjectPath(boundRelative);
+    try {
+      const boundFile = await resolveProjectFile(root, boundPath);
+      boundCanonicalPath = boundFile.path;
+    } catch (error) {
+      if (error instanceof ProjectError && error.code === "file_not_found") {
+        try {
+          const boundTarget = await resolveProjectTarget(root, boundPath);
+          boundCanonicalPath = boundTarget.path;
+        } catch (targetError) {
+          if (!(targetError instanceof ProjectError && targetError.code === "file_not_found")) {
+            throw cleanRootError(targetError, root);
+          }
+        }
+      } else {
+        throw cleanRootError(error, root);
+      }
+    }
+  }
+  const clips = extractClips(document);
   const { textures, canonicalPaths } = await collectTextures({
     document,
     basePath: boundPath,
@@ -796,6 +817,7 @@ async function collectCurrentProject({ owner, input, root, limits, signal }) {
     limits,
     signal,
   });
+  if (boundCanonicalPath !== null) canonicalPaths.add(boundCanonicalPath);
   return {
     id: input.id,
     name: input.name ?? (typeof document.name === "string" && document.name.length > 0 ? document.name : input.id),
@@ -809,7 +831,7 @@ async function collectCurrentProject({ owner, input, root, limits, signal }) {
     },
     document: { format: "json", text: documentText },
     textures,
-    clips: extractClips(document),
+    clips,
     canonicalPaths,
   };
 }

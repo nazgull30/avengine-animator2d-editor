@@ -7,7 +7,7 @@
 
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { cp, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -727,5 +727,83 @@ test("default assembler composes the shared builder with injected assets and cam
     assert.ok(!html.includes("<!--REVIEW_"));
     assert.ok(!html.includes(root));
     await composed.close();
+  });
+});
+
+test("current export protects the bound project document and surfaces context failures", async () => {
+  await withRoot(async (root) => {
+    await mkdir(join(root, "project"), { recursive: true });
+    const boundFile = join(root, "project/animator.ron");
+    await writeFile(boundFile, "ORIGINAL-PROJECT");
+    const base = currentOwner({ revision: 3 });
+    const owner = {
+      ...base,
+      async call(name, args) {
+        if (name === "animator_project") {
+          return {
+            content: [{ type: "text", text: JSON.stringify({ ok: true, path: "project/animator.ron", root }) }],
+            isError: false,
+          };
+        }
+        return base.call(name, args);
+      },
+    };
+    const composed = composeReviewExport(owner, {
+      env: { AVENGINE_ANIMATOR_MCP_PROJECT_ROOT: root },
+      assemble: fakeAssembler().assemble,
+    });
+    const conflicted = parse(
+      await composed.call("animator_export_html", {
+        operation: "export",
+        source: "current",
+        base_revision: 3,
+        output: "project/animator.ron",
+        overwrite: true,
+        wait_ms: 5000,
+      }),
+    );
+    assert.equal(conflicted.isError, true);
+    assert.equal(conflicted.body.error.code, "output_conflict");
+    assert.equal(await readFile(boundFile, "utf8"), "ORIGINAL-PROJECT");
+    await composed.close();
+
+    const failingBase = currentOwner({ revision: 3 });
+    const failingOwner = {
+      ...failingBase,
+      async call(name, args) {
+        if (name === "animator_project") {
+          return {
+            content: [
+              {
+                type: "text",
+                text: JSON.stringify({
+                  ok: false,
+                  error: { code: "project_unavailable", message: "project context unavailable" },
+                }),
+              },
+            ],
+            isError: true,
+          };
+        }
+        return failingBase.call(name, args);
+      },
+    };
+    const failing = composeReviewExport(failingOwner, {
+      env: { AVENGINE_ANIMATOR_MCP_PROJECT_ROOT: root },
+      assemble: fakeAssembler().assemble,
+    });
+    const contextFailed = parse(
+      await failing.call("animator_export_html", {
+        operation: "export",
+        source: "current",
+        base_revision: 3,
+        output: "review.html",
+        wait_ms: 5000,
+      }),
+    );
+    assert.equal(contextFailed.isError, true);
+    assert.equal(contextFailed.body.error.code, "project_unavailable");
+    await assert.rejects(stat(join(root, "review.html")));
+    await failing.close();
   });
 });
