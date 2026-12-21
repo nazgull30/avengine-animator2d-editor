@@ -3,13 +3,15 @@
 Local Model Context Protocol (MCP) server for the animator editor, written in
 Node ESM as `server.mjs`. One process owns exactly one optional document store,
 performs no network, no shell and no file access of its own, and keeps no state
-between processes. The one filesystem surface is the opt-in
-[`animator_project`](#filesystem-projects) tool: it reads and writes a project
-file only when the host names an absolute allowed root, and reads or writes
-nothing at all otherwise. It needs Node 22.12+ and nothing else: the document
-store and runtime sampler arrive as the prebuilt WebAssembly package in
-[`../crates/wasm/pkg`](../crates/wasm/README.md), so running the editor and its
-MCP server requires no Rust toolchain.
+between processes. Filesystem features are opt-in: calls that read or write
+project files, image assets, atlas records, PSD imports, motion-library files or
+Review Player HTML require a host-named allowed root
+(`AVENGINE_ANIMATOR_MCP_PROJECT_ROOT`, or the tool's own root where documented);
+without it they answer `project_unavailable` or `no_project` and touch no file.
+It needs Node 22.12+ and nothing else: the document store and runtime sampler
+arrive as the prebuilt WebAssembly package in
+[`../crates/wasm/pkg`](../crates/wasm/README.md), so running the editor and its MCP
+server requires no Rust toolchain.
 
 ## Launch
 
@@ -36,13 +38,13 @@ There is no editor selection in a standalone session.
 `AVENGINE_ANIMATOR_MCP_SCOPED_EDITING=1` (or `true`) is the host's explicit
 opt-in to strict scoped editing: every write that cannot be proven inside that
 clip and mask is then refused before the store is touched.
-`AVENGINE_ANIMATOR_MCP_PROJECT_ROOT` is the absolute allowed root of the
-standalone-only [`animator_project`](#filesystem-projects) tool: when it is set,
-that tool opens and saves RON and JSON project files by relative path below it,
-and when it is unset or not absolute every call answers `project_unavailable`
-and no file is touched. The standalone
-[`animator_assets`](#project-assets-without-a-browser) tool reads and writes
-image bytes through the same root.
+`AVENGINE_ANIMATOR_MCP_PROJECT_ROOT` is the absolute allowed root shared by the
+standalone file-backed tools: [`animator_project`](#filesystem-projects),
+[`animator_assets`](#project-assets-without-a-browser), [`animator_atlas`](#atlas-pages-without-a-browser),
+[`animator_psd`](#photoshop-layers-without-a-browser), [`animator_export_html`](#review-player-html-export)
+and the motion-library store. When it is set, these tools read and write relative
+paths below it; when it is unset or not absolute those calls answer
+`project_unavailable` or `no_project` and no file is touched.
 `AVENGINE_ANIMATOR_NATIVE_PREVIEW` optionally names the absolute locally built native
 preview sidecar and `AVENGINE_ANIMATOR_NATIVE_PREVIEW_ROOT` the absolute allowed
 project root; with that root, standalone `animator_native_preview` renders the
@@ -4423,171 +4425,37 @@ independently built fixture, and the browser side stays in `animator/editor/test
 
 ## Review Player HTML export
 
-`animator_export_html` is a standalone-only tool that publishes one autonomous
-interactive live-WASM Review Player HTML file. The only mode is `interactive`
-(the alias `wasm` is accepted at the request boundary); `gif` and every other
-mode answer `unsupported_mode`. There is no GIF metadata, payload, codec or
-native sidecar in this path, and the existing `animator_export` JSON/RON tool
-is untouched. Interactive HTML embeds rig data and textures that recipients
-can extract; every result carries the `interactive_extractable` warning.
+`animator_export_html` is a standalone MCP tool that publishes one self-contained,
+offline, interactive live-WASM Review Player HTML file for an ordered deck of one
+or more characters and clips. Its only mode is `interactive`; the request alias
+`wasm` maps to the same mode, and `gif` or any other mode answers
+`unsupported_mode` immediately. There is no GIF mode, metadata, payload, codec or
+native sidecar in this path. The existing `animator_export` JSON/RON document-text
+tool is untouched. Interactive HTML embeds the rig document and every declared
+texture, so recipients can extract the rig, animations and artwork; every
+`capabilities` and export result carries the `interactive_extractable` warning.
+The Review Player's Bones overlay draws connected bone segments, using an explicit
+bone length when present and otherwise connecting the node to its parent joint
+(inferred length); its Meshes and IK-target overlays sit beside it.
+The browser editor's GIF, WebP, video and PNG sequence export stays a separate
+browser feature; multi-character decks come from this standalone tool.
 
-Operations:
+### Quick verified example: two ordered characters
 
-- `capabilities` returns the supported modes, the exact resolved limits, write
-  availability, runtime package availability (ids, byte lengths and SHA-256
-  when the shared asset loader is present) and the extractability warning. It
-  has no side effects and never returns the absolute project root.
-- `export` takes `source: "current"` with a required `base_revision`, or
-  `source: "projects"` with an ordered array of relative project paths (each
-  optional `id`, `name` and `clips` selection with `label`, `holdMs` and
-  `looping`). It also takes `mode`, `title`, `language`, `background`,
-  `capture` (width, height, fps and camera scope/fit/padding/explicit), `player`,
-  relative `output`, explicit `overwrite` and optional `wait_ms`. A stale
-  current `base_revision` answers `stale_revision` with `expected` and `actual`;
-  a missing declared texture answers `missing_texture` naming the project and
-  asset; an existing target needs `overwrite: true` and answers `target_exists`
-  otherwise; an output resolving to any input document or texture answers
-  `output_conflict`. Under strict scoped editing `export` answers
-  `unscoped_write` before a job starts.
-- `status` reports `job_id`, `state` (`queued`, `running`, `done`, `failed` or
-  `cancelled`), `progress` and the terminal result or error; `wait_ms` may wait
-  for completion.
-- `cancel` aborts the job cooperatively, cleans any staging file and leaves a
-  previous target untouched; cancelling a terminal job is idempotent.
-- `result` returns the compact summary or a bounded page over `durations` with
-  `cursor` and `limit`; it never returns HTML or base64.
+Prerequisite for a clean source checkout: the WebGL2 renderer package must exist
+(`npm --prefix animator/editor run build`; see [Runtime packages and discovery](#runtime-packages-and-discovery)).
+A portable package already ships it. Set the host root to an absolute directory
+containing the project folders and an existing output directory, then start the
+stdio server. From this repository checkout:
 
-Limits come from `animator/review/core/limits.mjs` and may be overridden
-through `AVENGINE_ANIMATOR_REVIEW_LIMITS` or `AVENGINE_ANIMATOR_REVIEW_*`
-environment variables; `capabilities` reports the resolved values. Jobs share
-those limits: `maxConcurrentJobs`, `maxJobRuntimeMs`, `jobTtlMs` after a
-terminal state and `cancelGraceMs`. Unknown job ids answer `job_not_found`;
-expired ids answer `job_expired`. Paths are guarded exactly like
-`animator_project`: relative paths only, canonical root containment below
-`AVENGINE_ANIMATOR_MCP_PROJECT_ROOT`, realpath prevention of symlink escapes
-and target symlinks, an existing parent directory, no host path in the
-manifest, result or error, and an atomic temporary-sibling write with `fsync`
-and `rename`. Failures and cancellation delete the temporary file and preserve
-the previous file.
-
-The HTML assembly is an injectable boundary in `composeReviewExport(owner, {
-assemble })`; the default adapter calls the shared `animator/review/core` and
-`animator/review/builder` modules and expects the shared asset-loader and
-camera-provider interfaces those modules expose. Focused coverage lives in
-`tests/review-export.test.mjs` alongside the protocol-surface checks.
-
-### Verified examples
-
-`node --test animator/mcp/tests/standalone-review-html.mjs` drives the real
-`server.mjs` over the standard stdio text client with the repository projects
-and textures below `AVENGINE_ANIMATOR_MCP_PROJECT_ROOT` and the working prebuilt
-WebGL2 package injected through the trusted host override
-`AVENGINE_ANIMATOR_REVIEW_WEBGL2_PACKAGE=runs/offline-wasm-proof/pkg-webgl`.
-It covers capabilities discovery, a current dirty snapshot, selected clips in
-two ordered projects, auto-fit cameras, status, paged results, hash checks,
-cancellation, refusals and preservation. The verified outputs and compact
-receipts are saved in `runs/review-mcp/`:
-`capabilities.json`, `current-dirty.html`, `current-dirty.result.json`,
-`two-projects.html` and `two-projects.result.json`.
-
-#### Discovery
-
-```json
-{"operation": "capabilities"}
+```sh
+export AVENGINE_ANIMATOR_MCP_PROJECT_ROOT="$PWD"
+mkdir -p out
+node animator/mcp/server.mjs
 ```
 
-The verified reply has no side effects, names no absolute project root, and
-reports the live-WASM-only modes, exact resolved limits, write state, the
-extractability warning and the real embedded package hashes (full reply in
-`runs/review-mcp/capabilities.json`):
-
-```json
-{
-  "ok": true,
-  "tool": "animator_export_html",
-  "operations": ["capabilities", "export", "status", "cancel", "result"],
-  "modes": {"interactive": true, "gif": false, "wasmAlias": "interactive"},
-  "write": {"enabled": true, "configured": true, "strictScopedEditing": false},
-  "warnings": [{
-    "code": "interactive_extractable",
-    "message": "Interactive review HTML embeds rig data and textures that recipients can extract."
-  }],
-  "runtime": {
-    "profile": "webgpu-then-webgl2",
-    "webgl2Required": true,
-    "packages": [
-      {"id": "adapter", "bytes": 8238732, "sha256": "5b3bdf0f44fa84f8da1232770c09b13508d7127c7f6a614d27f31d12f89b5991"},
-      {"id": "render-webgl2", "bytes": 6591928, "sha256": "ec0a2f61a63b38884e92f1c06f2f6e23ca6d5f03c2bfd58d59cc45e01124d064"}
-    ],
-    "available": true
-  }
-}
-```
-
-#### Current dirty snapshot
-
-After `animator_project { operation: "open", path: "examples/fabric/animator.ron" }`
-returns revision `0`, one patch sets the root node's local translation to
-`{ x: 25, y: 0 }` and produces revision `1`. The export below uses the `wasm`
-alias, selected clips with labels/holds/looping and an explicit fixed camera:
-
-```json
-{
-  "operation": "export",
-  "source": "current",
-  "mode": "wasm",
-  "base_revision": 1,
-  "clips": [
-    {"id": "breeze", "label": "Breeze dirty", "holdMs": 125, "looping": false},
-    {"id": "gust", "label": "Gust dirty", "holdMs": 0, "looping": true}
-  ],
-  "title": "Current dirty snapshot",
-  "capture": {
-    "width": 640, "height": 480, "fps": 10,
-    "camera": {"scope": "clip", "fit": "explicit", "explicit": {"scale": 1.5, "originPx": [320, 240]}}
-  },
-  "output": "runs/review-mcp/current-dirty.html",
-  "overwrite": true,
-  "wait_ms": 60000
-}
-```
-
-The verified compact reply (excerpt; full receipt in
-`runs/review-mcp/current-dirty.result.json`):
-
-```json
-{
-  "ok": true,
-  "state": "done",
-  "mode": "interactive",
-  "output": {
-    "path": "runs/review-mcp/current-dirty.html",
-    "bytes": 20448240,
-    "sha256": "1ea4249bb699764d674df6d37bc30290ed76dc999c18416d4960565e4fbeb05a"
-  },
-  "projects": [{
-    "id": "p0", "name": "Fabric", "revision": 1, "clipCount": 2, "textures": 1,
-    "documentSha256": "7e5cd733033d4dcd605a153ecf706cbd70ce012fe59cdba272427e032a6ef3a9"
-  }],
-  "counts": {"projects": 1, "clips": 2, "frames": 0, "textures": 1},
-  "capture": {"width": 640, "height": 480, "fps": 10, "stepMs": 100, "camera": {"scope": "clip", "fit": "explicit", "paddingPx": 16, "explicit": {"scale": 1.5, "originPx": [320, 240]}}},
-  "durations": [{
-    "projectId": "p0", "clipId": "breeze", "label": "Breeze dirty",
-    "durationMs": 2000, "holdMs": 125, "looping": false, "still": false,
-    "camera": {"scale": 1.5, "originPx": [320, 240]}
-  }],
-  "runtime": {"profile": "webgpu-then-webgl2", "jsonAdapter": "committed-pkg", "packages": ["adapter", "render-webgl2"], "glue": "rt-glue-js"}
-}
-```
-
-The published file matches `output.bytes` and its SHA-256, embeds the patched
-`p0-doc` JSON whose root translation is `25`, keeps every payload digest
-matching, leaves `examples/fabric/animator.ron` unchanged on disk and leaves
-the session dirty at revision `1` with `saved_revision: 0`. A stale
-`base_revision: 0` in the same state answers `stale_revision` with
-`expected: 0`, `actual: 1` and writes nothing.
-
-#### Selected clips across two ordered projects
+After `initialize`, send one MCP `tools/call` for `animator_export_html` with
+these `arguments`:
 
 ```json
 {
@@ -4596,101 +4464,330 @@ the session dirty at revision `1` with `saved_revision: 0`. A stale
   "mode": "interactive",
   "projects": [
     {
-      "path": "examples/ribbon/animator.ron", "id": "ribbon", "name": "Ribbon",
-      "clips": [{"id": "travel", "label": "Travel review", "holdMs": 200, "looping": false}]
+      "path": "examples/ribbon/animator.ron",
+      "id": "ribbon",
+      "name": "Ribbon",
+      "clips": [
+        {"id": "travel", "label": "Travel review", "holdMs": 200, "looping": false}
+      ]
     },
     {
-      "path": "examples/fabric/animator.ron", "id": "fabric", "name": "Fabric",
-      "clips": [{"id": "gust", "label": "Gust review", "holdMs": 150, "looping": false}, "breeze"]
+      "path": "examples/fabric/animator.ron",
+      "id": "fabric",
+      "name": "Fabric",
+      "clips": [
+        {"id": "gust", "label": "Gust review", "holdMs": 150, "looping": false},
+        "breeze"
+      ]
     }
   ],
   "title": "Review acceptance",
-  "language": "ru",
+  "language": "en",
   "background": "#101820",
-  "capture": {"width": 640, "height": 480, "fps": 10, "camera": {"scope": "project", "fit": "artwork"}},
+  "capture": {
+    "width": 640, "height": 480, "fps": 10,
+    "camera": {"scope": "project", "fit": "artwork"}
+  },
   "player": {"defaultProject": "fabric", "defaultClip": "gust", "loopDefault": false},
-  "output": "runs/review-mcp/two-projects.html",
+  "output": "out/ribbon-fabric.html",
   "overwrite": true,
-  "wait_ms": 0
+  "wait_ms": 60000
 }
 ```
 
-The immediate reply is `{ "ok": true, "job_id": "rv-...", "state":
-"running", "progress": ... }`. Calling `status` with that `job_id` and
-`wait_ms: 90000` reached `done`; its compact result is saved in
-`runs/review-mcp/two-projects.result.json` and matches:
+One verified run (with the fixture copies of those two example folders, a clean
+`out/` directory and a built WebGL2 package) returned:
 
 ```json
 {
   "ok": true,
-  "job_id": "rv-8bc215d68fb6cc9e83",
+  "job_id": "rv-60f0da3f44e5a6183d",
   "state": "done",
-  "result": {
-    "format": "avengine.animator.review",
-    "version": 1,
-    "mode": "interactive",
-    "output": {
-      "path": "runs/review-mcp/two-projects.html",
-      "bytes": 20476882,
-      "sha256": "b4bf03166a9b510e36789324ea14ad8b54de18671a80685b7fff80bd7d8fd247"
-    },
-    "projects": [
-      {"id": "ribbon", "name": "Ribbon", "revision": 0, "clipCount": 1, "textures": 3,
-       "documentSha256": "ebbaf32b5c3d8b85e6067dbb9ec61d4a2b6a2cb87ffecb0f2b86d68089cf567e"},
-      {"id": "fabric", "name": "Fabric", "revision": 0, "clipCount": 2, "textures": 1,
-       "documentSha256": "187e8bb0b8e8ad336ccd347d77a9d96b072c485ae55a261c1488cc7b319ffbbf"}
-    ],
-    "counts": {"projects": 2, "clips": 3, "frames": 0, "textures": 4},
-    "capture": {"width": 640, "height": 480, "fps": 10, "stepMs": 100, "camera": {"scope": "project", "fit": "artwork", "paddingPx": 16, "explicit": null}}
-  }
+  "format": "avengine.animator.review",
+  "version": 1,
+  "mode": "interactive",
+  "output": {
+    "path": "out/ribbon-fabric.html",
+    "bytes": 20493924,
+    "sha256": "625a9d20caa7f4ec859235c0d92a519e03bc188770198aa8f89e1d6192201b7d"
+  },
+  "projects": [
+    {"id": "ribbon", "name": "Ribbon", "revision": 0, "clipCount": 1, "textures": 3,
+     "documentSha256": "ebbaf32b5c3d8b85e6067dbb9ec61d4a2b6a2cb87ffecb0f2b86d68089cf567e"},
+    {"id": "fabric", "name": "Fabric", "revision": 0, "clipCount": 2, "textures": 1,
+     "documentSha256": "187e8bb0b8e8ad336ccd347d77a9d96b072c485ae55a261c1488cc7b319ffbbf"}
+  ],
+  "counts": {"projects": 2, "clips": 3, "frames": 0, "textures": 4},
+  "capture": {
+    "width": 640, "height": 480, "fps": 10, "stepMs": 100,
+    "camera": {"scope": "project", "fit": "artwork", "paddingPx": 16, "explicit": null}
+  },
+  "durations": [
+    {"projectId": "ribbon", "clipId": "travel", "label": "Travel review",
+     "durationMs": 4000, "holdMs": 200, "looping": false, "still": false,
+     "camera": {"scale": 1.6, "originPx": [320, 240]}},
+    {"projectId": "fabric", "clipId": "gust", "label": "Gust review",
+     "durationMs": 1000, "holdMs": 150, "looping": false, "still": false,
+     "camera": {"scale": 2.75725094542878, "originPx": [320, 35.30075661800146]}},
+    {"projectId": "fabric", "clipId": "breeze", "label": "Breeze",
+     "durationMs": 2000, "holdMs": 0, "looping": true, "still": false,
+     "camera": {"scale": 2.75725094542878, "originPx": [320, 35.30075661800146]}}
+  ],
+  "warnings": [{
+    "code": "interactive_extractable",
+    "message": "Interactive review player embeds rig data and textures that recipients can extract."
+  }],
+  "runtime": {"profile": "webgpu-then-webgl2", "jsonAdapter": "committed-pkg",
+    "packages": ["adapter", "render-webgl2"], "glue": "rt-glue-js"},
+  "durationPage": {"cursor": 0, "limit": 50, "total": 3, "nextCursor": null}
 }
 ```
 
-The embedded deck keeps project order `ribbon` then `fabric`, clip order
-`travel`, `gust`, `breeze`, the labels and holds above and one auto-fit camera
-for every fabric clip because `scope` is `project`. The file bytes match the
-returned size and SHA-256, every embedded payload digest matches its bytes and
-no compact result contains HTML, base64 or the configured root. `result` pages
-the durations without payloads:
+The deck keeps project order `ribbon` then `fabric` and clip order `travel`,
+`gust`, `breeze`; labels and holds are preserved. The written file matches
+`output.bytes` and `output.sha256`, is one offline HTML file with a strict CSP and
+no network requests, and the compact reply contains no HTML, base64 or host path.
+Generated ids, bytes and hashes vary with the input bytes and runtime package; the
+field names, ordering and invariants do not.
 
-```json
-{"operation": "result", "job_id": "rv-8bc215d68fb6cc9e83", "cursor": 0, "limit": 1}
-```
+### Setup, project root and write permissions
 
-answers a one-entry page whose `durationPage` is
-`{ "cursor": 0, "limit": 1, "total": 3, "nextCursor": 1 }`; `cursor: 1`
-returns `gust` with `nextCursor: 2`, and `cursor: 2` returns `breeze` with
-`nextCursor: null`.
+Run `node animator/mcp/server.mjs` (or `npm run mcp`) and speak JSON-RPC 2.0 over
+stdin/stdout, one message per line. The host sets
+`AVENGINE_ANIMATOR_MCP_PROJECT_ROOT` to an absolute existing directory; relative
+input and output paths are resolved below it with realpath containment. The root is
+shared with the other file-backed standalone tools; keep it narrow. Paths use `/`,
+may not be absolute, contain `\` or `..`, and may not escape through symlinks; the
+output parent directory must already exist. An existing target is replaced only
+with `overwrite: true`; otherwise the call answers `target_exists` before a job
+starts. Writing over an input document or texture answers `output_conflict`.
+Publication is atomic through a temporary sibling, `fsync` and `rename`, so
+refusals, failed jobs and cancellation leave the previous target and every input
+file byte-identical and leave no staging file behind.
 
-#### Cancellation, refusals and preservation
+Call `capabilities` (`{ "operation": "capabilities" }`) once before exporting. It
+has no side effects, never returns the absolute root, and reports:
 
-Starting the same export for `examples/mix-and-match/animator.ron` with
-`wait_ms: 0` over an existing target and immediately cancelling returns:
+- `tool`: `animator_export_html`; `operations`: `capabilities`, `export`, `status`,
+  `cancel`, `result`.
+- `modes`: `{ "interactive": true, "gif": false, "wasmAlias": "interactive" }`.
+- `write`: `{ enabled, configured, strictScopedEditing }`; when disabled it adds
+  `code` (`project_unavailable` for an unset/invalid root, `unscoped_write` under
+  strict scoped editing).
+- `limits`: every resolved limit, including any host override through
+  `AVENGINE_ANIMATOR_REVIEW_LIMITS` JSON or `AVENGINE_ANIMATOR_REVIEW_*` variables.
+- `options`, `format`, `warnings` and `runtime` (`profile: "webgpu-then-webgl2"`,
+  `webgl2Required: true`, package ids, byte lengths and SHA-256 when available).
 
-```json
-{"operation": "cancel", "job_id": "rv-be725eb0fc86a426ab"}
-```
+Strict scoped editing (`AVENGINE_ANIMATOR_MCP_SCOPED_EDITING=1` or `true`) sets
+`write.enabled: false` with `code: "unscoped_write"`: `capabilities` and reads still
+work, but `export` refuses with `unscoped_write` before creating a job because a
+whole HTML file cannot be proven inside the authorized clip and mask.
 
-```json
-{"ok": true, "job_id": "rv-be725eb0fc86a426ab", "state": "cancelled", "cancelled": true}
-```
+### Runtime packages and discovery
 
-A repeated cancel is idempotent, `status` reports `state: "cancelled"` with
-`error.code: "cancelled"`, the previous target keeps its original bytes and no
-temporary staging file remains. Refusals keep the same preservation contract:
+The HTML embeds two live Rust/WASM packages: `adapter` (the committed JSON adapter
+at `animator/crates/wasm/pkg`, tracked in the repository and shipped by portable
+packages) and `render-webgl2` (the production WebGL2 renderer). The player shell
+and scripts come from `animator/review/assets`; both the browser editor and this
+server use the same shared builder. The recipient browser must support WebGL2; if
+it does not, playback fails rather than silently switching mode. There is no GIF
+fallback.
 
-```json
-{"operation": "export", "source": "projects", "mode": "gif", "projects": [{"path": "examples/fabric/animator.ron"}], "output": "runs/review-mcp/.tmp/out.html", "overwrite": true, "wait_ms": 60000}
-```
+`animator/review/builder/assets.node.mjs` resolves the WebGL2 package in this order:
 
-answers `isError: true` with
-`{ "ok": false, "error": { "code": "unsupported_mode", "message": "Unsupported review mode: gif. Only live WASM (interactive) is supported", "mode": "gif" } }`.
-A missing declared texture answers a failed job with `error.code:
-"missing_texture"`, `projectId: "p0"` and `asset: "fabric"`; an existing
-target without `overwrite: true` answers `target_exists` before any job
-starts; a stale current revision answers `stale_revision`; and with
-`AVENGINE_ANIMATOR_MCP_SCOPED_EDITING=1` `capabilities` reports
-`write.enabled: false` with `code: "unscoped_write"` and `export` refuses
-with `unscoped_write` before creating a job. In every refusal and in
-cancellation the previous target and the real input files stay byte-identical
-and no staging file is left behind.
+1. `AVENGINE_ANIMATOR_REVIEW_WEBGL2_PACKAGE` when non-empty: a trusted host
+   override naming a directory with the package manifest, JavaScript glue and WASM
+   bytes, relative to the server process or absolute. It is strict: missing or
+   incomplete files fail with `wasm_package_unavailable` and do not fall through.
+2. `animator/editor/dist/webgl2`: the production editor build. A portable package
+   ships this directory (the packer refuses a bundle without its manifest, glue,
+   WASM and ESM marker).
+3. `animator/crates/wasm-render/pkg-webgl`: a local Rust renderer build output.
+
+A clean source checkout has the committed JSON adapter but not a tracked WebGL2
+renderer package. Before using this tool there, either build the editor once
+(`npm --prefix animator/editor ci` if needed, then
+`npm --prefix animator/editor run build`, which emits `dist/webgl2` and `dist/webgpu`),
+run `animator/crates/wasm-render/build-webgl.sh`, or set
+`AVENGINE_ANIMATOR_REVIEW_WEBGL2_PACKAGE` to a prebuilt package directory. Without
+one, `capabilities` reports `runtime.available: false` with
+`runtime.code: "wasm_package_unavailable"` and export fails with the same code;
+it never falls back to another renderer, mode or GIF. Test commands may inject a
+trusted prebuilt package through the same environment variable.
+
+### Sources and exact request properties
+
+`source` chooses the input mode:
+
+- `source: "current"` exports the loaded document snapshot including unsaved
+  edits. It requires `base_revision` (non-negative integer); a mismatch fails the
+  job with `stale_revision` and `expected`/`actual` and writes nothing. Open the
+  document first with `animator_project { "operation": "open", "path": ... }` so
+  its folder is bound and declared textures resolve, or with `animator_open` when
+  no textures are needed. There is one character per current snapshot; its
+  project id is `p0`. The export itself changes no document, revision, history,
+  playhead, locks, dirty state or input file.
+- `source: "projects"` reads an ordered, non-empty `projects` array of relative
+  paths below the root. Each `path` may name a RON/JSON document or a folder
+  containing `animator.ron` or `animator.json`. Each entry takes optional `id`
+  (unique, default `p0`, `p1`, ...), display `name` (may repeat) and `clips`
+  selection. Project and clip order are preserved; each loaded project reports
+  revision `0`. Declared textures resolve relative to that document's folder; a
+  missing texture fails the job with `missing_texture` naming `projectId` and
+  `asset`.
+
+Exact `export` properties (unknown keys answer `invalid_argument`):
+
+- `operation`: `"export"`; `source`: `"current"` or `"projects"`; `mode`:
+  `"interactive"` or alias `"wasm"` (omitted means `interactive`).
+- `clips`: only with `source: "current"`; omit to select every clip. Non-empty
+  ordered array of clip id strings or objects with exact keys `id`, `label`,
+  `holdMs`, `looping`; duplicate ids are refused.
+- `projects`: only with `source: "projects"`; non-empty ordered array of objects
+  with exact keys `path`, optional `id`, `name`, `clips` (same clip-selection
+  shape per project).
+- `base_revision`: only with `source: "current"`, required.
+- `capture`: object with exact keys `width`, `height`, `fps`, `camera` (all
+  optional). Defaults: width `1280`, height `960`, fps `50`; `width` and `height`
+  are integers in 1..2048 with `width * height <= 4194304`; `fps` is 0.1..1000 and
+  sets `stepMs = 1000 / fps`. `camera` has `scope`: `"clip"` (default) or
+  `"project"`; `fit`: `"artwork"` (default), `"document"` or `"explicit"`;
+  `paddingPx` (default `16`, 0..4096); and, when `fit: "explicit"`, required
+  `explicit: { "scale", "originPx": [x, y] }` (`scale` 1e-6..1e6; each origin
+  coordinate -1e7..1e7).
+- `player`: object with optional `defaultProject` (default first project),
+  `defaultClip` (default first clip of the default project), `loopDefault`
+  (boolean, default `true`) and `speeds` (non-empty unique array; default
+  `[0.25, 0.5, 1, 2]`, at most 12 entries in 0.01..1000).
+- `title` (default `"Animation Review"`, at most 200 characters), `language`
+  (default `"en"`, 1..64 characters; built-in UI strings are English and Russian),
+  `background` (`#RRGGBB`, default `#F1EEE6`).
+- `output`: required relative path, at most 1024 characters; `overwrite`: boolean,
+  default `false`; `wait_ms`: integer 0..600000, default `0`.
+
+Clip labels default to the document clip's name; ids stay the document's stable
+clip ids. `holdMs` defaults to `0` and accepts 0..86400000; it is the pause on the
+last pose after the clip ends before the next repeat while the player's Repeat
+control is on, and it adds no sampled camera pose. `looping` defaults to the
+document clip's loop flag; it controls the clip's loop metadata and whether camera
+sampling evaluates just before the wrap (looping) or at the exact end
+(non-looping). `player.loopDefault` is the initial Repeat state. Clips whose
+`durationMs` is 0 or marked `still` sample one pose.
+
+### Framing, holds and expected summary
+
+A fitted camera maps document space to capture pixels with
+`screenX = originPx[0] + worldX * scale` and
+`screenY = originPx[1] - worldY * scale`, where `originPx` is the world origin in
+capture pixels. `scope: "clip"` computes one fixed camera per clip; `scope:
+"project"` computes one fixed camera for every clip of that project from the union
+of the sampled bounds. `fit: "artwork"` frames visible drawable geometry and
+visibly drawn IK targets, falling back to skeleton origins when there is no such
+artwork; `fit: "document"` unions every skeleton node origin as well. `paddingPx`
+insets fitted artwork/document cameras; `fit: "explicit"` uses the given `scale`
+and `originPx` for every clip without sampling bounds. Camera sampling uses the
+capture `stepMs`; per-clip camera values appear in `durations[].camera` as
+`{ scale, originPx }`.
+
+A completed export reply has this compact shape:
+
+- `ok: true`, `job_id`, `state: "done"`, `format: "avengine.animator.review"`,
+  `version: 1`, `mode: "interactive"`.
+- `output`: `{ path, bytes, sha256 }` for the written HTML file; `path` is the
+  normalized relative output path.
+- `projects`: ordered `{ id, name, revision, documentSha256, clipCount, textures }`.
+- `counts`: `{ projects, clips, frames, textures }` (`frames` is `0` for this
+  interactive player export).
+- `capture`: resolved `{ width, height, fps, stepMs, camera: { scope, fit, paddingPx,
+  explicit } }`.
+- `durations`: ordered per-clip `{ projectId, clipId, label, durationMs, holdMs,
+  looping, still, camera: { scale, originPx } }`.
+- `warnings`: includes `{ code: "interactive_extractable", message: ... }`.
+- `runtime`: `{ profile: "webgpu-then-webgl2", jsonAdapter: "committed-pkg",
+  packages: ["adapter", "render-webgl2"], glue: "rt-glue-js" }`.
+- `durationPage`: `{ cursor, limit, total, nextCursor }` when returned by an export
+  wait, `status` or `result`.
+
+No reply contains HTML, base64 or a host path; the HTML itself is the only output.
+An export reply never includes the file body.
+
+### Status, result and cancel
+
+With `wait_ms: 0` (default) `export` returns as soon as the bounded job starts:
+`{ ok: true, job_id, state: "queued" | "running", progress }`. With `wait_ms > 0`
+it waits up to that many milliseconds: if the job finishes, the reply is the
+completed summary above; if it fails or is cancelled, the tool result is
+`isError: true` with `{ ok: false, job_id, state, error }`; if still running, the
+reply has `job_id`, `state` and `progress`. `progress` carries `phase`, project
+and clip indices/counts, frame indices/counts and `fraction`.
+
+Terminal states are `done`, `failed` and `cancelled`. Use the job operations:
+
+- `{ "operation": "status", "job_id", "wait_ms" }` returns `{ ok: true, job_id,
+  state, progress }` while active; when `done` it adds `result` with the compact
+  summary (`durations` paged at cursor 0, limit 50); when `failed` or `cancelled`
+  it adds `error` (`code`, `message`, details). `wait_ms` is optional (0..600000).
+- `{ "operation": "result", "job_id", "cursor", "limit" }` returns the current
+  snapshot without waiting. `cursor` is a non-negative integer (default 0) and
+  `limit` is 1..200 (default 50). For `done` it returns `result` with `durations`
+  sliced to that page and `result.durationPage: { cursor, limit, total, nextCursor }`
+  (`nextCursor` is `null` on the last page). For active jobs `result` is `null`;
+  for `failed`/`cancelled` it returns `state` and `error` (the lookup envelope is
+  still `ok: true`; check `state` and `error`). It never returns HTML or base64.
+- `{ "operation": "cancel", "job_id" }` cooperatively aborts an active job, cleans
+  its staging file and waits up to the cancel grace for cleanup. It returns
+  `{ ok: true, job_id, state, cancelled }`; `cancelled` is `true` only when the
+  terminal state is `cancelled`. Cancelling a terminal job is idempotent and
+  returns its state unchanged; an in-flight commit is allowed to finish and can
+  still end `done`. A repeated cancel of a cancelled job returns `cancelled: true`.
+
+Unknown job ids answer `job_not_found`; expired ids answer `job_expired`. Jobs
+are bounded by the resolved limits: default `maxConcurrentJobs: 2` (overflow
+answers `concurrent_limit`), `maxJobRuntimeMs: 600000` (a runtime timeout fails
+the job with `budget_exceeded`), `jobTtlMs: 900000` after a terminal state,
+`cancelGraceMs: 5000`, and 128-character job ids. Exact resolved values are always
+in `capabilities.limits`.
+
+### Error handling and limits
+
+Tool failures are a normal MCP result with `isError: true` and a canonical JSON
+envelope `{ ok: false, error: { code, message, ...details } }` in `content[0].text`.
+Capabilities calls do not fail merely because the root is unset or the WebGL2
+package is missing: read `write.enabled`/`write.code` and
+`runtime.available`/`runtime.code`. Argument, root, output-path and overwrite
+refusals and strict scoped editing happen before a job starts (no `job_id`);
+input project loading (missing files, text decode/parse and symlink escapes),
+stale revision, missing textures, output conflicts, package/render and publish
+failures fail the job (with `wait_ms > 0` they return `isError: true` plus `job_id`
+and `state: "failed"`; with `wait_ms: 0` poll `status`). Check `state` and `error`
+on `status`/`result` rather than assuming the outer `ok` means success.
+
+Common codes: `invalid_argument` (unknown/malformed argument, empty or duplicate
+selection, invalid document or schema), `unsupported_mode` (`gif` or other mode),
+`project_unavailable` (unset/non-absolute/unreadable root), `unscoped_write`
+(strict scoped editing), `path_escape` (absolute/backslash/`..`/symlink/outside
+root), `file_not_found` (missing input project or output parent directory),
+`not_a_file`, `target_exists` (existing output without `overwrite: true`),
+`output_conflict` (output is an input document or texture), `stale_revision`
+(current snapshot `base_revision` mismatch, with `expected` and `actual`),
+`missing_texture` (with `projectId`, `asset` and relative path), `decode_error`
+(invalid PNG/WebP texture or non-UTF-8 document), `unknown_id` (selected clip or
+player default not in the deck), `budget_exceeded` (resolved project, clip,
+pixel, HTML, texture, path or runtime budget; details name the limit),
+`wasm_package_unavailable` (missing/invalid adapter or WebGL2 package),
+`render_unavailable`, `render_failed`, `write_failed`, `concurrent_limit`,
+`job_not_found`, `job_expired`, `cancelled` and `internal_error`.
+
+Default resolved limits: 32 projects, 512 total clips, 2048 px per side and
+4,194,304 capture pixels, 256 MiB HTML, 32 MiB per texture, 2048 px texture side,
+128 MiB total textures, 2 concurrent jobs, 10-minute job runtime, 15-minute
+terminal TTL, 5-second cancel grace, 1024-character paths, 200-character titles
+and names, 86,400,000 ms clip/hold duration and 12 playback speeds. The reply
+reports every resolved value; narrow the request after a bound instead of retrying
+larger.
+
+The HTML assembly is an injectable boundary in `composeReviewExport(owner, {
+assemble })`; focus coverage lives in `tests/review-export.test.mjs` and
+`node --test animator/mcp/tests/standalone-review-html.mjs` drives the real stdio
+client with isolated project fixtures and a trusted host WebGL2 package override.
