@@ -7,7 +7,7 @@
 
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { cp, mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { cp, link, mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -805,5 +805,60 @@ test("current export protects the bound project document and surfaces context fa
     assert.equal(contextFailed.body.error.code, "project_unavailable");
     await assert.rejects(stat(join(root, "review.html")));
     await failing.close();
+  });
+});
+
+test("output conflict detects hard links and case-variant aliases of inputs", async () => {
+  await withRoot(async (root) => {
+    await copyFabric(root, "fabric");
+    const source = join(root, "fabric/animator.ron");
+    const original = await readFile(source, "utf8");
+    await link(source, join(root, "hardlink.html"));
+    const owner = { async call() { throw new Error("unexpected owner call"); } };
+    const composed = composeReviewExport(owner, {
+      env: { AVENGINE_ANIMATOR_MCP_PROJECT_ROOT: root },
+      assemble: fakeAssembler().assemble,
+    });
+    const linked = parse(
+      await composed.call("animator_export_html", {
+        operation: "export",
+        source: "projects",
+        projects: [{ path: "fabric/animator.ron" }],
+        output: "hardlink.html",
+        overwrite: true,
+        wait_ms: 5000,
+      }),
+    );
+    assert.equal(linked.isError, true);
+    assert.equal(linked.body.error.code, "output_conflict");
+    assert.equal(await readFile(source, "utf8"), original);
+
+    const probe = join(root, "CaseProbe.tmp");
+    await writeFile(probe, "probe");
+    let caseInsensitive = false;
+    try {
+      const upper = await stat(probe);
+      const lower = await stat(join(root, "caseprobe.tmp"));
+      caseInsensitive = upper.ino === lower.ino && upper.dev === lower.dev;
+    } catch {
+      caseInsensitive = false;
+    }
+    if (caseInsensitive) {
+      const cased = parse(
+        await composed.call("animator_export_html", {
+          operation: "export",
+          source: "projects",
+          projects: [{ path: "fabric/animator.ron" }],
+          output: "fabric/ANIMATOR.RON",
+          overwrite: true,
+          wait_ms: 5000,
+        }),
+      );
+      assert.equal(cased.isError, true);
+      assert.equal(cased.body.error.code, "output_conflict");
+      assert.equal(await readFile(source, "utf8"), original);
+    }
+    assert.ok(!(await readdir(root)).some((name) => name.endsWith(".tmp") && name !== "CaseProbe.tmp"));
+    await composed.close();
   });
 });

@@ -79,6 +79,17 @@ function sha256Hex(bytes) {
   return createHash("sha256").update(bytes).digest("hex");
 }
 
+function fileIdentity(info) {
+  if (!info || typeof info.dev !== "number" || typeof info.ino !== "number") return null;
+  return `${info.dev}:${info.ino}`;
+}
+
+function targetConflictsWithInputs(target, inputs) {
+  if (inputs.canonicalPaths.has(target.path)) return true;
+  const identity = fileIdentity(target.info);
+  return identity !== null && inputs.identities.has(identity);
+}
+
 function stripRoot(message, root) {
   if (typeof message !== "string" || typeof root !== "string" || root.length === 0) return message;
   return message.split(root).join(".");
@@ -523,6 +534,7 @@ async function collectTextures({ document, basePath, projectId, root, limits, si
   const entries = textureDeclarations(document);
   const textures = [];
   const canonicalPaths = new Set();
+  const identities = new Set();
   const directory = basePath ? posix.dirname(basePath) : "";
   const base = directory === "." ? "" : directory;
   for (const [asset, value] of entries) {
@@ -640,6 +652,8 @@ async function collectTextures({ document, basePath, projectId, root, limits, si
       );
     }
     canonicalPaths.add(file.path);
+    const identity = fileIdentity(file.info);
+    if (identity !== null) identities.add(identity);
     textures.push({
       asset,
       mime: header.format === "webp" ? "image/webp" : "image/png",
@@ -648,7 +662,7 @@ async function collectTextures({ document, basePath, projectId, root, limits, si
       height: header.height,
     });
   }
-  return { textures, canonicalPaths };
+  return { textures, canonicalPaths, identities };
 }
 
 async function resolveProjectDocumentPath(root, requested) {
@@ -773,6 +787,7 @@ async function collectCurrentProject({ owner, input, root, limits, signal }) {
   const document = snapshot.document;
   let boundPath = null;
   let boundCanonicalPath = null;
+  let boundIdentity = null;
   let contextResult;
   try {
     contextResult = await owner.call("animator_project", { operation: "context" });
@@ -793,6 +808,7 @@ async function collectCurrentProject({ owner, input, root, limits, signal }) {
     try {
       const boundFile = await resolveProjectFile(root, boundPath);
       boundCanonicalPath = boundFile.path;
+      boundIdentity = fileIdentity(boundFile.info);
     } catch (error) {
       if (error instanceof ProjectError && error.code === "file_not_found") {
         try {
@@ -809,7 +825,7 @@ async function collectCurrentProject({ owner, input, root, limits, signal }) {
     }
   }
   const clips = extractClips(document);
-  const { textures, canonicalPaths } = await collectTextures({
+  const { textures, canonicalPaths, identities } = await collectTextures({
     document,
     basePath: boundPath,
     projectId: input.id,
@@ -818,6 +834,7 @@ async function collectCurrentProject({ owner, input, root, limits, signal }) {
     signal,
   });
   if (boundCanonicalPath !== null) canonicalPaths.add(boundCanonicalPath);
+  if (boundIdentity !== null) identities.add(boundIdentity);
   return {
     id: input.id,
     name: input.name ?? (typeof document.name === "string" && document.name.length > 0 ? document.name : input.id),
@@ -833,6 +850,7 @@ async function collectCurrentProject({ owner, input, root, limits, signal }) {
     textures,
     clips,
     canonicalPaths,
+    identities,
   };
 }
 
@@ -880,7 +898,7 @@ async function collectProjectFile({ input, root, limits, signal }) {
   const document = await parseProjectDocument(format, text, file.relative);
   const directory = posix.dirname(file.relative);
   const basePath = directory === "." ? file.relative : `${directory}/animator.ron`;
-  const { textures, canonicalPaths } = await collectTextures({
+  const { textures, canonicalPaths, identities } = await collectTextures({
     document,
     basePath,
     projectId: input.id,
@@ -889,6 +907,8 @@ async function collectProjectFile({ input, root, limits, signal }) {
     signal,
   });
   canonicalPaths.add(file.path);
+  const documentIdentity = fileIdentity(file.info);
+  if (documentIdentity !== null) identities.add(documentIdentity);
   const fallbackName = basename(file.relative).replace(/\.(ron|json)$/i, "");
   return {
     id: input.id,
@@ -905,12 +925,14 @@ async function collectProjectFile({ input, root, limits, signal }) {
     textures,
     clips: extractClips(document),
     canonicalPaths,
+    identities,
   };
 }
 
 async function collectFacts({ owner, plan, root, limits, signal, progress }) {
   const projects = [];
   const canonicalPaths = new Set();
+  const identities = new Set();
   const total = plan.inputs.length;
   for (let index = 0; index < plan.inputs.length; index += 1) {
     throwIfAborted(signal);
@@ -926,7 +948,9 @@ async function collectFacts({ owner, plan, root, limits, signal, progress }) {
         ? await collectCurrentProject({ owner, input, root, limits, signal })
         : await collectProjectFile({ input, root, limits, signal });
     for (const path of collected.canonicalPaths) canonicalPaths.add(path);
+    for (const identity of collected.identities) identities.add(identity);
     delete collected.canonicalPaths;
+    delete collected.identities;
     projects.push(collected);
   }
   progress({
@@ -935,7 +959,7 @@ async function collectFacts({ owner, plan, root, limits, signal, progress }) {
     projectCount: total,
     fraction: 0.1,
   });
-  return { projects, canonicalPaths };
+  return { projects, canonicalPaths, identities };
 }
 
 // ---------------------------------------------------------------------------
@@ -1461,7 +1485,7 @@ export function composeReviewExport(owner, options = {}) {
           throw cleanRootError(error, root);
         }
         throwIfAborted(signal);
-        if (collected.canonicalPaths.has(target.path)) {
+        if (targetConflictsWithInputs(target, collected)) {
           throw makeError(
             "output_conflict",
             `output ${parsed.output} resolves to an input project document or texture`,
@@ -1503,7 +1527,7 @@ export function composeReviewExport(owner, options = {}) {
         ) {
           throw makeError("render_failed", "The review assembler returned no HTML bytes", {});
         }
-        if (collected.canonicalPaths.has(target.path)) {
+        if (targetConflictsWithInputs(target, collected)) {
           throw makeError(
             "output_conflict",
             `output ${parsed.output} resolves to an input project document or texture`,
@@ -1524,7 +1548,7 @@ export function composeReviewExport(owner, options = {}) {
             { path: parsed.output },
           );
         }
-        if (collected.canonicalPaths.has(publishTarget.path)) {
+        if (targetConflictsWithInputs(publishTarget, collected)) {
           throw makeError(
             "output_conflict",
             `output ${parsed.output} resolves to an input project document or texture`,
