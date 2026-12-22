@@ -522,6 +522,8 @@ export async function computeReviewCameras(input, options = {}) {
   const now = typeof options.now === "function" ? options.now : () => Date.now();
   const signal = input.signal;
   const progress = typeof input.progress === "function" ? input.progress : null;
+  const yieldToTask =
+    typeof options.yield === "function" ? options.yield : typeof input.yield === "function" ? input.yield : null;
   const context = { phase: "camera", fit, scope };
 
   // Build the sampling plan and enforce the sample budget before opening WASM.
@@ -568,10 +570,10 @@ export async function computeReviewCameras(input, options = {}) {
   let lastReportedBucket = -1;
   const progressStride = Math.max(1, Math.floor(totalSamples / PROGRESS_BUCKETS));
   const report = (projectIndex, clipIndex, frameIndex, frameCount, force = false) => {
-    if (!progress) return;
-    if (!force && completedSamples !== totalSamples && completedSamples % progressStride !== 0) return;
+    if (!progress) return false;
+    if (!force && completedSamples !== totalSamples && completedSamples % progressStride !== 0) return false;
     const bucket = totalSamples > 0 ? Math.floor((completedSamples / totalSamples) * PROGRESS_BUCKETS) : PROGRESS_BUCKETS;
-    if (!force && bucket === lastReportedBucket) return;
+    if (!force && bucket === lastReportedBucket) return false;
     lastReportedBucket = bucket;
     progress({
       ...context,
@@ -583,6 +585,7 @@ export async function computeReviewCameras(input, options = {}) {
       frameCount,
       fraction: totalSamples > 0 ? Math.min(1, completedSamples / totalSamples) : 1,
     });
+    return true;
   };
   const checkTime = (projectId, clipId) => {
     const elapsedMs = now() - startedAt;
@@ -641,7 +644,9 @@ export async function computeReviewCameras(input, options = {}) {
         const { clip, clipIndex, sampling } = clipsPlan[plannedIndex];
         throwIfAborted(signal);
         checkTime(project.id, clip.id);
-        report(projectIndex, clipIndex, 0, sampling.count, true);
+        if (report(projectIndex, clipIndex, 0, sampling.count, true) && yieldToTask) {
+          await yieldToTask();
+        }
         let clipBounds = null;
         for (let sampleIndex = 0; sampleIndex < sampling.count; sampleIndex += 1) {
           throwIfAborted(signal);
@@ -690,7 +695,9 @@ export async function computeReviewCameras(input, options = {}) {
           });
           clipBounds = unionCameraBounds(clipBounds, poseBounds);
           completedSamples += 1;
-          report(projectIndex, clipIndex, sampleIndex + 1, sampling.count, false);
+          if (report(projectIndex, clipIndex, sampleIndex + 1, sampling.count, false) && yieldToTask) {
+            await yieldToTask();
+          }
           throwIfAborted(signal);
         }
         projectBounds = unionCameraBounds(projectBounds, clipBounds);
@@ -704,7 +711,9 @@ export async function computeReviewCameras(input, options = {}) {
           { ...context, projectId: project.id, clipId: clip.id },
         );
         projectCameras[clip.id] = { camera, bounds: clipBounds };
-        report(projectIndex, clipIndex, sampling.count, sampling.count, true);
+        if (report(projectIndex, clipIndex, sampling.count, sampling.count, true) && yieldToTask) {
+          await yieldToTask();
+        }
       }
       if (scope === "project") {
         const projectCamera = validateCamera(

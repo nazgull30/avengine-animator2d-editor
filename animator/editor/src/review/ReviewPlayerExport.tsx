@@ -14,7 +14,11 @@ import type { ImageAssets } from "../imageAssets";
 import type { AnimatorSession } from "../session";
 import { loadBrowserReviewAssets, type ReviewPlayerAssets } from "./browserAssets";
 import { exportReviewPlayer, estimateEditorReview } from "./exportReview";
-import { collectEditorReviewFacts, type EditorReviewFacts } from "./source";
+import {
+  collectEditorReviewFacts,
+  type EditorReviewFacts,
+  type ReviewTextureCache,
+} from "./source";
 import "../video/video.css";
 import "./reviewPlayer.css";
 
@@ -268,6 +272,9 @@ function ReviewDialog({
   const dialog = useRef<HTMLDialogElement>(null);
   const job = useRef<AbortController | null>(null);
   const preview = useRef<string | null>(null);
+  const textureCacheRef = useRef<ReviewTextureCache | null>(null);
+  if (!textureCacheRef.current) textureCacheRef.current = new WeakMap<File, Uint8Array>();
+  const textureCache = textureCacheRef.current;
 
   const [prepared, setPrepared] = useState<ReviewPrepared>({ loading: true });
   const [title, setTitle] = useState(
@@ -336,6 +343,7 @@ function ReviewDialog({
         facts = await collectEditorReviewFacts(session, images, {
           projectId: "p0",
           name,
+          textureCache,
           signal: controller.signal,
         });
       } catch (reason) {
@@ -533,6 +541,7 @@ function ReviewDialog({
       const exported = await exportReviewPlayer(session, images, built.request, {
         signal: controller.signal,
         assets: prepared.assets,
+        textureCache,
         progress: (fraction, update) => {
           if (job.current !== controller) return;
           setProgress(Math.max(0, Math.min(1, fraction)));

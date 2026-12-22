@@ -117,6 +117,18 @@ try {
   await hold.fill("250");
   await clipLabel.fill("Wave Loop");
 
+  // Sample the status from browser tasks so a frozen microtask chain at 3% fails.
+  await page.evaluate(() => {
+    const status = document.querySelector('dialog.reviewDialog [role="status"]');
+    window.__reviewStatusLog = [];
+    const sample = () => {
+      const text = (status?.textContent ?? "").replace(/\s+/g, " ").trim();
+      const log = window.__reviewStatusLog;
+      if (log[log.length - 1] !== text) log.push(text);
+    };
+    sample();
+    window.__reviewStatusTimer = setInterval(sample, 5);
+  });
   await exportButton.click();
   const download = dialog.getByRole("link", { name: "Download HTML", exact: true });
   await download.or(dialog.getByRole("alert").first()).first().waitFor({ timeout: 120000 });
@@ -124,6 +136,23 @@ try {
   const resultText = await status.innerText();
   assert.match(resultText, /live Rust WASM/);
   assert.match(resultText, new RegExp(`${clipCount} clips`));
+  const progressLog = await page.evaluate(() => {
+    clearInterval(window.__reviewStatusTimer);
+    return window.__reviewStatusLog;
+  });
+  const progressFrames = progressLog.filter((text) => /^\d+% · /.test(text));
+  assert.ok(
+    progressFrames.some((text) => !/^3% · Reading current character$/.test(text)),
+    `expected intermediate progress phases before completion, saw ${JSON.stringify(progressLog)}`,
+  );
+  assert.ok(
+    progressFrames.some((text) => /Fitting fixed camera|Building review deck|Writing HTML file/.test(text)),
+    `expected a later export phase to paint, saw ${JSON.stringify(progressLog)}`,
+  );
+  assert.ok(
+    progressLog.some((text) => /live Rust WASM/.test(text)),
+    `expected completed status, saw ${JSON.stringify(progressLog)}`,
+  );
   await page.screenshot({ path: `${dir}/review-dialog-result.png` });
 
   const downloading = page.waitForEvent("download");

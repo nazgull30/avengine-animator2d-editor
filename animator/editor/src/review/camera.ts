@@ -112,6 +112,7 @@ export async function editorReviewCameras(options: {
   readonly facts: unknown;
   readonly projects: readonly ReviewResolvedProject[];
   readonly assets: ReviewPlayerAssets;
+  readonly yield?: () => Promise<void>;
   readonly signal?: AbortSignal;
   readonly progress?: (update: ReviewCameraUpdate) => void;
 }): Promise<Record<string, Record<string, ReviewCamera>>> {
@@ -126,6 +127,6 @@ export async function editorReviewCameras(options: {
   });
   return computeReviewCameras(
     { plan, facts, projects, signal, progress },
-    { engine },
+    { engine, yield: options.yield },
   ) as Promise<Record<string, Record<string, ReviewCamera>>>;
 }
