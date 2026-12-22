@@ -14,6 +14,7 @@ import { assembleReviewHtml } from "../../../review/builder/assemble-html.mjs";
 import { reviewError } from "../../../review/core/errors.mjs";
 import { DEFAULT_REVIEW_LIMITS } from "../../../review/core/limits.mjs";
 import { loadBrowserReviewAssets, type ReviewPlayerAssets } from "./browserAssets";
+import { createCameraProgressPacer } from "./progressPacing";
 import {
   editorReviewCameras,
   type EditorReviewPlan,
@@ -309,9 +310,15 @@ export async function exportReviewPlayer(
     const clamped = clampFraction(fraction);
     progress?.(clamped, { ...update, fraction: clamped });
   };
+  const cameraPacer = createCameraProgressPacer<ReviewProgressUpdate>({
+    report: (fraction, update) => report(fraction, update),
+    yieldTask: () => yieldToBrowserTask(signal),
+    checkAbort: () => throwIfAborted(signal),
+  });
   const reportPhase = async (fraction: number, update: ReviewProgressUpdate) => {
     report(fraction, update);
     await yieldToBrowserTask(signal);
+    cameraPacer.markResumed();
   };
 
   throwIfAborted(signal);
@@ -384,10 +391,10 @@ export async function exportReviewPlayer(
     facts,
     projects: estimate.resolvedProjects,
     assets,
-    yield: () => yieldToBrowserTask(signal),
+    yield: () => cameraPacer.yieldIfDue().then(() => undefined),
     signal,
     progress: (update) => {
-      report(0.22 + 0.42 * clampFraction(update.fraction ?? 0), {
+      cameraPacer.post(0.22 + 0.42 * clampFraction(update.fraction ?? 0), {
         phase: "camera",
         projectIndex: update.projectIndex ?? 0,
         projectCount: update.projectCount ?? 1,
