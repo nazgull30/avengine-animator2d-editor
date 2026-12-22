@@ -28,6 +28,8 @@ export type CameraProgressPacer<T> = {
   readonly yieldIfDue: () => Promise<boolean>;
   /** Mark that the browser resumed; drop stale pending updates and restart the clock. */
   readonly markResumed: () => void;
+  /** Abort-check and synchronously flush the latest pending update without yielding. */
+  readonly flush: () => void;
 };
 
 export function createCameraProgressPacer<T>(
@@ -58,6 +60,13 @@ export function createCameraProgressPacer<T>(
       await options.yieldTask();
       markResumed();
       return true;
+    },
+    flush() {
+      options.checkAbort();
+      if (!pending) return;
+      const next = pending;
+      pending = null;
+      options.report(next.fraction, next.update);
     },
     markResumed,
   };

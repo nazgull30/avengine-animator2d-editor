@@ -583,6 +583,8 @@ export async function computeReviewCameras(input, options = {}) {
       clipCount: entries[projectIndex].clipsPlan.length,
       frameIndex,
       frameCount,
+      completedSamples,
+      totalSamples,
       fraction: totalSamples > 0 ? Math.min(1, completedSamples / totalSamples) : 1,
     });
     return true;

@@ -390,6 +390,7 @@ async function fetchResponse(url, fetchImpl, signal, component, what) {
  *   fetchImpl?: typeof fetch,
  *   signal?: AbortSignal,
  *   allowDirectArtifacts?: boolean,
+ *   onStep?: (step: string) => void,
  * }} [options]
  * @returns {Promise<{
  *   glueSource: string,
@@ -406,6 +407,7 @@ export async function loadReviewWebgl2Package(options = {}) {
   const signal = options.signal;
   const allowDirectArtifacts = options.allowDirectArtifacts !== false;
   const component = "WebGL2 renderer";
+  const onStep = typeof options.onStep === "function" ? options.onStep : null;
 
   const manifestUrl = new URL(REVIEW_GPU_MANIFEST, baseUrl).href;
   const manifestResponse = await fetchResponse(manifestUrl, fetchImpl, signal, component, "manifest");
@@ -426,6 +428,7 @@ export async function loadReviewWebgl2Package(options = {}) {
   } else if (!(allowDirectArtifacts && manifestResponse.status === 404)) {
     throw reviewAssetError(component, `the package manifest request failed with HTTP ${manifestResponse.status}`);
   }
+  onStep?.("manifest");
 
   const glueUrl = new URL(entryName, baseUrl).href;
   const glueResponse = await fetchResponse(glueUrl, fetchImpl, signal, component, "glue");
@@ -440,6 +443,7 @@ export async function loadReviewWebgl2Package(options = {}) {
     throw reviewAssetError(component, "the package glue could not be read");
   }
   requireText(glueSource, component, "wasm glue source");
+  onStep?.("glue");
 
   const wasmUrl = new URL(wasmName, baseUrl).href;
   const wasmResponse = await fetchResponse(wasmUrl, fetchImpl, signal, component, "wasm");
@@ -454,5 +458,6 @@ export async function loadReviewWebgl2Package(options = {}) {
     throw reviewAssetError(component, "the package wasm could not be read");
   }
   const wasmBytes = requireBytes(new Uint8Array(buffer), component, "wasm bytes");
+  onStep?.("wasm");
   return { glueSource, wasmBytes, manifest };
 }

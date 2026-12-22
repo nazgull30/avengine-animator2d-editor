@@ -55,6 +55,23 @@ export type ReviewBrowserPackage = {
   wasmBytes: Uint8Array;
 };
 
+/** Steps completed while loading the default browser asset bundle. */
+export type BrowserReviewAssetProgress = {
+  readonly completed: number;
+  readonly total: number;
+  readonly step: string;
+};
+
+/** Number of default asset artifacts + runtime build actually executed. */
+export function browserReviewAssetWorkUnits(
+  options: Pick<LoadBrowserReviewAssetsOptions, "adapterWasm" | "renderer"> = {},
+): number {
+  return (options.adapterWasm === undefined ? 1 : 0) + (options.renderer === undefined ? 3 : 0) + 1;
+}
+
+/** Default runtime payload count: JSON adapter, WebGL2 renderer and glue. */
+export const BROWSER_REVIEW_DEFAULT_RUNTIME_PAYLOAD_COUNT = 3;
+
 /** Options for loading the complete browser asset bundle. */
 export type LoadBrowserReviewAssetsOptions = {
   /** Document base used to resolve `webgl2/`; defaults to `document.baseURI`. */
@@ -69,6 +86,8 @@ export type LoadBrowserReviewAssetsOptions = {
   adapterGlue?: string;
   adapterWasm?: Uint8Array;
   renderer?: ReviewBrowserPackage;
+  /** Called as each executed artifact/runtime step completes. */
+  progress?: (update: BrowserReviewAssetProgress) => void;
 };
 
 function isAbortError(error: unknown): boolean {
@@ -122,22 +141,32 @@ export async function loadBrowserReviewAssets(
   if (typeof fetchImpl !== "function") {
     throw reviewAssetError("JSON adapter", "no fetch implementation is available");
   }
+  const total = browserReviewAssetWorkUnits(options);
+  let completed = 0;
+  const report = (step: string) => {
+    completed += 1;
+    options.progress?.({ completed, total, step });
+  };
   const adapterGlue = options.adapterGlue ?? jsonAdapterGlue;
-  const adapterWasm =
-    options.adapterWasm ??
-    (await fetchAdapterWasm(
+  let adapterWasm = options.adapterWasm;
+  if (adapterWasm === undefined) {
+    adapterWasm = await fetchAdapterWasm(
       jsonAdapterWasmUrl,
       fetchImpl,
       options.signal,
-    ));
-  const renderer =
-    options.renderer ??
-    (await loadReviewWebgl2Package({
+    );
+    report("adapter-wasm");
+  }
+  let renderer = options.renderer;
+  if (renderer === undefined) {
+    renderer = await loadReviewWebgl2Package({
       baseUrl: resolveRendererBase(options),
       fetchImpl,
       signal: options.signal,
-    }));
-  return buildReviewAssets({
+      onStep: (step) => report(`webgl2-${step}`),
+    });
+  }
+  const assets = buildReviewAssets({
     shell,
     style,
     scripts: {
@@ -149,6 +178,8 @@ export async function loadBrowserReviewAssets(
     adapter: { glueSource: adapterGlue, wasmBytes: adapterWasm },
     renderer,
   }) as ReviewPlayerAssets;
+  report("runtime-build");
+  return assets;
 }
 
 /** Alias matching the shared Node loader's name for export adapters. */
