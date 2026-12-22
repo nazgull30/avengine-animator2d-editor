@@ -7,7 +7,7 @@
 // playhead, locks or the dirty state; the caller's image registry is only read.
 
 import { reviewError } from "../../../review/core/errors.mjs";
-import { sha256Hex } from "../../../review/core/sha256.mjs";
+import { sha256HexAsync } from "../../../review/core/sha256.mjs";
 import { documentImageIds } from "../examples/characterPacks";
 import { imageHeaderDimensions } from "../imageHeader";
 import type { ImageAssets } from "../imageAssets";
@@ -307,7 +307,7 @@ export async function collectEditorReviewFacts(
           revision: snapshot.revision,
           documentFormat: "ron",
           documentVersion: document.schema_version,
-          documentSha256: sha256Hex(bytes),
+          documentSha256: await sha256HexAsync(bytes),
         },
         document: { format: "ron", text: exported.document },
         textures,

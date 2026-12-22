@@ -399,7 +399,12 @@ export function resolveReviewProjects(plan, facts, options = {}) {
       });
     }
     const documentText = requireString(fact.document.text, `${path}.document.text`, { min: 1, max: 256 * 1024 * 1024, noControl: false });
-    const documentSha256 = sha256Hex(new TextEncoder().encode(documentText));
+    const documentDigestCache = options.documentDigestCache;
+    let documentSha256 = documentDigestCache?.get(documentText);
+    if (documentSha256 === undefined) {
+      documentSha256 = sha256Hex(new TextEncoder().encode(documentText));
+      documentDigestCache?.set(documentText, documentSha256);
+    }
     if (documentSha256 !== source.documentSha256) {
       bad(`${path}.document.text does not match source.sha256`, {
         path: `${path}.source.sha256`,
@@ -545,7 +550,7 @@ export function estimateReview(plan, facts, options = {}) {
   if (!Number.isSafeInteger(runtimeBytes) || runtimeBytes < 0) {
     bad("runtimeBytes must be a non-negative integer", { runtimeBytes });
   }
-  const resolvedProjects = resolveReviewProjects(plan, facts, { limits });
+  const resolvedProjects = resolveReviewProjects(plan, facts, { ...options, limits });
   const warnings = [
     {
       code: "interactive_extractable",

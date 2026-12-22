@@ -9,8 +9,8 @@
 // embedded Rust WASM runtime live; there is no GIF mode or prerecorded frames.
 
 import { normalizeReviewRequest, estimateReview } from "../../../review/builder/collect.mjs";
-import { buildReviewDeck } from "../../../review/builder/manifest.mjs";
-import { assembleReviewHtml } from "../../../review/builder/assemble-html.mjs";
+import { buildReviewDeckAsync } from "../../../review/builder/manifest.mjs";
+import { assembleReviewHtmlAsync } from "../../../review/builder/assemble-html.mjs";
 import { createClipSampling } from "../../../review/builder/camera.mjs";
 import { reviewError } from "../../../review/core/errors.mjs";
 import { DEFAULT_REVIEW_LIMITS } from "../../../review/core/limits.mjs";
@@ -56,7 +56,7 @@ type NormalizeReviewRequest = (
 type EstimateReview = (
   plan: Record<string, any>,
   facts: unknown,
-  options: { limits: ReviewLimits; runtimeBytes: number },
+  options: { limits: ReviewLimits; runtimeBytes: number; documentDigestCache?: Map<string, string> },
 ) => {
   estimatedBytes: number;
   htmlEstimatedBytes: number;
@@ -70,29 +70,35 @@ type BuildReviewDeck = (input: {
   runtime: unknown;
   warnings: readonly ReviewExportWarning[];
   limits: ReviewLimits;
-  progress?: (update: DeckProgress) => void;
-}) => {
+  progress?: (update: DeckProgress) => void | Promise<void>;
+  digestCache?: WeakMap<Uint8Array, string | Promise<string>>;
+}) => Promise<{
   deck: ReviewPlayerDeck;
   payloads: readonly unknown[];
   summary: ReviewExportSummary;
-};
+}>;
 type AssembleReviewHtml = (input: {
   deck: ReviewPlayerDeck;
   payloads: readonly unknown[];
   assets: ReviewPlayerAssets;
   limits: ReviewLimits;
-  progress?: (update: DeckProgress) => void;
-}) => {
+  progress?: (update: DeckProgress) => void | Promise<void>;
+  signal?: AbortSignal;
+  yieldToTask?: () => Promise<void>;
+  digestCache?: WeakMap<Uint8Array, string | Promise<string>>;
+}) => Promise<{
   html: string;
   bytes: Uint8Array;
   byteLength: number;
   sha256: string;
-};
+}>;
 
 const normalizeRequest = normalizeReviewRequest as unknown as NormalizeReviewRequest;
 const estimateWithPlan = estimateReview as unknown as EstimateReview;
-const buildDeck = buildReviewDeck as unknown as BuildReviewDeck;
-const assembleHtml = assembleReviewHtml as unknown as AssembleReviewHtml;
+const buildDeck = buildReviewDeckAsync as unknown as BuildReviewDeck;
+const assembleHtml = assembleReviewHtmlAsync as unknown as AssembleReviewHtml;
+
+const preflightDocumentDigests = new WeakMap<object, Map<string, string>>();
 
 export type ReviewExportPhase =
   | "collect"
@@ -294,7 +300,12 @@ export function estimateEditorReview(
   const plan = normalizeRequest(request, limits);
   const runtimeBytes =
     options.runtimeBytes ?? (options.assets ? reviewRuntimeBytes(options.assets) : 0);
-  const estimate = estimateWithPlan(plan, facts, { limits, runtimeBytes });
+  let documentDigestCache = preflightDocumentDigests.get(facts as object);
+  if (!documentDigestCache) {
+    documentDigestCache = new Map<string, string>();
+    preflightDocumentDigests.set(facts as object, documentDigestCache);
+  }
+  const estimate = estimateWithPlan(plan, facts, { limits, runtimeBytes, documentDigestCache });
   return { plan, estimate, runtimeBytes };
 }
 
@@ -498,9 +509,14 @@ export async function exportReviewPlayer(
     await settlePhase();
   }
 
+  const estimateDocumentDigests = new Map<string, string>();
+  if (fact.document?.text && typeof fact.source.documentSha256 === "string") {
+    estimateDocumentDigests.set(fact.document.text, fact.source.documentSha256);
+  }
   const estimate = estimateWithPlan(plan, facts, {
     limits,
     runtimeBytes: reviewRuntimeBytes(assets),
+    documentDigestCache: estimateDocumentDigests,
   });
   throwIfAborted(signal);
   tracker.advance("estimate", 1, 1, "budget-checks", {
@@ -570,19 +586,22 @@ export async function exportReviewPlayer(
   }));
 
   throwIfAborted(signal);
-  const built = buildDeck({
+  const digestCache = new WeakMap<Uint8Array, string | Promise<string>>();
+  const built = await buildDeck({
     plan,
     projects,
     runtime: assets.runtime,
     warnings: estimate.warnings,
     limits,
-    progress: (update) => {
+    digestCache,
+    progress: async (update) => {
       if (!tracker || !workPlan) return;
       tracker.progressTo("deck", update.completed, workPlan.deckUnits, "deck-steps", {
         projectIndex: 0,
         projectCount: 1,
         clipCount,
       });
+      await yieldToBrowserTask(signal);
     },
   });
   throwIfAborted(signal);
@@ -594,18 +613,22 @@ export async function exportReviewPlayer(
   await settlePhase();
   throwIfAborted(signal);
 
-  const assembled = assembleHtml({
+  const assembled = await assembleHtml({
     deck: built.deck,
     payloads: built.payloads,
     assets,
     limits,
-    progress: (update) => {
+    signal,
+    digestCache,
+    yieldToTask: () => yieldToBrowserTask(signal),
+    progress: async (update) => {
       if (!tracker || !workPlan) return;
       tracker.progressTo("assemble", update.completed, workPlan.assembleUnits, "payloads", {
         projectIndex: 0,
         projectCount: 1,
         clipCount,
       });
+      await yieldToBrowserTask(signal);
     },
   });
   throwIfAborted(signal);
