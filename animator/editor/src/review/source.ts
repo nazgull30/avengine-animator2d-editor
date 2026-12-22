@@ -65,6 +65,8 @@ export type CollectReviewOptions = {
   readonly name?: string;
   /** Held videos/captures observe cancellation between asset reads. */
   readonly signal?: AbortSignal;
+  /** Bounds one texture file read so a stalled File cannot freeze the dialog. */
+  readonly readTimeoutMs?: number;
 };
 
 const ANIMATION_TRACK_ARRAYS = [
@@ -90,10 +92,59 @@ function clipHasTracks(clip: unknown): boolean {
   );
 }
 
+const DEFAULT_TEXTURE_READ_TIMEOUT_MS = 30_000;
+
+function textureReadTimeout(value: number | undefined): number {
+  if (value === undefined) return DEFAULT_TEXTURE_READ_TIMEOUT_MS;
+  if (!Number.isFinite(value) || value <= 0) {
+    throw reviewError("invalid_argument", "Review texture read timeout must be a positive finite number", {
+      readTimeoutMs: value,
+    });
+  }
+  return value;
+}
+
 function throwIfAborted(signal?: AbortSignal) {
   if (signal?.aborted) {
     throw new DOMException("Review export aborted", "AbortError");
   }
+}
+
+function readTextureBytes(
+  file: Blob,
+  asset: string,
+  projectId: string,
+  options: { readonly signal?: AbortSignal; readonly timeoutMs: number },
+): Promise<Uint8Array> {
+  const { signal, timeoutMs } = options;
+  throwIfAborted(signal);
+  return new Promise<Uint8Array>((resolve, reject) => {
+    let settled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const finish = (error?: unknown, bytes?: Uint8Array) => {
+      if (settled) return;
+      settled = true;
+      if (timer !== undefined) clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
+      if (error !== undefined) reject(error);
+      else resolve(bytes!);
+    };
+    const onAbort = () => finish(new DOMException("Review export aborted", "AbortError"));
+    timer = setTimeout(() => {
+      finish(
+        reviewError("render_failed", `Texture "${asset}" could not be read within ${timeoutMs} ms`, {
+          projectId,
+          asset,
+          timeoutMs,
+        }),
+      );
+    }, timeoutMs);
+    signal?.addEventListener("abort", onAbort, { once: true });
+    file.arrayBuffer().then(
+      (buffer) => finish(undefined, new Uint8Array(buffer)),
+      (error) => finish(error),
+    );
+  });
 }
 
 function textureIds(textures: Readonly<Record<string, string>>, document: Parameters<typeof documentImageIds>[0]) {
@@ -138,6 +189,7 @@ export async function collectEditorReviewFacts(
   throwIfAborted(options.signal);
 
   const projectId = options.projectId ?? "p0";
+  const timeoutMs = textureReadTimeout(options.readTimeoutMs);
   const document = snapshot.document;
   const bytes = new TextEncoder().encode(exported.document);
   const declared = document.textures ?? {};
@@ -152,7 +204,10 @@ export async function collectEditorReviewFacts(
         asset,
       });
     }
-    const data = new Uint8Array(await file.arrayBuffer());
+    const data = await readTextureBytes(file, asset, projectId, {
+      signal: options.signal,
+      timeoutMs,
+    });
     throwIfAborted(options.signal);
     const kind = imageKindOf(data);
     if (!kind) {

@@ -193,6 +193,8 @@ export type ExportReviewOptions = {
   readonly progress?: (fraction: number, update: ReviewExportProgress) => void;
   /** Preloaded review assets; the default loads the editor's WebGL2 package. */
   readonly assets?: ReviewPlayerAssets;
+  /** Bounds one texture file read so a stalled File cannot freeze the dialog. */
+  readonly readTimeoutMs?: number;
   /** Optional resolved review limits; defaults to the shared defaults. */
   readonly limits?: Record<string, number>;
 };
@@ -210,6 +212,26 @@ function abortError(): Error {
 
 function throwIfAborted(signal?: AbortSignal) {
   if (signal?.aborted) throw abortError();
+}
+
+/** Yield to a browser task so React progress updates can paint between phases. */
+function yieldToBrowserTask(signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) return Promise.reject(abortError());
+  return new Promise<void>((resolve, reject) => {
+    let settled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const finish = (error?: Error) => {
+      if (settled) return;
+      settled = true;
+      if (timer !== undefined) clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
+      if (error) reject(error);
+      else resolve();
+    };
+    const onAbort = () => finish(abortError());
+    timer = setTimeout(() => finish(), 0);
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
 }
 
 function clampFraction(value: number): number {
@@ -287,6 +309,10 @@ export async function exportReviewPlayer(
     const clamped = clampFraction(fraction);
     progress?.(clamped, { ...update, fraction: clamped });
   };
+  const reportPhase = async (fraction: number, update: ReviewProgressUpdate) => {
+    report(fraction, update);
+    await yieldToBrowserTask(signal);
+  };
 
   throwIfAborted(signal);
   if (!request || typeof request !== "object" || Array.isArray(request)) {
@@ -312,9 +338,10 @@ export async function exportReviewPlayer(
   const plan = normalizeRequest(request, limits);
   const currentInput = plan.inputs[0] as unknown as { id: string; baseRevision: number };
 
-  report(0.03, { phase: "collect", projectIndex: 0, projectCount: 1 });
+  await reportPhase(0.03, { phase: "collect", projectIndex: 0, projectCount: 1 });
   const facts = await collectEditorReviewFacts(session, images, {
     projectId: currentInput.id,
+    readTimeoutMs: options.readTimeoutMs,
     signal,
   });
   const fact = facts.projects[0];
@@ -327,12 +354,12 @@ export async function exportReviewPlayer(
   }
   throwIfAborted(signal);
 
-  report(0.1, { phase: "assets", projectIndex: 0, projectCount: 1 });
+  await reportPhase(0.1, { phase: "assets", projectIndex: 0, projectCount: 1 });
   const assets =
     options.assets ?? (await loadBrowserReviewAssets({ signal }));
   throwIfAborted(signal);
 
-  report(0.18, { phase: "estimate", projectIndex: 0, projectCount: 1 });
+  await reportPhase(0.18, { phase: "estimate", projectIndex: 0, projectCount: 1 });
   const estimate = estimateWithPlan(plan, facts, {
     limits,
     runtimeBytes: reviewRuntimeBytes(assets),
@@ -343,7 +370,7 @@ export async function exportReviewPlayer(
     (total: number, project: ReviewResolvedProject) => total + project.clips.length,
     0,
   );
-  report(0.22, {
+  await reportPhase(0.22, {
     phase: "camera",
     projectIndex: 0,
     projectCount: 1,
@@ -357,6 +384,7 @@ export async function exportReviewPlayer(
     facts,
     projects: estimate.resolvedProjects,
     assets,
+    yield: () => yieldToBrowserTask(signal),
     signal,
     progress: (update) => {
       report(0.22 + 0.42 * clampFraction(update.fraction ?? 0), {
@@ -387,7 +415,7 @@ export async function exportReviewPlayer(
     }),
   }));
 
-  report(0.7, { phase: "deck", projectIndex: 0, projectCount: 1, clipCount });
+  await reportPhase(0.7, { phase: "deck", projectIndex: 0, projectCount: 1, clipCount });
   throwIfAborted(signal);
   const built = buildDeck({
     plan,
@@ -397,7 +425,7 @@ export async function exportReviewPlayer(
     limits,
   });
 
-  report(0.85, { phase: "assemble", projectIndex: 0, projectCount: 1, clipCount });
+  await reportPhase(0.85, { phase: "assemble", projectIndex: 0, projectCount: 1, clipCount });
   throwIfAborted(signal);
   const assembled = assembleHtml({
     deck: built.deck,
@@ -412,7 +440,7 @@ export async function exportReviewPlayer(
     [bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer],
     { type: "text/html" },
   );
-  report(1, { phase: "done", projectIndex: 0, projectCount: 1, clipCount });
+  await reportPhase(1, { phase: "done", projectIndex: 0, projectCount: 1, clipCount });
   return {
     blob,
     summary: built.summary,
