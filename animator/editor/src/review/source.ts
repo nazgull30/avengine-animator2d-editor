@@ -58,6 +58,9 @@ export type EditorReviewFacts = {
   readonly projects: readonly [EditorReviewProjectFact];
 };
 
+/** Dialog-scoped reuse of immutable File bytes keyed by File identity. */
+export type ReviewTextureCache = WeakMap<File, Uint8Array>;
+
 export type CollectReviewOptions = {
   /** Project id the facts belong to; defaults to the first input id `p0`. */
   readonly projectId?: string;
@@ -67,6 +70,8 @@ export type CollectReviewOptions = {
   readonly signal?: AbortSignal;
   /** Bounds one texture file read so a stalled File cannot freeze the dialog. */
   readonly readTimeoutMs?: number;
+  /** Reuses validated bytes only for the same immutable File identity. */
+  readonly textureCache?: ReviewTextureCache;
 };
 
 const ANIMATION_TRACK_ARRAYS = [
@@ -204,10 +209,17 @@ export async function collectEditorReviewFacts(
         asset,
       });
     }
-    const data = await readTextureBytes(file, asset, projectId, {
-      signal: options.signal,
-      timeoutMs,
-    });
+    const cached = options.textureCache?.get(file);
+    let data: Uint8Array;
+    if (cached !== undefined) {
+      throwIfAborted(options.signal);
+      data = cached;
+    } else {
+      data = await readTextureBytes(file, asset, projectId, {
+        signal: options.signal,
+        timeoutMs,
+      });
+    }
     throwIfAborted(options.signal);
     const kind = imageKindOf(data);
     if (!kind) {
@@ -229,6 +241,7 @@ export async function collectEditorReviewFacts(
         asset,
       });
     }
+    if (cached === undefined) options.textureCache?.set(file, data);
     textures.push({ asset, mime, bytes: data, width, height });
   }
 

@@ -24,6 +24,7 @@ import {
 import {
   collectEditorReviewFacts,
   type EditorReviewFacts,
+  type ReviewTextureCache,
 } from "./source";
 import type { ImageAssets } from "../imageAssets";
 import type { AnimatorSession } from "../session";
@@ -196,6 +197,8 @@ export type ExportReviewOptions = {
   readonly assets?: ReviewPlayerAssets;
   /** Bounds one texture file read so a stalled File cannot freeze the dialog. */
   readonly readTimeoutMs?: number;
+  /** Reuses validated bytes only for the same immutable File identity. */
+  readonly textureCache?: ReviewTextureCache;
   /** Optional resolved review limits; defaults to the shared defaults. */
   readonly limits?: Record<string, number>;
 };
@@ -349,6 +352,7 @@ export async function exportReviewPlayer(
   const facts = await collectEditorReviewFacts(session, images, {
     projectId: currentInput.id,
     readTimeoutMs: options.readTimeoutMs,
+    textureCache: options.textureCache,
     signal,
   });
   const fact = facts.projects[0];
