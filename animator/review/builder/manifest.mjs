@@ -86,7 +86,7 @@ function assertProjectSourceMatchesInput(project, input, base) {
   }
 }
 
-export function buildReviewDeck({ plan, projects, runtime, warnings = [], limits = plan?.limits ?? DEFAULT_REVIEW_LIMITS } = {}) {
+export function buildReviewDeck({ plan, projects, runtime, warnings = [], limits = plan?.limits ?? DEFAULT_REVIEW_LIMITS, progress } = {}) {
   if (!isPlainObject(plan)) bad("buildReviewDeck requires a normalized plan");
   if (plan.mode !== INTERACTIVE_MODE) {
     throw reviewError("unsupported_mode", "Only interactive live WASM decks can be built", { mode: plan.mode });
@@ -104,11 +104,19 @@ export function buildReviewDeck({ plan, projects, runtime, warnings = [], limits
 
   const entries = [];
   const seenPayloadIds = new Set();
+  const report = typeof progress === "function" ? progress : null;
+  let totalPayloads = projects.length + runtime.packages.length + (runtime.glue !== undefined && runtime.glue !== null ? 1 : 0);
+  for (const project of projects) {
+    if (project && Array.isArray(project.textures)) totalPayloads += project.textures.length;
+  }
+  let completedPayloads = 0;
   function addPayload(id, kind, mime, bytes) {
     if (seenPayloadIds.has(id)) bad(`Duplicate generated payload id: ${id}`, { id });
     seenPayloadIds.add(id);
     const entry = payloadEntry(id, kind, mime, requireBytes(bytes, `payload ${id}`));
     entries.push(entry);
+    completedPayloads += 1;
+    report?.({ completed: completedPayloads, total: totalPayloads, id, kind });
     return entry;
   }
 

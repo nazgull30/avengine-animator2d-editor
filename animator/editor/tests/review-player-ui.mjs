@@ -117,14 +117,43 @@ try {
   await hold.fill("250");
   await clipLabel.fill("Wave Loop");
 
-  // Sample the status from browser tasks so a frozen microtask chain at 3% fails.
+  // Sample the status and basis attributes from browser tasks so a frozen microtask chain fails.
   await page.evaluate(() => {
     const status = document.querySelector('dialog.reviewDialog [role="status"]');
     window.__reviewStatusLog = [];
+    window.__reviewProgressLog = [];
     const sample = () => {
       const text = (status?.textContent ?? "").replace(/\s+/g, " ").trim();
       const log = window.__reviewStatusLog;
       if (log[log.length - 1] !== text) log.push(text);
+      const phase = status?.getAttribute("data-review-progress-phase");
+      const completed = status?.getAttribute("data-review-progress-completed");
+      const total = status?.getAttribute("data-review-progress-total");
+      if (!status || !phase || completed === null || total === null) return;
+      const entry = {
+        percent: Number((text.match(/^(\d+)%/) || [])[1]),
+        phase,
+        completed: Number(completed),
+        total: Number(total),
+        phaseCompleted: Number(status.getAttribute("data-review-basis-completed")),
+        phaseTotal: Number(status.getAttribute("data-review-basis-total")),
+        unit: status.getAttribute("data-review-basis-unit"),
+        hasBasis: /work units/.test(text),
+        text,
+      };
+      const entries = window.__reviewProgressLog;
+      const last = entries[entries.length - 1];
+      if (
+        !last ||
+        last.percent !== entry.percent ||
+        last.phase !== entry.phase ||
+        last.completed !== entry.completed ||
+        last.total !== entry.total ||
+        last.phaseCompleted !== entry.phaseCompleted ||
+        last.phaseTotal !== entry.phaseTotal
+      ) {
+        entries.push(entry);
+      }
     };
     sample();
     window.__reviewStatusTimer = setInterval(sample, 5);
@@ -136,11 +165,36 @@ try {
   const resultText = await status.innerText();
   assert.match(resultText, /live Rust WASM/);
   assert.match(resultText, new RegExp(`${clipCount} clips`));
-  const progressLog = await page.evaluate(() => {
+  const { progressLog, progressEntries } = await page.evaluate(() => {
     clearInterval(window.__reviewStatusTimer);
-    return window.__reviewStatusLog;
+    return { progressLog: window.__reviewStatusLog, progressEntries: window.__reviewProgressLog };
   });
   const progressFrames = progressLog.filter((text) => /^\d+% · /.test(text));
+  assert.ok(
+    progressEntries.length > 0,
+    `expected sampled progress with completed/total units, saw ${JSON.stringify(progressLog)}`,
+  );
+  for (const [index, entry] of progressEntries.entries()) {
+    assert.ok(entry.total > 0 && entry.completed >= 0 && entry.completed <= entry.total, JSON.stringify(entry));
+    assert.equal(
+      entry.percent,
+      Math.min(99, Math.floor((entry.completed / entry.total) * 100)),
+      `displayed percent must match completed/total work units: ${JSON.stringify(entry)}`,
+    );
+    assert.ok(entry.percent < 100, `100% must not appear before the HTML download: ${JSON.stringify(entry)}`);
+    assert.equal(entry.hasBasis, true, `basis label missing: ${JSON.stringify(entry)}`);
+    if (index > 0) {
+      assert.ok(entry.completed >= progressEntries[index - 1].completed, "completed units stay monotonic");
+      assert.ok(entry.percent >= progressEntries[index - 1].percent, "displayed percent stays monotonic");
+    }
+  }
+  assert.ok(progressEntries.some((entry) => entry.completed > 0 && entry.completed < entry.total));
+  assert.ok(
+    progressEntries.some((entry) => entry.unit === "camera-samples" && entry.phaseTotal > 0),
+    `expected sampled camera basis, saw ${JSON.stringify(progressEntries)}`,
+  );
+  assert.ok(progressEntries.some((entry) => entry.phase === "deck"));
+  assert.ok(progressEntries.some((entry) => entry.phase === "assemble"));
   assert.ok(
     progressFrames.some((text) => !/^3% · Reading current character$/.test(text)),
     `expected intermediate progress phases before completion, saw ${JSON.stringify(progressLog)}`,
@@ -153,6 +207,8 @@ try {
     progressLog.some((text) => /live Rust WASM/.test(text)),
     `expected completed status, saw ${JSON.stringify(progressLog)}`,
   );
+  assert.ok(!progressLog.some((text) => /^100%/.test(text)), `premature 100%: ${JSON.stringify(progressLog)}`);
+  const orbitTotal = progressEntries.at(-1).total;
   await page.screenshot({ path: `${dir}/review-dialog-result.png` });
 
   const downloading = page.waitForEvent("download");
@@ -229,6 +285,106 @@ try {
   await viewer.screenshot({ path: `${dir}/review-player-file.png` });
   assert.deepEqual(viewerErrors, []);
   await viewer.close();
+
+  // Second character in the Russian editor UI with different export options.
+  await page.evaluate(() =>
+    localStorage.setItem("avengine.animator.help.language", "ru"),
+  );
+  await page.reload();
+  await page.locator(".stage canvas").waitFor();
+  await page.getByRole("button", { name: "Examples", exact: true }).click();
+  const ribbonItem = page.getByRole("menuitem", { name: "Ribbon", exact: true });
+  await ribbonItem.waitFor();
+  await ribbonItem.click();
+  await page.locator(".stage canvas").waitFor();
+  await page.locator('footer .documentName[title="ribbon.ron"]').waitFor();
+  const ruLaunch = page.getByRole("button", { name: "Плеер обзора (.html)", exact: true });
+  await ruLaunch.waitFor();
+  await ruLaunch.click();
+  const ruDialog = page.getByRole("dialog", { name: "Плеер обзора (.html)" });
+  await ruDialog.waitFor();
+  assert.match(await ruDialog.innerText(), /извлечь/i);
+  await ruDialog.getByLabel("FPS шага", { exact: true }).fill("25");
+  await ruDialog.getByRole("combobox", { name: "Пресет разрешения", exact: true }).selectOption("fhd");
+  await ruDialog.getByLabel("Поля (px)", { exact: true }).fill("8");
+  const ruExport = ruDialog.getByRole("button", {
+    name: "Экспортировать плеер обзора",
+    exact: true,
+  });
+  await ruExport.waitFor();
+  await page.waitForFunction(
+    (node) => node instanceof HTMLButtonElement && !node.disabled,
+    await ruExport.elementHandle(),
+  );
+  await page.evaluate(() => {
+    const status = document.querySelector('dialog.reviewDialog [role="status"]');
+    window.__ruStatusLog = [];
+    window.__ruProgressLog = [];
+    const sample = () => {
+      const text = (status?.textContent ?? "").replace(/\s+/g, " ").trim();
+      const log = window.__ruStatusLog;
+      if (log[log.length - 1] !== text) log.push(text);
+      const phase = status?.getAttribute("data-review-progress-phase");
+      const completed = status?.getAttribute("data-review-progress-completed");
+      const total = status?.getAttribute("data-review-progress-total");
+      if (!status || !phase || completed === null || total === null) return;
+      const entry = {
+        percent: Number((text.match(/^(\d+)%/) || [])[1]),
+        phase,
+        completed: Number(completed),
+        total: Number(total),
+        phaseCompleted: Number(status.getAttribute("data-review-basis-completed")),
+        phaseTotal: Number(status.getAttribute("data-review-basis-total")),
+        unit: status.getAttribute("data-review-basis-unit"),
+        hasBasis: /единиц работы/.test(text),
+        text,
+      };
+      const entries = window.__ruProgressLog;
+      const last = entries[entries.length - 1];
+      if (
+        !last ||
+        last.percent !== entry.percent ||
+        last.phase !== entry.phase ||
+        last.completed !== entry.completed ||
+        last.total !== entry.total ||
+        last.phaseCompleted !== entry.phaseCompleted ||
+        last.phaseTotal !== entry.phaseTotal
+      ) {
+        entries.push(entry);
+      }
+    };
+    sample();
+    window.__ruProgressTimer = setInterval(sample, 5);
+  });
+  await ruExport.click();
+  const ruDownload = ruDialog.getByRole("link", { name: "Скачать HTML", exact: true });
+  await ruDownload.or(ruDialog.getByRole("alert").first()).first().waitFor({ timeout: 120000 });
+  assert.equal(await ruDownload.isVisible(), true, await ruDialog.innerText());
+  const ruSampled = await page.evaluate(() => {
+    clearInterval(window.__ruProgressTimer);
+    return { statusLog: window.__ruStatusLog, entries: window.__ruProgressLog };
+  });
+  assert.ok(ruSampled.entries.length > 0, JSON.stringify(ruSampled.statusLog));
+  for (const [index, entry] of ruSampled.entries.entries()) {
+    assert.ok(entry.total > 0 && entry.completed >= 0 && entry.completed <= entry.total, JSON.stringify(entry));
+    assert.equal(
+      entry.percent,
+      Math.min(99, Math.floor((entry.completed / entry.total) * 100)),
+      `Russian percent must match completed/total work units: ${JSON.stringify(entry)}`,
+    );
+    assert.ok(entry.percent < 100, `${JSON.stringify(entry)}`);
+    assert.equal(entry.hasBasis, true, `Russian basis label missing: ${JSON.stringify(entry)}`);
+    if (index > 0) {
+      assert.ok(entry.completed >= ruSampled.entries[index - 1].completed);
+      assert.ok(entry.percent >= ruSampled.entries[index - 1].percent);
+    }
+  }
+  assert.ok(ruSampled.entries.some((entry) => entry.unit === "camera-samples" && entry.phaseTotal > 0));
+  assert.ok(ruSampled.statusLog.some((text) => /единиц работы/.test(text)));
+  assert.ok(!ruSampled.statusLog.some((text) => /^100%/.test(text)));
+  const ribbonTotal = ruSampled.entries.at(-1).total;
+  assert.notEqual(ribbonTotal, orbitTotal, `expected different workload totals for Orbit ${orbitTotal} and Ribbon ${ribbonTotal}`);
+  await page.screenshot({ path: `${dir}/review-dialog-ribbon-ru.png` });
 
   assert.deepEqual(errors, []);
   console.log("review player UI verified in", dir);

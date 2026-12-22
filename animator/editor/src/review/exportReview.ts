@@ -11,18 +11,37 @@
 import { normalizeReviewRequest, estimateReview } from "../../../review/builder/collect.mjs";
 import { buildReviewDeck } from "../../../review/builder/manifest.mjs";
 import { assembleReviewHtml } from "../../../review/builder/assemble-html.mjs";
+import { createClipSampling } from "../../../review/builder/camera.mjs";
 import { reviewError } from "../../../review/core/errors.mjs";
 import { DEFAULT_REVIEW_LIMITS } from "../../../review/core/limits.mjs";
-import { loadBrowserReviewAssets, type ReviewPlayerAssets } from "./browserAssets";
+import {
+  BROWSER_REVIEW_DEFAULT_RUNTIME_PAYLOAD_COUNT,
+  browserReviewAssetWorkUnits,
+  loadBrowserReviewAssets,
+  type ReviewPlayerAssets,
+} from "./browserAssets";
 import { createCameraProgressPacer } from "./progressPacing";
+import {
+  countUncachedTextureReads,
+  createReviewProgressTracker,
+  planReviewWork,
+  selectReviewClipFacts,
+  type ReviewProgressState,
+  type ReviewProgressTracker,
+  type ReviewWorkPlan,
+} from "./exportProgress";
 import {
   editorReviewCameras,
   type EditorReviewPlan,
   type ReviewCamera,
+  type ReviewCameraUpdate,
   type ReviewResolvedProject,
 } from "./camera";
 import {
   collectEditorReviewFacts,
+  editorReviewClipFacts,
+  type CollectReviewProgress,
+  type CollectReviewSnapshot,
   type EditorReviewFacts,
   type ReviewTextureCache,
 } from "./source";
@@ -44,12 +63,14 @@ type EstimateReview = (
   warnings: ReviewExportWarning[];
   resolvedProjects: ReviewResolvedProject[];
 };
+type DeckProgress = { readonly completed: number; readonly total: number; readonly id?: string; readonly kind?: string };
 type BuildReviewDeck = (input: {
   plan: Record<string, any>;
   projects: readonly unknown[];
   runtime: unknown;
   warnings: readonly ReviewExportWarning[];
   limits: ReviewLimits;
+  progress?: (update: DeckProgress) => void;
 }) => {
   deck: ReviewPlayerDeck;
   payloads: readonly unknown[];
@@ -60,6 +81,7 @@ type AssembleReviewHtml = (input: {
   payloads: readonly unknown[];
   assets: ReviewPlayerAssets;
   limits: ReviewLimits;
+  progress?: (update: DeckProgress) => void;
 }) => {
   html: string;
   bytes: Uint8Array;
@@ -90,6 +112,16 @@ export type ReviewExportProgress = {
   readonly clipCount?: number;
   readonly frameIndex?: number;
   readonly frameCount?: number;
+  /** Completed countable work units for the whole export. */
+  readonly completedUnits?: number;
+  /** Total countable work units planned for the executed export path. */
+  readonly totalUnits?: number;
+  /** Completed units in the current phase. */
+  readonly phaseCompleted?: number;
+  /** Total units in the current phase. */
+  readonly phaseTotal?: number;
+  /** Localized-by-UI unit token for the current phase. */
+  readonly phaseUnit?: string;
 };
 
 export type ReviewExportWarning = {
@@ -119,7 +151,6 @@ export type ReviewLimits = {
   readonly maxSpeeds: number;
 };
 
-type ReviewProgressUpdate = Omit<ReviewExportProgress, "fraction">;
 
 export type ReviewExportSummary = {
   readonly format: string;
@@ -309,19 +340,46 @@ export async function exportReviewPlayer(
   const signal = options.signal;
   const progress = options.progress;
   const limits = (options.limits ?? DEFAULT_REVIEW_LIMITS) as unknown as ReviewLimits;
-  const report = (fraction: number, update: ReviewProgressUpdate) => {
+  let tracker = null as unknown as ReviewProgressTracker;
+  let workPlan = null as unknown as ReviewWorkPlan;
+  let clipCount = 0;
+
+  const emitProgress = (fraction: number, state: ReviewProgressState) => {
     const clamped = clampFraction(fraction);
-    progress?.(clamped, { ...update, fraction: clamped });
+    progress?.(clamped, { ...(state as unknown as ReviewExportProgress), fraction: clamped });
   };
-  const cameraPacer = createCameraProgressPacer<ReviewProgressUpdate>({
-    report: (fraction, update) => report(fraction, update),
+
+  const reportCameraProgress = (update: ReviewCameraUpdate) => {
+    if (!tracker || !workPlan) return;
+    const total = workPlan.cameraSamples;
+    const completed =
+      typeof update.completedSamples === "number"
+        ? update.completedSamples
+        : Math.round(clampFraction(update.fraction ?? 0) * total);
+    tracker.progressTo("camera", Math.min(total, Math.max(0, completed)), total, "camera-samples", {
+      projectIndex: update.projectIndex ?? 0,
+      projectCount: update.projectCount ?? 1,
+      clipIndex: update.clipIndex,
+      clipCount: update.clipCount ?? clipCount,
+      frameIndex: update.frameIndex,
+      frameCount: update.frameCount,
+    });
+  };
+
+  const cameraPacer = createCameraProgressPacer<ReviewCameraUpdate>({
+    report: (_fraction, update) => {
+      reportCameraProgress(update);
+    },
     yieldTask: () => yieldToBrowserTask(signal),
     checkAbort: () => throwIfAborted(signal),
   });
-  const reportPhase = async (fraction: number, update: ReviewProgressUpdate) => {
-    report(fraction, update);
+
+  const settlePhase = async () => {
     await yieldToBrowserTask(signal);
     cameraPacer.markResumed();
+    // A second timer task gives the browser a paint opportunity before a
+    // following synchronous stage starts; still timer-only for Safari.
+    await yieldToBrowserTask(signal);
   };
 
   throwIfAborted(signal);
@@ -348,12 +406,60 @@ export async function exportReviewPlayer(
   const plan = normalizeRequest(request, limits);
   const currentInput = plan.inputs[0] as unknown as { id: string; baseRevision: number };
 
-  await reportPhase(0.03, { phase: "collect", projectIndex: 0, projectCount: 1 });
   const facts = await collectEditorReviewFacts(session, images, {
     projectId: currentInput.id,
     readTimeoutMs: options.readTimeoutMs,
     textureCache: options.textureCache,
     signal,
+    onSnapshot: (snapshot: CollectReviewSnapshot) => {
+      const textureAssets = snapshot.textureAssets;
+      const assetUnits = options.assets ? 0 : browserReviewAssetWorkUnits();
+      const runtimePayloadCount = options.assets
+        ? options.assets.runtime.packages.length +
+          (options.assets.runtime.glue !== undefined && options.assets.runtime.glue !== null ? 1 : 0)
+        : BROWSER_REVIEW_DEFAULT_RUNTIME_PAYLOAD_COUNT;
+      const payloadCount = 1 + textureAssets.length + runtimePayloadCount;
+      let uncachedTextureReads = 0;
+      let cameraSamples = 0;
+      try {
+        uncachedTextureReads = countUncachedTextureReads(
+          textureAssets,
+          (asset) => images.file(asset),
+          options.textureCache,
+        );
+        if (plan.capture.camera.fit !== "explicit") {
+          const clipFacts = editorReviewClipFacts(snapshot.document);
+          const selection = (plan.inputs[0] as { clips?: readonly { id: string }[] | null } | undefined)?.clips;
+          const selectedClips = selectReviewClipFacts(clipFacts, selection);
+          for (const clip of selectedClips) {
+            try {
+              const sampling = createClipSampling(clip, plan.capture.stepMs);
+              if (Number.isSafeInteger(sampling?.count) && sampling.count > 0) cameraSamples += sampling.count;
+            } catch {
+              // A malformed clip fails later in estimation; keep planning non-throwing.
+            }
+          }
+        }
+      } catch {
+        uncachedTextureReads = 0;
+        cameraSamples = 0;
+      }
+      workPlan = planReviewWork({
+        textureCount: textureAssets.length,
+        uncachedTextureReads,
+        payloadCount,
+        assetUnits,
+        cameraSamples,
+      });
+      tracker = createReviewProgressTracker({ plan: workPlan, emit: emitProgress });
+    },
+    progress: (_update: CollectReviewProgress) => {
+      if (!tracker || !workPlan) return;
+      tracker.advance("collect", 1, workPlan.collectUnits, "collect-steps", {
+        projectIndex: 0,
+        projectCount: 1,
+      });
+    },
   });
   const fact = facts.projects[0];
   if (fact.source.revision !== currentInput.baseRevision) {
@@ -364,52 +470,89 @@ export async function exportReviewPlayer(
     );
   }
   throwIfAborted(signal);
+  if (!tracker || !workPlan) {
+    throw reviewError("render_failed", "Review export work plan was not initialized", {});
+  }
+  tracker.progressTo("collect", workPlan.collectUnits, workPlan.collectUnits, "collect-steps", {
+    projectIndex: 0,
+    projectCount: 1,
+  });
+  await settlePhase();
 
-  await reportPhase(0.1, { phase: "assets", projectIndex: 0, projectCount: 1 });
-  const assets =
-    options.assets ?? (await loadBrowserReviewAssets({ signal }));
-  throwIfAborted(signal);
+  let assets: ReviewPlayerAssets;
+  if (options.assets) {
+    assets = options.assets;
+    throwIfAborted(signal);
+  } else {
+    assets = await loadBrowserReviewAssets({
+      signal,
+      progress: (update) => {
+        if (!tracker || !workPlan) return;
+        tracker.progressTo("assets", update.completed, workPlan.assetUnits, "runtime-steps", {
+          projectIndex: 0,
+          projectCount: 1,
+        });
+      },
+    });
+    throwIfAborted(signal);
+    await settlePhase();
+  }
 
-  await reportPhase(0.18, { phase: "estimate", projectIndex: 0, projectCount: 1 });
   const estimate = estimateWithPlan(plan, facts, {
     limits,
     runtimeBytes: reviewRuntimeBytes(assets),
   });
   throwIfAborted(signal);
+  tracker.advance("estimate", 1, 1, "budget-checks", {
+    projectIndex: 0,
+    projectCount: 1,
+  });
+  await settlePhase();
 
-  const clipCount = estimate.resolvedProjects.reduce(
+  clipCount = estimate.resolvedProjects.reduce(
     (total: number, project: ReviewResolvedProject) => total + project.clips.length,
     0,
   );
-  await reportPhase(0.22, {
-    phase: "camera",
-    projectIndex: 0,
-    projectCount: 1,
-    clipIndex: 0,
-    clipCount,
-    frameIndex: 0,
-    frameCount: 0,
-  });
-  const cameras = await editorReviewCameras({
-    plan: plan as unknown as EditorReviewPlan,
-    facts,
-    projects: estimate.resolvedProjects,
-    assets,
-    yield: () => cameraPacer.yieldIfDue().then(() => undefined),
-    signal,
-    progress: (update) => {
-      cameraPacer.post(0.22 + 0.42 * clampFraction(update.fraction ?? 0), {
-        phase: "camera",
-        projectIndex: update.projectIndex ?? 0,
-        projectCount: update.projectCount ?? 1,
-        clipIndex: update.clipIndex,
-        clipCount: update.clipCount ?? clipCount,
-        frameIndex: update.frameIndex,
-        frameCount: update.frameCount,
-      });
-    },
-  });
-  throwIfAborted(signal);
+  let cameras: Record<string, Record<string, ReviewCamera>>;
+  if (plan.capture.camera.fit !== "explicit" && workPlan.cameraSamples > 0) {
+    tracker.progressTo("camera", 0, workPlan.cameraSamples, "camera-samples", {
+      projectIndex: 0,
+      projectCount: 1,
+      clipIndex: 0,
+      clipCount,
+      frameIndex: 0,
+      frameCount: 0,
+    });
+    await settlePhase();
+    cameras = await editorReviewCameras({
+      plan: plan as unknown as EditorReviewPlan,
+      facts,
+      projects: estimate.resolvedProjects,
+      assets,
+      yield: () => cameraPacer.yieldIfDue().then(() => undefined),
+      signal,
+      progress: (update) => {
+        cameraPacer.post(clampFraction(update.fraction ?? 0), update);
+      },
+    });
+    throwIfAborted(signal);
+    cameraPacer.flush();
+    tracker.progressTo("camera", workPlan.cameraSamples, workPlan.cameraSamples, "camera-samples", {
+      projectIndex: 0,
+      projectCount: 1,
+      clipCount,
+    });
+    await settlePhase();
+  } else {
+    cameras = await editorReviewCameras({
+      plan: plan as unknown as EditorReviewPlan,
+      facts,
+      projects: estimate.resolvedProjects,
+      assets,
+      signal,
+    });
+    throwIfAborted(signal);
+  }
 
   const projects = estimate.resolvedProjects.map((project: ReviewResolvedProject) => ({
     ...project,
@@ -426,7 +569,6 @@ export async function exportReviewPlayer(
     }),
   }));
 
-  await reportPhase(0.7, { phase: "deck", projectIndex: 0, projectCount: 1, clipCount });
   throwIfAborted(signal);
   const built = buildDeck({
     plan,
@@ -434,16 +576,45 @@ export async function exportReviewPlayer(
     runtime: assets.runtime,
     warnings: estimate.warnings,
     limits,
+    progress: (update) => {
+      if (!tracker || !workPlan) return;
+      tracker.progressTo("deck", update.completed, workPlan.deckUnits, "deck-steps", {
+        projectIndex: 0,
+        projectCount: 1,
+        clipCount,
+      });
+    },
   });
-
-  await reportPhase(0.85, { phase: "assemble", projectIndex: 0, projectCount: 1, clipCount });
   throwIfAborted(signal);
+  tracker.progressTo("deck", workPlan.deckUnits, workPlan.deckUnits, "deck-steps", {
+    projectIndex: 0,
+    projectCount: 1,
+    clipCount,
+  });
+  await settlePhase();
+  throwIfAborted(signal);
+
   const assembled = assembleHtml({
     deck: built.deck,
     payloads: built.payloads,
     assets,
     limits,
+    progress: (update) => {
+      if (!tracker || !workPlan) return;
+      tracker.progressTo("assemble", update.completed, workPlan.assembleUnits, "payloads", {
+        projectIndex: 0,
+        projectCount: 1,
+        clipCount,
+      });
+    },
   });
+  throwIfAborted(signal);
+  tracker.progressTo("assemble", workPlan.assembleUnits, workPlan.assembleUnits, "payloads", {
+    projectIndex: 0,
+    projectCount: 1,
+    clipCount,
+  });
+  await settlePhase();
   throwIfAborted(signal);
 
   const bytes = assembled.bytes;
@@ -451,7 +622,11 @@ export async function exportReviewPlayer(
     [bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer],
     { type: "text/html" },
   );
-  await reportPhase(1, { phase: "done", projectIndex: 0, projectCount: 1, clipCount });
+  tracker.finish("done", 1, "html-steps", {
+    projectIndex: 0,
+    projectCount: 1,
+    clipCount,
+  });
   return {
     blob,
     summary: built.summary,

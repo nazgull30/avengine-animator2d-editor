@@ -61,6 +61,20 @@ export type EditorReviewFacts = {
 /** Dialog-scoped reuse of immutable File bytes keyed by File identity. */
 export type ReviewTextureCache = WeakMap<File, Uint8Array>;
 
+/** One completed snapshot step emitted while collecting editor facts. */
+export type CollectReviewProgress = {
+  readonly step: "document" | "texture-read" | "texture-validated";
+  readonly projectId: string;
+  readonly asset?: string;
+};
+
+/** Snapshot metadata handed to the export planner before texture reads begin. */
+export type CollectReviewSnapshot = {
+  readonly revision: number;
+  readonly document: Record<string, unknown>;
+  readonly textureAssets: readonly string[];
+};
+
 export type CollectReviewOptions = {
   /** Project id the facts belong to; defaults to the first input id `p0`. */
   readonly projectId?: string;
@@ -72,6 +86,10 @@ export type CollectReviewOptions = {
   readonly readTimeoutMs?: number;
   /** Reuses validated bytes only for the same immutable File identity. */
   readonly textureCache?: ReviewTextureCache;
+  /** Called after the revisioned snapshot is captured and before textures are read. */
+  readonly onSnapshot?: (snapshot: CollectReviewSnapshot) => void;
+  /** Called as each actual collect unit completes; never on start. */
+  readonly progress?: (update: CollectReviewProgress) => void;
 };
 
 const ANIMATION_TRACK_ARRAYS = [
@@ -165,6 +183,25 @@ function textureIds(textures: Readonly<Record<string, string>>, document: Parame
   return ordered;
 }
 
+/** Ordered texture assets the current document declares or references. */
+export function editorReviewTextureAssets(document: Record<string, unknown>): string[] {
+  const declared = (document.textures ?? {}) as Record<string, string>;
+  return textureIds(declared, document as unknown as Parameters<typeof documentImageIds>[0]);
+}
+
+/** Clip facts in the same shape the shared builder resolves. */
+export function editorReviewClipFacts(document: Record<string, unknown>): EditorReviewClipFact[] {
+  const clips = Array.isArray(document.clips) ? (document.clips as Record<string, any>[]) : [];
+  return clips.map((clip) => ({
+    id: clip.id,
+    label: clip.name?.trim() ? clip.name : clip.id,
+    durationMs: Math.max(0, Math.round(clip.duration_s * 1_000_000) / 1000),
+    holdMs: 0,
+    looping: Boolean(clip.looping),
+    still: !clipHasTracks(clip),
+  }));
+}
+
 /**
  * Read the current editor document and its bound images without changing any
  * editor state. Rejects `missing_texture` naming the asset when a declared or
@@ -198,9 +235,16 @@ export async function collectEditorReviewFacts(
   const document = snapshot.document;
   const bytes = new TextEncoder().encode(exported.document);
   const declared = document.textures ?? {};
+  const textureAssets = textureIds(declared, document);
   const textures: EditorReviewTextureFact[] = [];
+  options.onSnapshot?.({
+    revision: snapshot.revision,
+    document: document as unknown as Record<string, unknown>,
+    textureAssets,
+  });
+  options.progress?.({ step: "document", projectId });
 
-  for (const asset of textureIds(declared, document)) {
+  for (const asset of textureAssets) {
     throwIfAborted(options.signal);
     const file = images.file(asset);
     if (!file) {
@@ -219,6 +263,8 @@ export async function collectEditorReviewFacts(
         signal: options.signal,
         timeoutMs,
       });
+      throwIfAborted(options.signal);
+      options.progress?.({ step: "texture-read", projectId, asset });
     }
     throwIfAborted(options.signal);
     const kind = imageKindOf(data);
@@ -243,16 +289,10 @@ export async function collectEditorReviewFacts(
     }
     if (cached === undefined) options.textureCache?.set(file, data);
     textures.push({ asset, mime, bytes: data, width, height });
+    options.progress?.({ step: "texture-validated", projectId, asset });
   }
 
-  const clips: EditorReviewClipFact[] = document.clips.map((clip) => ({
-    id: clip.id,
-    label: clip.name?.trim() ? clip.name : clip.id,
-    durationMs: Math.max(0, Math.round(clip.duration_s * 1_000_000) / 1000),
-    holdMs: 0,
-    looping: Boolean(clip.looping),
-    still: !clipHasTracks(clip),
-  }));
+  const clips = editorReviewClipFacts(document as unknown as Record<string, unknown>);
 
   const name = document.name?.trim() || options.name?.trim() || "Current character";
 

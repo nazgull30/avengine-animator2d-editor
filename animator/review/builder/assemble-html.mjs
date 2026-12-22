@@ -50,7 +50,7 @@ function requireSource(value, path, forbiddenTag) {
   return value;
 }
 
-export function assembleReviewHtml({ deck, payloads, assets, limits = DEFAULT_REVIEW_LIMITS } = {}) {
+export function assembleReviewHtml({ deck, payloads, assets, limits = DEFAULT_REVIEW_LIMITS, progress } = {}) {
   const validated = validateDeck(deck, { limits });
 
   if (!Array.isArray(payloads)) bad("payloads must be an array");
@@ -138,10 +138,19 @@ export function assembleReviewHtml({ deck, payloads, assets, limits = DEFAULT_RE
 
   const deckJson = scriptSafeJson(validated);
   const dataParts = [`<script type="application/json" id="review-deck">${deckJson}</script>`];
+  const report = typeof progress === "function" ? progress : null;
+  let completedPayloads = 0;
   for (const { meta, bytes } of orderedPayloads) {
     dataParts.push(
       `<script type="application/octet-stream" data-payload="${meta.id}" data-kind="${meta.kind}" data-sha256="${meta.sha256}">${bytesToBase64(bytes)}</script>`,
     );
+    completedPayloads += 1;
+    report?.({
+      completed: completedPayloads,
+      total: orderedPayloads.length,
+      id: meta.id,
+      kind: meta.kind,
+    });
   }
 
   let html = shell;

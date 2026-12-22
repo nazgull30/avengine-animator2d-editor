@@ -66,6 +66,14 @@ type ExportResult = {
   readonly textures: number;
 };
 
+type ProgressBasis = {
+  readonly completedUnits: number;
+  readonly totalUnits: number;
+  readonly phaseCompleted: number;
+  readonly phaseTotal: number;
+  readonly phaseUnit: string;
+};
+
 const COPY = {
   en: {
     launch: "Review Player (.html)",
@@ -119,6 +127,19 @@ const COPY = {
     cancelExport: "Cancel export",
     close: "Close",
     progressLabel: "Review Player export progress",
+    progressBasis: (completed: number, total: number, phaseCompleted: number, phaseTotal: number, unit: string) =>
+      `${completed} of ${total} work units · ${phaseCompleted} of ${phaseTotal} ${unit}`,
+    progressBasisHint:
+      "Progress counts completed work units: document snapshot, texture reads and checks, runtime steps, budget checks, camera pose samples, deck payloads and HTML steps. Stages that do not run are skipped.",
+    unitLabels: {
+      "collect-steps": "collect steps",
+      "runtime-steps": "runtime steps",
+      "budget-checks": "budget checks",
+      "camera-samples": "camera samples",
+      "deck-steps": "deck steps",
+      payloads: "payloads",
+      "html-steps": "HTML steps",
+    },
     phases: {
       collect: "Reading current character",
       assets: "Loading embedded WASM runtime",
@@ -188,6 +209,19 @@ const COPY = {
     cancelExport: "Отменить экспорт",
     close: "Закрыть",
     progressLabel: "Ход экспорта плеера обзора",
+    progressBasis: (completed: number, total: number, phaseCompleted: number, phaseTotal: number, unit: string) =>
+      `${completed} из ${total} единиц работы · ${phaseCompleted} из ${phaseTotal} ${unit}`,
+    progressBasisHint:
+      "Прогресс считает завершённые единицы работы: снимок документа, чтение и проверка текстур, шаги среды, проверки лимитов, отсчёты камеры, полезные нагрузки колоды и шаги HTML. Невыполненные этапы пропускаются.",
+    unitLabels: {
+      "collect-steps": "шагов чтения",
+      "runtime-steps": "шагов среды",
+      "budget-checks": "проверок лимитов",
+      "camera-samples": "отсчётов камеры",
+      "deck-steps": "шагов колоды",
+      payloads: "полезных нагрузок",
+      "html-steps": "шагов HTML",
+    },
     phases: {
       collect: "Чтение текущего персонажа",
       assets: "Загрузка встроенной среды WASM",
@@ -295,6 +329,7 @@ function ReviewDialog({
   const [rows, setRows] = useState<ClipRow[]>(() => initialRows(clips));
   const [progress, setProgress] = useState<number | null>(null);
   const [phase, setPhase] = useState<keyof typeof copy.phases>("collect");
+  const [progressBasis, setProgressBasis] = useState<ProgressBasis | null>(null);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [result, setResult] = useState<ExportResult>();
@@ -312,6 +347,7 @@ function ReviewDialog({
     stop();
     revoke();
     setProgress(null);
+    setProgressBasis(null);
     setError("");
     setNotice("");
     setResult(undefined);
@@ -546,6 +582,21 @@ function ReviewDialog({
           if (job.current !== controller) return;
           setProgress(Math.max(0, Math.min(1, fraction)));
           setPhase(update.phase);
+          if (
+            typeof update.completedUnits === "number" &&
+            typeof update.totalUnits === "number" &&
+            typeof update.phaseCompleted === "number" &&
+            typeof update.phaseTotal === "number" &&
+            typeof update.phaseUnit === "string"
+          ) {
+            setProgressBasis({
+              completedUnits: update.completedUnits,
+              totalUnits: update.totalUnits,
+              phaseCompleted: update.phaseCompleted,
+              phaseTotal: update.phaseTotal,
+              phaseUnit: update.phaseUnit,
+            });
+          }
         },
       });
       if (controller.signal.aborted || job.current !== controller) return;
@@ -573,6 +624,7 @@ function ReviewDialog({
     if (!job.current) return;
     stop();
     setProgress(null);
+    setProgressBasis(null);
     setNotice(copy.cancelled);
   }
 
@@ -589,6 +641,10 @@ function ReviewDialog({
 
   const selectedCount = rows.filter((row) => row.selected).length;
   const sizeText = estimate ? formatBytes(estimate.htmlEstimatedBytes) : "—";
+  const displayPercent = progress === null ? 0 : Math.min(99, Math.floor(progress * 100));
+  const progressUnitLabel = progressBasis
+    ? ((copy.unitLabels as Record<string, string>)[progressBasis.phaseUnit] ?? progressBasis.phaseUnit)
+    : "";
 
   return (
     <dialog
@@ -845,7 +901,16 @@ function ReviewDialog({
               </p>
               <p className="reviewHint">{copy.warningRuntime}</p>
             </div>
-            <div role="status" className="reviewStatus">
+            <div
+              role="status"
+              className="reviewStatus"
+              data-review-progress-phase={busy ? phase : undefined}
+              data-review-progress-completed={progressBasis?.completedUnits}
+              data-review-progress-total={progressBasis?.totalUnits}
+              data-review-basis-completed={progressBasis?.phaseCompleted}
+              data-review-basis-total={progressBasis?.phaseTotal}
+              data-review-basis-unit={progressBasis?.phaseUnit}
+            >
               {busy ? (
                 <>
                   <progress
@@ -853,7 +918,21 @@ function ReviewDialog({
                     value={progress ?? 0}
                     max={1}
                   />{" "}
-                  {Math.floor((progress ?? 0) * 100)}% · {copy.phases[phase]}
+                  {displayPercent}% · {copy.phases[phase]}
+                  {progressBasis && (
+                    <>
+                      {" · "}
+                      <span className="reviewProgressBasis">
+                        {copy.progressBasis(
+                          progressBasis.completedUnits,
+                          progressBasis.totalUnits,
+                          progressBasis.phaseCompleted,
+                          progressBasis.phaseTotal,
+                          progressUnitLabel,
+                        )}
+                      </span>
+                    </>
+                  )}
                 </>
               ) : result ? (
                 <b>
@@ -882,6 +961,7 @@ function ReviewDialog({
                 </>
               )}
             </div>
+            {busy && <small className="reviewBasisHint">{copy.progressBasisHint}</small>}
             {prepared.loading && <small>{copy.preparing}</small>}
             <small>{copy.localNote}</small>
           </div>

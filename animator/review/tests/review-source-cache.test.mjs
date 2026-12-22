@@ -163,3 +163,63 @@ test("failed and invalid reads are not cached and cancellation stays active", as
   );
   assert.equal(invalid.reads, 2);
 });
+
+test("duplicate File assets emit one read per asset without cache and one with cache", async () => {
+  const document = {
+    schema_version: 6,
+    name: "Duplicate File Rig",
+    textures: { a: "a.png", b: "b.png" },
+    clips: [],
+  };
+  const session = {
+    disposed: false,
+    loaded: true,
+    revision: 2,
+    snapshot() {
+      return { revision: 2, document };
+    },
+    exportRon() {
+      return { revision: 2, document: JSON.stringify(document) };
+    },
+  };
+  const sharedSource = { file: () => shared };
+  const bytes = png(2, 2);
+
+  const readTwice = file([bytes, bytes]);
+  const shared = readTwice;
+  const uncached = [];
+  await collectEditorReviewFacts(session, sharedSource, {
+    projectId: "p0",
+    readTimeoutMs: 20,
+    progress: (update) => uncached.push(update.step),
+  });
+  assert.equal(readTwice.reads, 2);
+  assert.equal(uncached.filter((step) => step === "document").length, 1);
+  assert.equal(uncached.filter((step) => step === "texture-read").length, 2);
+  assert.equal(uncached.filter((step) => step === "texture-validated").length, 2);
+
+  const readOnce = file([bytes, "never"]);
+  const cachedSource = { file: () => readOnce };
+  const cache = new WeakMap();
+  const first = [];
+  const firstFacts = await collectEditorReviewFacts(session, cachedSource, {
+    projectId: "p0",
+    readTimeoutMs: 20,
+    textureCache: cache,
+    progress: (update) => first.push(update.step),
+  });
+  assert.equal(readOnce.reads, 1);
+  assert.equal(first.filter((step) => step === "texture-read").length, 1);
+  assert.equal(first.filter((step) => step === "texture-validated").length, 2);
+  assert.equal(firstFacts.projects[0].textures.length, 2);
+  const second = [];
+  await collectEditorReviewFacts(session, cachedSource, {
+    projectId: "p0",
+    readTimeoutMs: 20,
+    textureCache: cache,
+    progress: (update) => second.push(update.step),
+  });
+  assert.equal(readOnce.reads, 1);
+  assert.equal(second.filter((step) => step === "texture-read").length, 0);
+  assert.equal(second.filter((step) => step === "texture-validated").length, 2);
+});

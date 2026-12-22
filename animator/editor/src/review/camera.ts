@@ -48,6 +48,8 @@ export type ReviewCameraUpdate = {
   readonly clipCount?: number;
   readonly frameIndex?: number;
   readonly frameCount?: number;
+  readonly completedSamples?: number;
+  readonly totalSamples?: number;
 };
 
 export type EditorReviewPlan = {
