@@ -44,6 +44,80 @@ export function bytesToBase64(bytes) {
   return chunks.join("");
 }
 
+
+/**
+ * Base64-encode bytes asynchronously in bounded slices. The output matches
+ * `bytesToBase64` byte for byte; large payloads and long documents keep the
+ * browser event loop responsive between slices.
+ */
+export async function bytesToBase64Async(bytes, options = {}) {
+  if (!(bytes instanceof Uint8Array)) {
+    throw reviewError("invalid_argument", "bytesToBase64 expects Uint8Array");
+  }
+  const signal = options.signal;
+  const yieldToTask = typeof options.yieldToTask === "function" ? options.yieldToTask : null;
+  const yieldEveryMs = Number.isFinite(options.yieldEveryMs) && options.yieldEveryMs >= 0 ? options.yieldEveryMs : 8;
+  const now = typeof options.now === "function" ? options.now : () => (globalThis.performance?.now?.() ?? Date.now());
+  let lastYield = now();
+  const requestedSlice = Number.isSafeInteger(options.sliceBytes) && options.sliceBytes > 0 ? options.sliceBytes : 3 * 16384;
+  const sliceBytes = Math.max(3, Math.floor(requestedSlice / 3) * 3);
+  const abort = () => {
+    if (!signal?.aborted) return;
+    const error = new Error("Review export aborted");
+    error.name = "AbortError";
+    throw error;
+  };
+  const chunks = [];
+  const ALPHABET_CODES = new Uint8Array(64);
+  for (let index = 0; index < 64; index += 1) ALPHABET_CODES[index] = ALPHABET.charCodeAt(index);
+  const codes = new Uint8Array(3 * 8192);
+  const length = bytes.length;
+  let position = 0;
+  while (position < length) {
+    abort();
+    const end = Math.min(length, position + sliceBytes);
+    const finalSlice = end === length;
+    let codePos = 0;
+    let i = position;
+    for (; i + 2 < end; i += 3) {
+      const n = (bytes[i] << 16) | (bytes[i + 1] << 8) | bytes[i + 2];
+      codes[codePos++] = ALPHABET_CODES[(n >>> 18) & 63];
+      codes[codePos++] = ALPHABET_CODES[(n >>> 12) & 63];
+      codes[codePos++] = ALPHABET_CODES[(n >>> 6) & 63];
+      codes[codePos++] = ALPHABET_CODES[n & 63];
+      if (codePos === codes.length) {
+        chunks.push(String.fromCharCode.apply(null, codes));
+        codePos = 0;
+      }
+    }
+    if (finalSlice) {
+      const remaining = end - i;
+      if (remaining === 1) {
+        const n = bytes[i] << 16;
+        codes[codePos++] = ALPHABET_CODES[(n >>> 18) & 63];
+        codes[codePos++] = ALPHABET_CODES[(n >>> 12) & 63];
+        codes[codePos++] = 61;
+        codes[codePos++] = 61;
+      } else if (remaining === 2) {
+        const n = (bytes[i] << 16) | (bytes[i + 1] << 8);
+        codes[codePos++] = ALPHABET_CODES[(n >>> 18) & 63];
+        codes[codePos++] = ALPHABET_CODES[(n >>> 12) & 63];
+        codes[codePos++] = ALPHABET_CODES[(n >>> 6) & 63];
+        codes[codePos++] = 61;
+      }
+    }
+    if (codePos > 0) {
+      chunks.push(String.fromCharCode.apply(null, codes.subarray(0, codePos)));
+    }
+    position = end;
+    if (position < length && yieldToTask && now() - lastYield >= yieldEveryMs) {
+      await yieldToTask();
+      lastYield = now();
+    }
+  }
+  return chunks.join("");
+}
+
 export function base64ToBytes(text) {
   if (typeof text !== "string") {
     throw reviewError("invalid_argument", "base64ToBytes expects a string");

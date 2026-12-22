@@ -92,9 +92,31 @@ export function sha256Bytes(input) {
   return out;
 }
 
-export function sha256Hex(input) {
-  const bytes = sha256Bytes(input);
+function bytesToHex(bytes) {
   let hex = "";
   for (let i = 0; i < bytes.length; i += 1) hex += bytes[i].toString(16).padStart(2, "0");
   return hex;
+}
+
+export function sha256Hex(input) {
+  return bytesToHex(sha256Bytes(input));
+}
+
+/**
+ * Compute the SHA-256 hex digest without blocking the main thread when the
+ * host exposes WebCrypto. The digest is identical to `sha256Hex`, and a host
+ * without `crypto.subtle` falls back to the synchronous implementation.
+ */
+export async function sha256HexAsync(input) {
+  const bytes = input instanceof Uint8Array ? input : new TextEncoder().encode(String(input));
+  const subtle = typeof globalThis.crypto === "object" ? globalThis.crypto?.subtle : undefined;
+  if (subtle && typeof subtle.digest === "function") {
+    try {
+      const digest = await subtle.digest("SHA-256", bytes);
+      return bytesToHex(new Uint8Array(digest));
+    } catch {
+      // Fall back to the portable implementation when subtle rejects the input.
+    }
+  }
+  return sha256Hex(bytes);
 }

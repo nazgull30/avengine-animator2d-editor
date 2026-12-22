@@ -156,7 +156,10 @@ any rendering or allocation and adds the `interactive_extractable` warning.
   packages are embedded as `wasm` payloads. `runtime.glue` optionally adds `glue` payload metadata bytes.
 - Documents become `p{i}-doc`, textures `p{i}-tex{j}`, packages `payloadId` (default `rt-{id}-wasm`) and glue
   `rt-glue-js`. The builder computes byte lengths and SHA-256, deduplicates warnings and validates the final
-  deck before returning `{ deck, payloads, summary }`.
+  deck before returning `{ deck, payloads, summary }`. Each document and texture digest is computed once and
+  reused for both the payload metadata and the project metadata. `buildReviewDeckAsync` is the promise-returning
+  twin: it awaits `progress` between payloads, uses `sha256HexAsync` (WebCrypto when available) and accepts a
+  `digestCache` that assembly can reuse.
 - `summarizeDeck(deck)` produces the short structured report for MCP/UI: counts, project metadata, per-clip
   durations/cameras, runtime packages and warnings. `summaryPage(summary, { cursor, limit })` pages the
   duration list without returning HTML, payloads or base64.
@@ -174,6 +177,9 @@ any rendering or allocation and adds the `interactive_extractable` warning.
   file only through script-safe JSON (`<`, `>`, `&`, U+2028/U+2029 escaped); payload base64 and generated ids
   are inert. The assembler verifies every payload record against the deck metadata (id, kind, mime, length,
   SHA-256, no extras), checks the final UTF-8 byte budget and returns `{ html, bytes, byteLength, sha256 }`.
+  `assembleReviewHtmlAsync` performs the same checks and output with `sha256HexAsync`, bounded-slice
+  `bytesToBase64Async` (yielding through optional `yieldToTask` and aborting through `signal`), optional
+  `digestCache` reuse and `signal` checks between payloads.
 
 The intended pipeline in both adapters is:
 
@@ -191,9 +197,11 @@ node --test animator/review/tests/core-safe.test.mjs
 node --test animator/review/tests/core-timeline.test.mjs
 node --test animator/review/tests/core-format.test.mjs
 node --test animator/review/tests/core-builder.test.mjs
+node --test animator/review/tests/review-async-builder.test.mjs
 ```
 
-The tests cover SHA-256/base64 parity with Node, script-safe JSON and HTML extraction, hostile deck input
+The tests cover SHA-256/base64 parity with Node (synchronous and async), async/sync deck and HTML parity,
+payload digest reuse and cancellation, script-safe JSON and HTML extraction, hostile deck input
 (prototype pollution, wrong format/version/mode, duplicate ids, broken references, unreferenced payloads,
 path escapes, oversized budgets, circular annotations), timing/loop/hold/frame stepping, request normalization,
 project resolution, deck/summary construction, payload tampering, marker errors, unsafe script/style injection
